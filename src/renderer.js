@@ -2070,6 +2070,18 @@ function applyDirectionalDragToObject(objectEl, direction, options = {}) {
   }
 }
 
+function clearDirectionalDragFromObject(objectEl) {
+  if (!objectEl || objectEl.tagName !== "OBJECT") return false;
+  try {
+    const root = objectEl.contentDocument && objectEl.contentDocument.documentElement;
+    if (!root || !root.hasAttribute("data-clawd-drag-direction")) return false;
+    root.removeAttribute("data-clawd-drag-direction");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function getCodexPetVisualForFile(file) {
   if (!file) return null;
   const basename = String(file).replace(/\\/g, "/").split("/").pop().split(/[?#]/, 1)[0];
@@ -2195,6 +2207,7 @@ function endDragReaction() {
   isDragReacting = false;
   currentDragSvg = null;
   currentDragDirection = null;
+  clearDirectionalDragFromObject(clawdEl);
   // A click reaction that started during the drag holds the same cursor-polling
   // pause and is still running; endReaction() releases it when that one ends.
   if (!wasDragReacting || isReacting) return;
