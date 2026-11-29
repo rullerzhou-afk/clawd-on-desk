@@ -31,8 +31,18 @@ jobs:
     steps:
       - name: Install test tools
         run: |
-          apt-get -o Acquire::Retries=5 update
-          apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates git python3 gnupg gpgv dpkg-dev
+          attempt=1
+          while true; do
+            if apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update --error-on=any; then
+              break
+            fi
+            if [ "$attempt" -ge 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 5))
+            attempt=$((attempt + 1))
+          done
+          apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y --no-install-recommends ca-certificates git python3 gnupg gpgv dpkg-dev
       - uses: actions/checkout@v4
       - name: Verify APT authentication, package policy, and dpkg lifecycle
         run: python3 test/apt-repository.test.py
