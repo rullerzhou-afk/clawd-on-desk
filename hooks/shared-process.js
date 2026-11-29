@@ -386,6 +386,7 @@ const SKIP_REASON_SNAPSHOT_FAILED = "snapshot-failed";
 // one. Collapsing them would send anyone diagnosing "focus stopped working" down
 // the wrong path.
 const SKIP_REASON_SELF_NOT_FOUND = "snapshot-self-not-found";
+const SKIP_REASON_SNAPSHOT_BACKOFF = "snapshot-backoff";
 
 // pidChain MUST be [] and never null: three adapters (copilot, kimi, workbuddy)
 // do a bare `pidChain.length` with no Array.isArray guard, so null would throw.
@@ -644,6 +645,11 @@ function createPidResolver(options) {
   const getWindowsProcessSnapshotFn = typeof options.getWindowsProcessSnapshot === "function"
     ? options.getWindowsProcessSnapshot
     : getWindowsProcessSnapshot;
+  const nowMs = typeof options.nowMs === "function" ? options.nowMs : Date.now;
+  const snapshotBackoffTtlMs = Number.isInteger(options.snapshotBackoffTtlMs)
+    && options.snapshotBackoffTtlMs > 0
+    ? options.snapshotBackoffTtlMs
+    : undefined;
 
   // #681: the ONE thing anything derived from the agent's command line. Owned by
   // the resolver now (rather than the adapter) because the resolver is what
@@ -944,7 +950,36 @@ function createPidResolver(options) {
   function maybeSweep(pidCache) {
     if (_swept) return;
     _swept = true;
-    pidCache.sweepStalePidCaches({ isProcessAlive: processAlive });
+    pidCache.sweepStalePidCaches({ isProcessAlive: processAlive, nowMs: nowMs() });
+  }
+
+  function unavailableContextMetadata(skipReason, attempted) {
+    const result = {
+      ...unavailableMetadata(skipReason, attempted),
+      headless: false,
+      cacheSource: "none",
+    };
+    Object.defineProperties(result, {
+      agentProcessStartIdentity: { value: null, enumerable: false },
+      sourceProcessStartIdentity: { value: null, enumerable: false },
+    });
+    return result;
+  }
+
+  // Windows snapshot failure backoff (#1432): record only genuine attempted
+  // snapshot-failed outcomes (keyed by timeout budget tier, stamped at failure
+  // completion time); clear once a snapshot succeeds. Offline/remote gates,
+  // self-not-found, and v2 disk-write failures never write backoff.
+  function recordWindowsSnapshotOutcome(pidCache, meta) {
+    if (!isWin || !meta) return;
+    if (meta.attempted === true && meta.skipReason === SKIP_REASON_SNAPSHOT_FAILED) {
+      pidCache.writeSnapshotBackoff(windowsSnapshotTimeoutMs, {
+        nowMs: nowMs(),
+        ...(snapshotBackoffTtlMs !== undefined ? { ttlMs: snapshotBackoffTtlMs } : {}),
+      });
+    } else if (meta.snapshotOk === true) {
+      pidCache.clearSnapshotBackoff(windowsSnapshotTimeoutMs);
+    }
   }
 
   // start: fresh snapshot (reusing the prewarm), write v2 only when the walk is
@@ -965,6 +1000,7 @@ function createPidResolver(options) {
   function startLifecycle(pidCache, namespace, sessionId, cacheCwd, canDisk, preferAgentPid) {
     if (canDisk) maybeSweep(pidCache);
     const meta = freshMetadata(preferAgentPid);
+    recordWindowsSnapshotOutcome(pidCache, meta);
     if (canDisk && meta.snapshotOk && meta.agentPid) {
       pidCache.writePidCacheV2(namespace, sessionId, cacheCwd, v2SubsetFrom(meta));
       claudeDropV1SameKey(pidCache, namespace, sessionId, cacheCwd);
@@ -1020,7 +1056,15 @@ function createPidResolver(options) {
       const promoted = claudePromote(pidCache, namespace, sessionId, cacheCwd, deriveHeadless);
       if (promoted) return promoted;
     }
+    if (isWin && !_cached) {
+      const skipReason = windowsSkipReason();
+      if (skipReason) return unavailableContextMetadata(skipReason, false);
+      if (pidCache.readSnapshotBackoff(windowsSnapshotTimeoutMs, { nowMs: nowMs() })) {
+        return unavailableContextMetadata(SKIP_REASON_SNAPSHOT_BACKOFF, false);
+      }
+    }
     const meta = freshMetadata(preferAgentPid);
+    recordWindowsSnapshotOutcome(pidCache, meta);
     if (canDisk && meta.snapshotOk && meta.agentPid) {
       // v1 drop mirrors start: unconditional once a usable fresh walk is in
       // hand (privacy-first even when the v2 write fails — see startLifecycle).
