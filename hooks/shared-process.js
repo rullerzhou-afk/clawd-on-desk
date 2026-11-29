@@ -575,15 +575,19 @@ public class ClawdWin32 {
     string fgClass = "";
     string fgProcessName = "";
     if (fg != IntPtr.Zero) {
-      uint rawFgPid = 0;
-      GetWindowThreadProcessId(fg, out rawFgPid);
-      if (rawFgPid > 0 && rawFgPid <= (uint)int.MaxValue) {
-        fgPid = (int)rawFgPid;
-        fgProcessName = TryGetProcessName(fgPid);
-      }
       StringBuilder sb = new StringBuilder(256);
       int len = GetClassName(fg, sb, sb.Capacity);
       if (len > 0) fgClass = sb.ToString(0, len);
+      // Match src/win-foreground-terminal.js: check window class first so
+      // non-WT foreground windows never trigger an extra OpenProcess syscall.
+      if (string.Equals(fgClass, "${WINDOWS_TERMINAL_WINDOW_CLASS}", StringComparison.OrdinalIgnoreCase)) {
+        uint rawFgPid = 0;
+        GetWindowThreadProcessId(fg, out rawFgPid);
+        if (rawFgPid > 0 && rawFgPid <= (uint)int.MaxValue) {
+          fgPid = (int)rawFgPid;
+          fgProcessName = TryGetProcessName(fgPid);
+        }
+      }
     }
     return WalkWithProbe(startPid, maxDepth, ProbeProcess, fgHwnd, fgPid, fgClass, fgProcessName);
   }
@@ -592,11 +596,17 @@ public class ClawdWin32 {
 
 const MAX_WINDOWS_INT32_PID = 0x7fffffff;
 
+function normalizeWindowsWalkPid(value) {
+  return Number.isInteger(value) && value > 0 && value <= MAX_WINDOWS_INT32_PID ? value : 0;
+}
+
+function normalizeWindowsWalkDepth(value) {
+  return Number.isInteger(value) && value > 0 ? Math.min(value, 64) : 8;
+}
+
 function buildWindowsProcessSnapshotScript(startPid, maxDepth = 8) {
-  const safeStartPid = Number.isInteger(startPid) && startPid > 0 && startPid <= MAX_WINDOWS_INT32_PID
-    ? startPid
-    : 0;
-  const safeMaxDepth = Number.isInteger(maxDepth) && maxDepth > 0 ? Math.min(maxDepth, 64) : 8;
+  const safeStartPid = normalizeWindowsWalkPid(startPid);
+  const safeMaxDepth = normalizeWindowsWalkDepth(maxDepth);
   return `
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch {}
 $typeDef = @'
@@ -626,13 +636,8 @@ $walk = [ClawdWin32]::Walk(${safeStartPid}, ${safeMaxDepth})
 function getWindowsProcessSnapshot(execFileSync, timeoutMs = 3000, walkOptions = {}) {
   const hasExplicitStartPid = walkOptions
     && Object.prototype.hasOwnProperty.call(walkOptions, "startPid");
-  const rawStartPid = hasExplicitStartPid ? walkOptions.startPid : process.ppid;
-  const startPid = Number.isInteger(rawStartPid) && rawStartPid > 0 && rawStartPid <= MAX_WINDOWS_INT32_PID
-    ? rawStartPid
-    : 0;
-  const maxDepth = Number.isInteger(walkOptions && walkOptions.maxDepth) && walkOptions.maxDepth > 0
-    ? Math.min(walkOptions.maxDepth, 64)
-    : 8;
+  const startPid = normalizeWindowsWalkPid(hasExplicitStartPid ? walkOptions.startPid : process.ppid);
+  const maxDepth = normalizeWindowsWalkDepth(walkOptions && walkOptions.maxDepth);
   if (startPid <= 0) {
     return { processes: new Map(), foregroundWtHwnd: null, selfNotFound: false };
   }
