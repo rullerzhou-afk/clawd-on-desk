@@ -6,7 +6,8 @@ on:
       - '.github/workflows/*apt*'
       - 'distribution/apt/**'
       - 'scripts/apt/**'
-      - 'test/*apt*'
+      - 'test/apt-*'
+      - 'test/*-apt-*'
       - 'src/updater.js'
       - 'src/update-install-format.js'
   workflow_dispatch:
@@ -30,8 +31,8 @@ jobs:
     steps:
       - name: Install test tools
         run: |
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates git python3 gnupg gpgv dpkg-dev
+          apt-get -o Acquire::Retries=5 update
+          apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates git python3 gnupg gpgv dpkg-dev
       - uses: actions/checkout@v4
       - name: Verify APT authentication, package policy, and dpkg lifecycle
         run: python3 test/apt-repository.test.py
