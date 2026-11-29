@@ -96,6 +96,12 @@ const CACHE_PREFIX = "clawd-pidcache-";
 // classification is unambiguous.
 const CACHE_PREFIX_V2 = "clawd-pidcache2-";
 const CACHE_VERSION_V2 = 2;
+// Windows snapshot failure backoff (#1432): distinct non-overlapping prefix
+// keyed by snapshot timeout budget (e.g. 3000 vs 5000 ms), never by session.
+const CACHE_PREFIX_SNAPSHOT_BACKOFF = "clawd-win-snapshot-backoff-";
+const SNAPSHOT_BACKOFF_VERSION = 1;
+const DEFAULT_SNAPSHOT_BACKOFF_TTL_MS = 5000;
+const MAX_SNAPSHOT_BACKOFF_TTL_MS = 60 * 1000;
 // Sweep-only age floor: a file must be idle (mtime) at least this long before
 // it is even considered for cleanup. This is NOT a read-validity clock (see
 // module doc above) — it only bounds how eagerly the low-frequency
@@ -413,6 +419,91 @@ function dropPidCacheV2(namespace, sessionId, cacheCwd) {
   }
 }
 
+// ── Windows snapshot failure backoff (#1432) ──────────────────────────────────
+// Cross-process cooldown keyed ONLY by the snapshot timeout budget tier (e.g.
+// 3000 vs 5000 ms), never by session: a snapshot timeout is a machine-level
+// WMI/PowerShell failure, so uncacheable sessions benefit too, while a 3000 ms
+// timeout never suppresses a 5000 ms budget tier that can still succeed.
+// TTL is measured from failure completion time and reads never renew it.
+function isPositiveTimeoutBudget(value) {
+  return Number.isInteger(value) && value > 0;
+}
+
+function snapshotBackoffFilePath(timeoutMs) {
+  if (!isPositiveTimeoutBudget(timeoutMs)) return null;
+  return path.join(cacheDir(), `${CACHE_PREFIX_SNAPSHOT_BACKOFF}${timeoutMs}.json`);
+}
+
+function isValidSnapshotBackoffShape(obj, timeoutMs, now) {
+  if (!obj || typeof obj !== "object") return false;
+  if (obj.version !== SNAPSHOT_BACKOFF_VERSION) return false;
+  if (obj.timeoutMs !== timeoutMs) return false;
+  if (!Number.isFinite(obj.failedAtMs) || !Number.isFinite(obj.expiresAtMs)) return false;
+  if (obj.expiresAtMs <= obj.failedAtMs) return false;
+  if (obj.expiresAtMs - obj.failedAtMs > MAX_SNAPSHOT_BACKOFF_TTL_MS) return false;
+  if (obj.failedAtMs > now + MAX_SNAPSHOT_BACKOFF_TTL_MS) return false;
+  return true;
+}
+
+// Read-only: never touches mtime or renews TTL. Returns the active backoff
+// record when now < expiresAtMs, or null when absent / corrupt / expired.
+function readSnapshotBackoff(timeoutMs, options = {}) {
+  const file = snapshotBackoffFilePath(timeoutMs);
+  if (!file) return null;
+  const now = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  try {
+    const obj = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!isValidSnapshotBackoffShape(obj, timeoutMs, now)) return null;
+    if (now >= obj.expiresAtMs) return null;
+    return {
+      version: obj.version,
+      timeoutMs: obj.timeoutMs,
+      failedAtMs: obj.failedAtMs,
+      expiresAtMs: obj.expiresAtMs,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeSnapshotBackoff(timeoutMs, options = {}) {
+  const file = snapshotBackoffFilePath(timeoutMs);
+  if (!file) return false;
+  const now = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const ttlMs = Number.isInteger(options.ttlMs) && options.ttlMs > 0
+    ? Math.min(options.ttlMs, MAX_SNAPSHOT_BACKOFF_TTL_MS)
+    : DEFAULT_SNAPSHOT_BACKOFF_TTL_MS;
+  try {
+    writeJsonAtomic(file, {
+      version: SNAPSHOT_BACKOFF_VERSION,
+      timeoutMs,
+      failedAtMs: now,
+      expiresAtMs: now + ttlMs,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearSnapshotBackoff(timeoutMs) {
+  const file = snapshotBackoffFilePath(timeoutMs);
+  if (!file) return;
+  try {
+    fs.unlinkSync(file);
+  } catch {
+    /* already gone / race — fine */
+  }
+}
+
+function parseSnapshotBackoffNameBudget(name) {
+  if (!name.startsWith(CACHE_PREFIX_SNAPSHOT_BACKOFF) || !name.endsWith(".json")) return null;
+  const raw = name.slice(CACHE_PREFIX_SNAPSHOT_BACKOFF.length, -".json".length);
+  if (!/^[1-9]\d*$/.test(raw)) return null;
+  const parsed = Number(raw);
+  return isPositiveTimeoutBudget(parsed) ? parsed : null;
+}
+
 // Classify a temp-dir entry as a v1/v2 cache file or neither. The prefixes are
 // non-overlapping under startsWith (see module doc), so this is unambiguous.
 function classifyPidCacheName(name) {
@@ -451,6 +542,31 @@ function sweepStalePidCaches(options = {}) {
     return;
   }
   for (const name of names) {
+    if (name.startsWith(CACHE_PREFIX_SNAPSHOT_BACKOFF) && name.endsWith(".json")) {
+      const full = path.join(dir, name);
+      try {
+        const st = fs.statSync(full);
+        const expectedBudget = parseSnapshotBackoffNameBudget(name);
+        let expiredOrCorrupt = expectedBudget === null;
+        if (!expiredOrCorrupt) {
+          try {
+            const obj = JSON.parse(fs.readFileSync(full, "utf8"));
+            expiredOrCorrupt = !isValidSnapshotBackoffShape(obj, expectedBudget, now)
+              || now >= obj.expiresAtMs;
+          } catch {
+            expiredOrCorrupt = true;
+          }
+        }
+        if (expiredOrCorrupt) {
+          const st2 = fs.statSync(full);
+          if (st2.mtimeMs !== st.mtimeMs) continue;
+          fs.unlinkSync(full);
+        }
+      } catch {
+        /* raced with a writer/other sweeper — skip */
+      }
+      continue;
+    }
     const kind = classifyPidCacheName(name);
     if (!kind) continue;
     const full = path.join(dir, name);
@@ -523,6 +639,15 @@ module.exports = {
   writePidCacheV2IfAbsent,
   touchPidCacheV2,
   dropPidCacheV2,
+  // Windows snapshot failure backoff (#1432)
+  CACHE_PREFIX_SNAPSHOT_BACKOFF,
+  SNAPSHOT_BACKOFF_VERSION,
+  DEFAULT_SNAPSHOT_BACKOFF_TTL_MS,
+  MAX_SNAPSHOT_BACKOFF_TTL_MS,
+  snapshotBackoffFilePath,
+  readSnapshotBackoff,
+  writeSnapshotBackoff,
+  clearSnapshotBackoff,
   // Test-only seam (no production env surface); see cacheDir() above.
   __setCacheDirForTests,
 };

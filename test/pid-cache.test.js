@@ -619,3 +619,84 @@ describe("pid-cache sweep — dual prefix v1 + v2 (§5.4)", () => {
     }
   });
 });
+
+describe("Windows snapshot failure backoff (#1432)", () => {
+  afterEach(() => {
+    pc.clearSnapshotBackoff(3000);
+    pc.clearSnapshotBackoff(5000);
+    pc.clearSnapshotBackoff(4000);
+  });
+
+  it("keys backoff files by positive integer timeout budget and rejects invalid budgets", () => {
+    const p3000 = pc.snapshotBackoffFilePath(3000);
+    const p5000 = pc.snapshotBackoffFilePath(5000);
+    assert.ok(p3000 && p5000);
+    assert.notStrictEqual(p3000, p5000);
+    assert.ok(path.basename(p3000).startsWith(pc.CACHE_PREFIX_SNAPSHOT_BACKOFF));
+    assert.ok(!path.basename(p3000).startsWith(pc.CACHE_PREFIX));
+    assert.ok(!path.basename(p3000).startsWith(pc.CACHE_PREFIX_V2));
+
+    for (const bad of [0, -100, 1.5, NaN, "3000", null, undefined]) {
+      assert.strictEqual(pc.snapshotBackoffFilePath(bad), null);
+      assert.strictEqual(pc.writeSnapshotBackoff(bad), false);
+      assert.strictEqual(pc.readSnapshotBackoff(bad), null);
+      assert.doesNotThrow(() => pc.clearSnapshotBackoff(bad));
+    }
+  });
+
+  it("writes a 5s default TTL, never renews on read, and expires at nowMs >= expiresAtMs", () => {
+    const t0 = 1_700_000_000_000;
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: t0 }), true);
+
+    const file = pc.snapshotBackoffFilePath(3000);
+    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.deepStrictEqual(Object.keys(raw).sort(), ["expiresAtMs", "failedAtMs", "timeoutMs", "version"]);
+    assert.strictEqual(raw.version, pc.SNAPSHOT_BACKOFF_VERSION);
+    assert.strictEqual(raw.timeoutMs, 3000);
+    assert.strictEqual(raw.failedAtMs, t0);
+    assert.strictEqual(raw.expiresAtMs, t0 + pc.DEFAULT_SNAPSHOT_BACKOFF_TTL_MS);
+
+    const mtimeBefore = fs.statSync(file).mtimeMs;
+    const hit1 = pc.readSnapshotBackoff(3000, { nowMs: t0 + 2500 });
+    const hit2 = pc.readSnapshotBackoff(3000, { nowMs: t0 + 4999 });
+    assert.strictEqual(hit1.expiresAtMs, t0 + 5000);
+    assert.strictEqual(hit2.expiresAtMs, t0 + 5000, "reads must not renew TTL");
+    assert.strictEqual(fs.statSync(file).mtimeMs, mtimeBefore, "reads must not touch mtime");
+    assert.strictEqual(pc.readSnapshotBackoff(5000, { nowMs: t0 + 100 }), null, "5000ms tier is independent");
+
+    assert.strictEqual(pc.readSnapshotBackoff(3000, { nowMs: t0 + 5000 }), null, "exact boundary is expired");
+    assert.strictEqual(pc.readSnapshotBackoff(3000, { nowMs: t0 + 5001 }), null);
+  });
+
+  it("ignores corrupt, mismatched-budget, overlong-TTL, and far-future-skewed backoff files", () => {
+    const t0 = 1_700_000_000_000;
+    const file = pc.snapshotBackoffFilePath(3000);
+    for (const content of [
+      "{ not json",
+      JSON.stringify({ version: 99, timeoutMs: 3000, failedAtMs: t0, expiresAtMs: t0 + 5000 }),
+      JSON.stringify({ version: 1, timeoutMs: 5000, failedAtMs: t0, expiresAtMs: t0 + 5000 }),
+      JSON.stringify({ version: 1, timeoutMs: 3000, failedAtMs: t0, expiresAtMs: t0 }),
+      JSON.stringify({ version: 1, timeoutMs: 3000, failedAtMs: t0, expiresAtMs: t0 + pc.MAX_SNAPSHOT_BACKOFF_TTL_MS + 1 }),
+      JSON.stringify({ version: 1, timeoutMs: 3000, failedAtMs: t0 + pc.MAX_SNAPSHOT_BACKOFF_TTL_MS + 1000, expiresAtMs: t0 + pc.MAX_SNAPSHOT_BACKOFF_TTL_MS + 6000 }),
+    ]) {
+      fs.writeFileSync(file, content, "utf8");
+      assert.strictEqual(pc.readSnapshotBackoff(3000, { nowMs: t0 + 100 }), null);
+    }
+  });
+
+  it("clearSnapshotBackoff removes the backoff file and sweep cleans only expired/corrupt ones", () => {
+    const t0 = 1_700_000_000_000;
+    pc.writeSnapshotBackoff(3000, { nowMs: t0, ttlMs: 5000 });
+    pc.writeSnapshotBackoff(5000, { nowMs: t0, ttlMs: 2000 });
+    const corruptFile = pc.snapshotBackoffFilePath(4000);
+    fs.writeFileSync(corruptFile, "bad-json", "utf8");
+
+    pc.sweepStalePidCaches({ nowMs: t0 + 2500, isProcessAlive: () => true });
+    assert.strictEqual(fs.existsSync(pc.snapshotBackoffFilePath(3000)), true, "active 3000ms backoff must survive sweep");
+    assert.strictEqual(fs.existsSync(pc.snapshotBackoffFilePath(5000)), false, "expired 5000ms backoff is swept");
+    assert.strictEqual(fs.existsSync(corruptFile), false, "corrupt backoff file is swept");
+
+    pc.clearSnapshotBackoff(3000);
+    assert.strictEqual(fs.existsSync(pc.snapshotBackoffFilePath(3000)), false);
+  });
+});

@@ -28,9 +28,10 @@ function createSpawnedHookHarness(options = {}) {
   const localAppData = path.join(home, "local-app-data");
   const xdgConfigHome = path.join(home, "xdg-config");
   const clawdDir = path.join(home, ".clawd");
+  const tempDir = path.join(home, "harness-tmp");
   let sequence = 0;
 
-  for (const directory of [home, userData, appData, localAppData, xdgConfigHome, clawdDir]) {
+  for (const directory of [home, userData, appData, localAppData, xdgConfigHome, clawdDir, tempDir]) {
     fs.mkdirSync(directory, { recursive: true });
   }
 
@@ -77,6 +78,11 @@ function createSpawnedHookHarness(options = {}) {
     ]) {
       delete env[key];
     }
+    Object.assign(env, {
+      TEMP: tempDir,
+      TMP: tempDir,
+      TMPDIR: tempDir,
+    });
     Object.assign(env, runOptions.env || {});
     Object.assign(env, {
       HOME: home,
@@ -159,6 +165,7 @@ function createSpawnedHookHarness(options = {}) {
   return {
     home,
     userData,
+    tempDir,
     run,
     cleanup,
   };

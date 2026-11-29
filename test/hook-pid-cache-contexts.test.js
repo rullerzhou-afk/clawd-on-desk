@@ -321,6 +321,8 @@ describe("#634 subprocess — cache hits spawn nothing; kiro degrades gracefully
   });
   afterEach(() => {
     for (const [ns, sid, cwd] of seeded.splice(0)) pc.dropPidCacheV2(ns, sid, cwd);
+    pc.clearSnapshotBackoff(3000);
+    pc.clearSnapshotBackoff(5000);
   });
 
   // The parent uses pid-cache's test-only override and the child receives the
