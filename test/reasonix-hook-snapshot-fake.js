@@ -54,7 +54,7 @@ const POSIX_PROCESSES = new Map([
 
 childProcess.execFileSync = function (file, args, options) {
   const text = [file, ...(Array.isArray(args) ? args : [])].join(" ");
-  if (/powershell(\.exe)?/i.test(String(file)) && text.includes("Win32_Process")) {
+  if (/powershell(\.exe)?/i.test(String(file)) && text.includes("ClawdWin32")) {
     const recordPath = process.env.CLAWD_TEST_REASONIX_SNAPSHOT_RECORD;
     if (recordPath) {
       try {
