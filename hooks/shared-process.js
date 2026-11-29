@@ -662,12 +662,14 @@ function createPidResolver(options) {
   let _cached = null;
   let _cachedCompletedAtMs = null;
   let _cachedOutcomeRecorded = false;
-  let _gatePassed = false;
+  let _windowsSkipChecked = false;
+  let _windowsSkipReason = null;
 
   // Why the Windows walk may not run at all (#681). Returns a skipReason, or
   // null to proceed. ZERO spawn on every path: isRemoteHookMode is an env read,
   // readRuntimeIdentity is one readFileSync + JSON.parse, and processAlive is
-  // kill(pid, 0) — a syscall, not a process creation.
+  // kill(pid, 0) — a syscall, not a process creation. Memoized per resolver
+  // instance so eventLifecycle and computeFreshSnapshot share one gate check.
   //
   // ownerPid liveness is a LIVENESS hint, not an ownership proof. processAlive
   // maps EPERM to "alive" (a PID we may not signal still exists), which says
@@ -675,10 +677,18 @@ function createPidResolver(options) {
   // owner that outlives its HTTP server, stay explicit residuals — see plan
   // §14.1. Do not describe this as authentication.
   function windowsSkipReason() {
-    if (isRemoteHookMode({ env: gateEnv })) return SKIP_REASON_REMOTE;
+    if (_windowsSkipChecked) return _windowsSkipReason;
+    _windowsSkipChecked = true;
+    if (isRemoteHookMode({ env: gateEnv })) {
+      _windowsSkipReason = SKIP_REASON_REMOTE;
+      return _windowsSkipReason;
+    }
     const identity = readRuntimeIdentityFn();
-    if (!identity || !identity.ok) return SKIP_REASON_OFFLINE;
-    if (!processAlive(identity.ownerPid)) return SKIP_REASON_OFFLINE;
+    if (!identity || !identity.ok || !processAlive(identity.ownerPid)) {
+      _windowsSkipReason = SKIP_REASON_OFFLINE;
+      return _windowsSkipReason;
+    }
+    _windowsSkipReason = null;
     return null;
   }
 
@@ -693,7 +703,7 @@ function createPidResolver(options) {
     // the gate. Moving it below the require re-introduces #681: the module load
     // itself is harmless, but every edit that follows tends to drift the
     // execFileSync call up with it.
-    if (isWin && !_gatePassed) {
+    if (isWin) {
       const skipReason = windowsSkipReason();
       if (skipReason) return unavailableMetadata(skipReason, false);
     }
@@ -1066,16 +1076,10 @@ function createPidResolver(options) {
     }
     if (isWin && !_cached) {
       const skipReason = windowsSkipReason();
-      if (skipReason) {
-        _cached = unavailableMetadata(skipReason, false);
-        _cachedCompletedAtMs = nowMs();
-        _cachedOutcomeRecorded = true;
-        return unavailableContextMetadata(skipReason, false);
-      }
+      if (skipReason) return unavailableContextMetadata(skipReason, false);
       if (pidCache.readSnapshotBackoff(windowsSnapshotTimeoutMs, { nowMs: nowMs() })) {
         return unavailableContextMetadata(SKIP_REASON_SNAPSHOT_BACKOFF, false);
       }
-      _gatePassed = true;
     }
     const meta = freshMetadata(preferAgentPid);
     recordWindowsSnapshotOutcome(pidCache, meta);

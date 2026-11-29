@@ -447,14 +447,9 @@ function isValidSnapshotBackoffShape(obj, timeoutMs, now) {
   return true;
 }
 
-// Read-only: never touches mtime or renews TTL. Returns the active backoff
-// record when now < expiresAtMs, or null when absent / corrupt / expired.
-function readSnapshotBackoff(timeoutMs, options = {}) {
-  const file = snapshotBackoffFilePath(timeoutMs);
-  if (!file) return null;
-  const now = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+function readActiveSnapshotBackoffAtPath(file, timeoutMs, now, stat) {
   try {
-    const st = fs.lstatSync(file);
+    const st = stat || fs.lstatSync(file);
     if (!st.isFile() || st.size > MAX_SNAPSHOT_BACKOFF_BYTES) return null;
     const obj = JSON.parse(fs.readFileSync(file, "utf8"));
     if (!isValidSnapshotBackoffShape(obj, timeoutMs, now)) return null;
@@ -468,6 +463,15 @@ function readSnapshotBackoff(timeoutMs, options = {}) {
   } catch {
     return null;
   }
+}
+
+// Read-only: never touches mtime or renews TTL. Returns the active backoff
+// record when now < expiresAtMs, or null when absent / corrupt / expired.
+function readSnapshotBackoff(timeoutMs, options = {}) {
+  const file = snapshotBackoffFilePath(timeoutMs);
+  if (!file) return null;
+  const now = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  return readActiveSnapshotBackoffAtPath(file, timeoutMs, now);
 }
 
 function writeSnapshotBackoff(timeoutMs, options = {}) {
@@ -552,19 +556,10 @@ function sweepStalePidCaches(options = {}) {
         const st = fs.lstatSync(full);
         if (st.isDirectory()) continue;
         const expectedBudget = parseSnapshotBackoffNameBudget(name);
-        let expiredOrCorrupt = expectedBudget === null
-          || !st.isFile()
-          || st.size > MAX_SNAPSHOT_BACKOFF_BYTES;
-        if (!expiredOrCorrupt) {
-          try {
-            const obj = JSON.parse(fs.readFileSync(full, "utf8"));
-            expiredOrCorrupt = !isValidSnapshotBackoffShape(obj, expectedBudget, now)
-              || now >= obj.expiresAtMs;
-          } catch {
-            expiredOrCorrupt = true;
-          }
-        }
-        if (expiredOrCorrupt) {
+        const active = expectedBudget !== null
+          ? readActiveSnapshotBackoffAtPath(full, expectedBudget, now, st)
+          : null;
+        if (!active) {
           const st2 = fs.lstatSync(full);
           if (st2.isDirectory() || st2.mtimeMs !== st.mtimeMs || st2.isSymbolicLink() !== st.isSymbolicLink()) continue;
           fs.unlinkSync(full);
