@@ -139,7 +139,7 @@ test("DeepSeek rejection survives rebuilding the on-disk runtime store", () => w
   };
   const first = createDeepseekBalanceRuntime({ ...dependencies, runtimeStore: createRuntimeStore({ recordPath }) });
   await first.initialize();
-  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal((await first.refresh()).reason, "credential-rejected");
   first.dispose();
   assert.equal(JSON.parse(fs.readFileSync(recordPath, "utf8")).rejected, true);
   const second = createDeepseekBalanceRuntime({ ...dependencies, runtimeStore: createRuntimeStore({ recordPath }) });
