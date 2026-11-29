@@ -78,12 +78,13 @@ function createSpawnedHookHarness(options = {}) {
     ]) {
       delete env[key];
     }
+    const runEnv = runOptions.env || {};
     Object.assign(env, {
       TEMP: tempDir,
       TMP: tempDir,
-      TMPDIR: tempDir,
+      TMPDIR: runEnv.TMPDIR || runEnv.TMP || runEnv.TEMP || tempDir,
     });
-    Object.assign(env, runOptions.env || {});
+    Object.assign(env, runEnv);
     Object.assign(env, {
       HOME: home,
       USERPROFILE: home,

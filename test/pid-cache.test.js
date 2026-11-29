@@ -636,7 +636,7 @@ describe("Windows snapshot failure backoff (#1432)", () => {
     assert.ok(!path.basename(p3000).startsWith(pc.CACHE_PREFIX));
     assert.ok(!path.basename(p3000).startsWith(pc.CACHE_PREFIX_V2));
 
-    for (const bad of [0, -100, 1.5, NaN, "3000", null, undefined]) {
+    for (const bad of [0, -100, 1.5, NaN, 1e21, Number.MAX_SAFE_INTEGER + 1, "3000", null, undefined]) {
       assert.strictEqual(pc.snapshotBackoffFilePath(bad), null);
       assert.strictEqual(pc.writeSnapshotBackoff(bad), false);
       assert.strictEqual(pc.readSnapshotBackoff(bad), null);
@@ -678,9 +678,52 @@ describe("Windows snapshot failure backoff (#1432)", () => {
       JSON.stringify({ version: 1, timeoutMs: 3000, failedAtMs: t0, expiresAtMs: t0 }),
       JSON.stringify({ version: 1, timeoutMs: 3000, failedAtMs: t0, expiresAtMs: t0 + pc.MAX_SNAPSHOT_BACKOFF_TTL_MS + 1 }),
       JSON.stringify({ version: 1, timeoutMs: 3000, failedAtMs: t0 + pc.MAX_SNAPSHOT_BACKOFF_TTL_MS + 1000, expiresAtMs: t0 + pc.MAX_SNAPSHOT_BACKOFF_TTL_MS + 6000 }),
+      // Backward clock jump where failedAtMs is within +60s and TTL <= 60s,
+      // but remaining suppression (expiresAtMs - now) exceeds MAX_SNAPSHOT_BACKOFF_TTL_MS (60s).
+      JSON.stringify({ version: 1, timeoutMs: 3000, failedAtMs: t0 + 50_000, expiresAtMs: t0 + 90_000 }),
+      // Oversized payload (> 4096 bytes) must be rejected before JSON.parse.
+      `${JSON.stringify({ version: 1, timeoutMs: 3000, failedAtMs: t0, expiresAtMs: t0 + 5000 })}${" ".repeat(4200)}`,
     ]) {
       fs.writeFileSync(file, content, "utf8");
       assert.strictEqual(pc.readSnapshotBackoff(3000, { nowMs: t0 + 100 }), null);
+    }
+  });
+
+  it("rejects and sweeps oversized or symlinked backoff entries", () => {
+    const t0 = 1_700_000_000_000;
+    const oversized = pc.snapshotBackoffFilePath(4000);
+    fs.writeFileSync(
+      oversized,
+      `${JSON.stringify({ version: 1, timeoutMs: 4000, failedAtMs: t0, expiresAtMs: t0 + 5000 })}${" ".repeat(4200)}`,
+      "utf8"
+    );
+    assert.strictEqual(pc.readSnapshotBackoff(4000, { nowMs: t0 + 100 }), null);
+    pc.sweepStalePidCaches({ nowMs: t0 + 100, isProcessAlive: () => true });
+    assert.strictEqual(fs.existsSync(oversized), false, "oversized backoff file must be swept");
+
+    const target = path.join(ISO_DIR, "backoff-symlink-target.json");
+    fs.writeFileSync(
+      target,
+      JSON.stringify({ version: 1, timeoutMs: 4000, failedAtMs: t0, expiresAtMs: t0 + 5000 }),
+      "utf8"
+    );
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(target, oversized);
+      symlinkCreated = true;
+    } catch {
+      // Unprivileged Windows without Developer Mode cannot create file symlinks.
+    }
+    try {
+      if (symlinkCreated) {
+        assert.strictEqual(pc.readSnapshotBackoff(4000, { nowMs: t0 + 100 }), null, "must not follow backoff symlink");
+        pc.sweepStalePidCaches({ nowMs: t0 + 100, isProcessAlive: () => true });
+        assert.strictEqual(fs.existsSync(oversized), false, "symlinked backoff entry must be swept");
+        assert.strictEqual(fs.existsSync(target), true, "symlink target itself must not be removed");
+      }
+    } finally {
+      try { fs.unlinkSync(oversized); } catch {}
+      try { fs.unlinkSync(target); } catch {}
     }
   });
 

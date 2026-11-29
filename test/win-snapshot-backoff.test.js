@@ -360,4 +360,141 @@ describe("#1432 Windows snapshot failure backoff in shared-process", () => {
       posix.cleanup();
     }
   });
+
+  it("isolates 5000ms backoff from 3000ms event misses (reverse budget isolation)", () => {
+    const clock = 1_700_000_060_000;
+    pc.writeSnapshotBackoff(5000, { nowMs: clock });
+    const r3000 = mkResolver({ windowsSnapshotTimeoutMs: 3000, nowMs: () => clock + 500 });
+    try {
+      const r = r3000.resolve({
+        namespace: "claude-code", sessionId: "rev-tier-1", cacheCwd: CWD, lifecycle: "event", cacheable: true,
+      });
+      assert.strictEqual(r3000.spawns(), 1, "5000ms backoff must not suppress 3000ms tier");
+      assert.strictEqual(r.snapshotOk, true);
+    } finally {
+      r3000.cleanup();
+    }
+  });
+
+  it("lets a failing start retry during active backoff refresh TTL from the new failure completion", () => {
+    const clock = 1_700_000_070_000;
+    pc.writeSnapshotBackoff(3000, { nowMs: clock, ttlMs: 5000 });
+    const startFail = mkResolver({
+      windowsSnapshotTimeoutMs: 3000,
+      snapshotFn: () => "",
+      nowMs: () => clock + 2000,
+    });
+    try {
+      const r = startFail.resolve({
+        namespace: "claude-code", sessionId: "start-fail-1", cacheCwd: CWD, lifecycle: "start", cacheable: true,
+      });
+      assert.strictEqual(startFail.spawns(), 1, "start still attempts during active backoff");
+      assert.strictEqual(r.attempted, true);
+      assert.strictEqual(r.skipReason, "snapshot-failed");
+      const active = pc.readSnapshotBackoff(3000, { nowMs: clock + 2100 });
+      assert.ok(active);
+      assert.strictEqual(active.failedAtMs, clock + 2000);
+      assert.strictEqual(active.expiresAtMs, clock + 7000);
+    } finally {
+      startFail.cleanup();
+    }
+  });
+
+  it("keeps legacy Claude v1 -> v2 promotion zero-spawn during active backoff", () => {
+    const clock = 1_700_000_080_000;
+    pc.writePidCache("v1-promo-sess", CWD, {
+      stablePid: process.ppid,
+      agentPid: process.pid,
+      agentCommandLine: "node C:/x/claude-code/cli.js",
+      detectedEditor: null,
+    });
+    pc.writeSnapshotBackoff(3000, { nowMs: clock });
+
+    const promo = mkResolver({ windowsSnapshotTimeoutMs: 3000, nowMs: () => clock + 500 });
+    try {
+      const r = promo.resolve({
+        namespace: "claude-code", sessionId: "v1-promo-sess", cacheCwd: CWD, lifecycle: "event", cacheable: true,
+      });
+      assert.strictEqual(promo.spawns(), 0, "live v1 promotion must bypass backoff with zero spawn");
+      assert.strictEqual(r.cacheSource, "v1");
+      assert.strictEqual(r.agentPid, process.pid);
+      assert.strictEqual(r.stablePid, process.ppid);
+      assert.ok(pc.readPidCacheV2("claude-code", "v1-promo-sess", CWD), "v1 promoted into v2");
+    } finally {
+      promo.cleanup();
+    }
+  });
+
+  it("stamps prewarmed failure at snapshot completion time and never renews backoff on same-resolver re-entry", () => {
+    let clock = 1_700_000_090_000;
+    const prewarmed = mkResolver({
+      windowsSnapshotTimeoutMs: 3000,
+      snapshotFn: () => {
+        clock += 250; // snapshot completed at t + 250
+        return "";
+      },
+      nowMs: () => clock,
+    });
+    try {
+      // Simulate SessionStart prewarm via no-arg resolve(), followed by a 3s stdin wait
+      const pre = prewarmed.resolve();
+      assert.strictEqual(pre.skipReason, "snapshot-failed");
+      clock += 3000;
+
+      const s1 = prewarmed.resolve({
+        namespace: "claude-code", sessionId: "prewarm-1", cacheCwd: CWD, lifecycle: "start", cacheable: true,
+      });
+      assert.strictEqual(s1.skipReason, "snapshot-failed");
+      assert.strictEqual(prewarmed.spawns(), 1);
+      const rec = pc.readSnapshotBackoff(3000, { nowMs: clock + 10 });
+      assert.ok(rec);
+      assert.strictEqual(rec.failedAtMs, 1_700_000_090_250, "failedAtMs must reflect snapshot completion, not post-stdin start time");
+      assert.strictEqual(rec.expiresAtMs, 1_700_000_095_250);
+
+      // Re-entering the same resolver later must NOT renew the TTL without a new attempt.
+      clock += 1500;
+      prewarmed.resolve({
+        namespace: "claude-code", sessionId: "prewarm-1", cacheCwd: CWD, lifecycle: "event", cacheable: true,
+      });
+      const rec2 = pc.readSnapshotBackoff(3000, { nowMs: clock + 10 });
+      assert.ok(rec2);
+      assert.strictEqual(rec2.failedAtMs, 1_700_000_090_250, "re-entry on cached failure must not renew backoff TTL");
+      assert.strictEqual(rec2.expiresAtMs, 1_700_000_095_250);
+    } finally {
+      prewarmed.cleanup();
+    }
+  });
+
+  it("checks readRuntimeIdentity only once on a cold Windows event miss", () => {
+    const clock = 1_700_000_100_000;
+    let identityReads = 0;
+    const { mod, cleanup } = loadSharedProcessWithMock({
+      platform: "win32",
+      execFileSyncMock: () => snapshotJson([
+        { pid: process.pid, name: "node.exe", ppid: process.ppid, cmd: "node C:/x/claude-code/cli.js" },
+        { pid: process.ppid, name: "windowsterminal.exe", ppid: 0 },
+      ]),
+    });
+    try {
+      const resolve = mod.createPidResolver({
+        readRuntimeIdentity: () => {
+          identityReads++;
+          return LIVE_IDENTITY;
+        },
+        env: {},
+        platformConfig: mod.getPlatformConfig(),
+        startPid: process.pid,
+        agentCmdlineCheck: (cmd) => cmd.includes("claude-code"),
+        windowsSnapshotTimeoutMs: 3000,
+        nowMs: () => clock,
+      });
+      const r = resolve({
+        namespace: "claude-code", sessionId: "single-gate-1", cacheCwd: CWD, lifecycle: "event", cacheable: true,
+      });
+      assert.strictEqual(r.snapshotOk, true);
+      assert.strictEqual(identityReads, 1, "eventLifecycle must not duplicate the runtime.json gate check");
+    } finally {
+      cleanup();
+    }
+  });
 });

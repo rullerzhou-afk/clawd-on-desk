@@ -102,6 +102,7 @@ const CACHE_PREFIX_SNAPSHOT_BACKOFF = "clawd-win-snapshot-backoff-";
 const SNAPSHOT_BACKOFF_VERSION = 1;
 const DEFAULT_SNAPSHOT_BACKOFF_TTL_MS = 5000;
 const MAX_SNAPSHOT_BACKOFF_TTL_MS = 60 * 1000;
+const MAX_SNAPSHOT_BACKOFF_BYTES = 4096;
 // Sweep-only age floor: a file must be idle (mtime) at least this long before
 // it is even considered for cleanup. This is NOT a read-validity clock (see
 // module doc above) — it only bounds how eagerly the low-frequency
@@ -426,7 +427,7 @@ function dropPidCacheV2(namespace, sessionId, cacheCwd) {
 // timeout never suppresses a 5000 ms budget tier that can still succeed.
 // TTL is measured from failure completion time and reads never renew it.
 function isPositiveTimeoutBudget(value) {
-  return Number.isInteger(value) && value > 0;
+  return Number.isSafeInteger(value) && value > 0;
 }
 
 function snapshotBackoffFilePath(timeoutMs) {
@@ -442,6 +443,7 @@ function isValidSnapshotBackoffShape(obj, timeoutMs, now) {
   if (obj.expiresAtMs <= obj.failedAtMs) return false;
   if (obj.expiresAtMs - obj.failedAtMs > MAX_SNAPSHOT_BACKOFF_TTL_MS) return false;
   if (obj.failedAtMs > now + MAX_SNAPSHOT_BACKOFF_TTL_MS) return false;
+  if (obj.expiresAtMs > now + MAX_SNAPSHOT_BACKOFF_TTL_MS) return false;
   return true;
 }
 
@@ -452,6 +454,8 @@ function readSnapshotBackoff(timeoutMs, options = {}) {
   if (!file) return null;
   const now = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   try {
+    const st = fs.lstatSync(file);
+    if (!st.isFile() || st.size > MAX_SNAPSHOT_BACKOFF_BYTES) return null;
     const obj = JSON.parse(fs.readFileSync(file, "utf8"));
     if (!isValidSnapshotBackoffShape(obj, timeoutMs, now)) return null;
     if (now >= obj.expiresAtMs) return null;
@@ -545,9 +549,12 @@ function sweepStalePidCaches(options = {}) {
     if (name.startsWith(CACHE_PREFIX_SNAPSHOT_BACKOFF) && name.endsWith(".json")) {
       const full = path.join(dir, name);
       try {
-        const st = fs.statSync(full);
+        const st = fs.lstatSync(full);
+        if (st.isDirectory()) continue;
         const expectedBudget = parseSnapshotBackoffNameBudget(name);
-        let expiredOrCorrupt = expectedBudget === null;
+        let expiredOrCorrupt = expectedBudget === null
+          || !st.isFile()
+          || st.size > MAX_SNAPSHOT_BACKOFF_BYTES;
         if (!expiredOrCorrupt) {
           try {
             const obj = JSON.parse(fs.readFileSync(full, "utf8"));
@@ -558,8 +565,8 @@ function sweepStalePidCaches(options = {}) {
           }
         }
         if (expiredOrCorrupt) {
-          const st2 = fs.statSync(full);
-          if (st2.mtimeMs !== st.mtimeMs) continue;
+          const st2 = fs.lstatSync(full);
+          if (st2.isDirectory() || st2.mtimeMs !== st.mtimeMs || st2.isSymbolicLink() !== st.isSymbolicLink()) continue;
           fs.unlinkSync(full);
         }
       } catch {
