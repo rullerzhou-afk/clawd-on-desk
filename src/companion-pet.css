@@ -1,0 +1,19 @@
+html, body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  user-select: none;
+  touch-action: none;
+  cursor: grab;
+  color-scheme: light dark;
+  background: transparent;
+}
+
+body:active { cursor: grabbing; }
+
+body > * {
+  position: absolute;
+  pointer-events: none;
+  object-fit: contain;
+}
