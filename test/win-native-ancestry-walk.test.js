@@ -23,10 +23,11 @@ const LIVE_GATE = {
 // ═════════════════════════════════════════════════════════════════════════════
 
 describe("Windows bounded native ancestry walk — cross-platform contracts (#1432)", () => {
-  it("builds a bounded native Win32/NT script with zero WMI Win32_Process calls", () => {
+  it("builds a bounded native Win32/NT script with UTF-8 stdout and zero WMI Win32_Process calls", () => {
     const script = sharedProcess.buildWindowsProcessSnapshotScript(4321, 6);
     assert.strictEqual(script.includes("Get-CimInstance"), false);
     assert.strictEqual(script.includes("Win32_Process"), false);
+    assert.match(script, /\[Console\]::OutputEncoding = New-Object System\.Text\.UTF8Encoding \$false/);
     assert.match(script, /NtQueryInformationProcess/);
     assert.match(script, /QueryFullProcessImageName/);
     assert.match(script, /GetProcessTimes/);
@@ -35,6 +36,29 @@ describe("Windows bounded native ancestry walk — cross-platform contracts (#14
 
     const clamped = sharedProcess.buildWindowsProcessSnapshotScript(999, 500);
     assert.match(clamped, /\[ClawdWin32\]::Walk\(999, 64\)/);
+
+    const overflow = sharedProcess.buildWindowsProcessSnapshotScript(0x80000000, 8);
+    assert.match(overflow, /\[ClawdWin32\]::Walk\(0, 8\)/, "PID > Int32.MaxValue must not overflow C# int");
+  });
+
+  it("refuses to spawn PowerShell when explicit startPid exceeds Int32.MaxValue", () => {
+    let spawns = 0;
+    const { mod, cleanup } = loadSharedProcessWithMock({
+      platform: "win32",
+      execFileSyncMock: () => { spawns++; return "{}"; },
+    });
+    try {
+      const r = mod.createPidResolver({
+        ...LIVE_GATE,
+        platformConfig: mod.getPlatformConfig(),
+        startPid: 0x80000000,
+      })();
+      assert.strictEqual(spawns, 0, "must not spawn or silently fall back to process.ppid");
+      assert.strictEqual(r.snapshotOk, false);
+      assert.strictEqual(r.skipReason, "snapshot-failed");
+    } finally {
+      cleanup();
+    }
   });
 
   it("captures foregroundWtHwnd from separate fgPid metadata without reattaching a rejected parent edge", () => {
@@ -74,6 +98,33 @@ describe("Windows bounded native ancestry walk — cross-platform contracts (#14
       assert.strictEqual(result.terminalPid, null);
       assert.strictEqual(result.stablePid, 500);
       assert.strictEqual(result.agentPid, 500);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("accepts WindowsTerminalPreview.exe as a foreground Windows Terminal host", () => {
+    const { mod, cleanup } = loadSharedProcessWithMock({
+      platform: "win32",
+      execFileSyncMock: () => JSON.stringify({
+        processes: [{ ProcessId: 500, ParentProcessId: 0, Name: "cmd.exe", CommandLine: "cmd.exe", StartIdentity: "100" }],
+        selfNotFound: false,
+        foreground: {
+          hwnd: "135790",
+          pid: 700,
+          className: "CASCADIA_HOSTING_WINDOW_CLASS",
+          processName: "WindowsTerminalPreview.exe",
+        },
+      }),
+    });
+    try {
+      const result = mod.createPidResolver({
+        ...LIVE_GATE,
+        platformConfig: mod.getPlatformConfig(),
+        startPid: 500,
+      })();
+      assert.strictEqual(result.foregroundWtHwnd, "135790");
+      assert.deepStrictEqual(result.pidChain, [500]);
     } finally {
       cleanup();
     }
@@ -199,12 +250,7 @@ describe("Windows bounded native ancestry walk — cross-platform contracts (#14
   // and named-agent `claude -p` cannot be detected as headless.
   it("class 60 CommandLine failure on node.exe misses agentCmdlineCheck and skips v2 cache while keeping terminal/ancestry", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-cmd60-node-"));
-    const prevTemp = process.env.TEMP;
-    const prevTmp = process.env.TMP;
-    const prevTmpdir = process.env.TMPDIR;
-    process.env.TEMP = tmpDir;
-    process.env.TMP = tmpDir;
-    process.env.TMPDIR = tmpDir;
+    pidCache.__setCacheDirForTests(tmpDir);
     const { mod, cleanup } = loadSharedProcessWithMock({
       platform: "win32",
       execFileSyncMock: () => JSON.stringify({
@@ -225,7 +271,7 @@ describe("Windows bounded native ancestry walk — cross-platform contracts (#14
         startPid: 500,
         agentNames: { win: new Set(["claude.exe"]) },
         agentCmdlineCheck: (cmd) => cmd.includes("claude-code"),
-        headlessCheck: (cmd) => /(?:^|\s)(-p|--print)(?:\s|$)/.test(cmd),
+        headlessCheck: (cmd) => /\s(-p|--print)(\s|$)/.test(cmd),
       });
       const meta = resolve({
         namespace: "claude-code",
@@ -249,20 +295,20 @@ describe("Windows bounded native ancestry walk — cross-platform contracts (#14
       assert.strictEqual(pidCache.readPidCacheV2("claude-code", "cmd60-node-session", "C:/work/project"), null);
     } finally {
       cleanup();
-      if (prevTemp === undefined) delete process.env.TEMP; else process.env.TEMP = prevTemp;
-      if (prevTmp === undefined) delete process.env.TMP; else process.env.TMP = prevTmp;
-      if (prevTmpdir === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = prevTmpdir;
+      pidCache.__setCacheDirForTests(null);
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
-  it("class 60 CommandLine failure on claude.exe still matches agentPid by name but cannot detect headless (-p)", () => {
+  it("class 60 CommandLine failure on claude.exe matches by name, degrades headless (-p) to false, and persists that degraded flag to v2 cache", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-cmd60-claude-"));
+    pidCache.__setCacheDirForTests(tmpDir);
     const { mod, cleanup } = loadSharedProcessWithMock({
       platform: "win32",
       execFileSyncMock: () => JSON.stringify({
         processes: [
           // Native claude.exe launched as `claude -p`, but class 60 failed => CommandLine is null
-          { ProcessId: 500, ParentProcessId: 600, Name: "claude.exe", CommandLine: null, StartIdentity: "639315407827092140" },
+          { ProcessId: process.pid, ParentProcessId: 600, Name: "claude.exe", CommandLine: null, StartIdentity: "639315407827092140" },
           { ProcessId: 600, ParentProcessId: 0, Name: "conhost.exe", CommandLine: null, StartIdentity: "639315407807301330" },
         ],
         selfNotFound: false,
@@ -273,24 +319,33 @@ describe("Windows bounded native ancestry walk — cross-platform contracts (#14
       const resolve = mod.createPidResolver({
         ...LIVE_GATE,
         platformConfig: mod.getPlatformConfig(),
-        startPid: 500,
+        startPid: process.pid,
         agentNames: { win: new Set(["claude.exe"]) },
-        headlessCheck: (cmd) => /(?:^|\s)(-p|--print)(?:\s|$)/.test(cmd),
+        headlessCheck: (cmd) => /\s(-p|--print)(\s|$)/.test(cmd),
       });
       const meta = resolve({
         namespace: "claude-code",
         sessionId: "cmd60-headless-session",
         cacheCwd: "C:/work/project",
         lifecycle: "start",
-        cacheable: false,
+        cacheable: true,
       });
-      assert.strictEqual(meta.agentPid, 500, "named agent still resolves by Name");
+      assert.strictEqual(meta.agentPid, process.pid, "named agent still resolves by Name");
       assert.strictEqual(meta.agentCommandLine, "");
       assert.strictEqual(meta.headless, false, "explicit degraded consequence: headless (-p) cannot be inferred when class 60 fails");
       assert.strictEqual(meta.agentProcessStartIdentity, "win32:639315407827092140");
       assert.strictEqual(meta.stablePid, 600);
+      // Contrasting cache consequence: unlike node.exe (agentPid:null), a named-agent
+      // match DOES write v2 cache with degraded headless:false for this session.
+      const cached = pidCache.readPidCacheV2("claude-code", "cmd60-headless-session", "C:/work/project");
+      assert.ok(cached, "named-agent match writes v2 cache");
+      assert.strictEqual(cached.agentPid, process.pid);
+      assert.strictEqual(cached.stablePid, 600);
+      assert.strictEqual(cached.headless, false);
     } finally {
       cleanup();
+      pidCache.__setCacheDirForTests(null);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });
@@ -325,10 +380,10 @@ ${bodyScript}
 $makeProbe = {
   param([hashtable]$table)
   return [System.Func[int, ClawdWin32ProbeResult]]{
-    param([int]$pid)
+    param([int]$targetPid)
     $r = New-Object ClawdWin32ProbeResult
-    if ($table.ContainsKey($pid)) {
-      $row = $table[$pid]
+    if ($table.ContainsKey($targetPid)) {
+      $row = $table[$targetPid]
       $r.Found = [bool]$row.Found
       $r.NotFound = [bool]$row.NotFound
       $r.ParentProcessId = [int]$row.ParentProcessId
@@ -374,6 +429,12 @@ $selfLoopTable = @{
 }
 $selfLoopWalk = [ClawdWin32]::WalkWithProbe(100, 8, (& $makeProbe $selfLoopTable), $null, 0, '', '')
 
+# Case 5: Access denied on startPid (Found=$false, NotFound=$false) must keep SelfNotFound=$false
+$accessDeniedTable = @{
+  100 = @{ Found = $false; NotFound = $false; ParentProcessId = 0; Name = ''; CommandLine = $null; FullCreateTicks = [long]0 }
+}
+$accessDeniedWalk = [ClawdWin32]::WalkWithProbe(100, 8, (& $makeProbe $accessDeniedTable), $null, 0, '', '')
+
 [pscustomobject]@{
   subMicroReject = [ClawdWin32]::IsValidParentEdge([long]639315407827092143, [long]639315407827092145)
   subMicroAccept = [ClawdWin32]::IsValidParentEdge([long]639315407827092145, [long]639315407827092143)
@@ -388,6 +449,10 @@ $selfLoopWalk = [ClawdWin32]::WalkWithProbe(100, 8, (& $makeProbe $selfLoopTable
   valid = @{ processes = @($validWalk.Processes) }
   cycle = @{ processes = @($cycleWalk.Processes) }
   selfLoop = @{ processes = @($selfLoopWalk.Processes) }
+  accessDenied = @{
+    processes = @($accessDeniedWalk.Processes)
+    selfNotFound = [bool]$accessDeniedWalk.SelfNotFound
+  }
 } | ConvertTo-Json -Compress -Depth 6
 `);
 
@@ -420,6 +485,10 @@ $selfLoopWalk = [ClawdWin32]::WalkWithProbe(100, 8, (& $makeProbe $selfLoopTable
     // Case 4: Self-loop clears ppid
     assert.deepStrictEqual(res.selfLoop.processes.map((p) => p.ProcessId), [100]);
     assert.strictEqual(res.selfLoop.processes[0].ParentProcessId, 0);
+
+    // Case 5: Access denied on startPid keeps SelfNotFound=false (-> snapshot-failed)
+    assert.strictEqual(res.accessDenied.processes.length, 0);
+    assert.strictEqual(res.accessDenied.selfNotFound, false);
   });
 
   it("walks this live Node process via native Win32/NT APIs with lease-identical StartIdentity and bounded maxDepth", () => {
@@ -428,6 +497,7 @@ $selfLoopWalk = [ClawdWin32]::WalkWithProbe(100, 8, (& $makeProbe $selfLoopTable
       platformConfig: sharedProcess.getPlatformConfig(),
       startPid: process.pid,
       maxDepth: 2,
+      windowsSnapshotTimeoutMs: 5000,
       agentNames: { win: new Set(["node.exe"]) },
     });
     const result = resolve();
@@ -443,19 +513,28 @@ $selfLoopWalk = [ClawdWin32]::WalkWithProbe(100, 8, (& $makeProbe $selfLoopTable
 
   it("retries NtQueryInformationProcess(60) buffer growth to recover a >2KB live command line", async () => {
     const marker = `CLAWD_LONG_CMDLINE_MARKER_${"X".repeat(2400)}_END`;
-    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 15000)", marker], {
-      stdio: "ignore",
-      windowsHide: true,
-    });
+    const child = spawn(
+      process.execPath,
+      ["-e", "process.stdout.write('ready\\n'); setTimeout(() => {}, 15000);", marker],
+      { stdio: ["ignore", "pipe", "ignore"], windowsHide: true }
+    );
     try {
       assert.ok(Number.isInteger(child.pid) && child.pid > 0);
-      // Give the child a moment to initialize before probing
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((resolve, reject) => {
+        let buf = "";
+        const timer = setTimeout(() => reject(new Error("timed out waiting for probe child ready")), 5000);
+        child.stdout.on("data", (chunk) => {
+          buf += chunk.toString("utf8");
+          if (buf.includes("ready")) { clearTimeout(timer); resolve(); }
+        });
+        child.once("exit", (code) => { clearTimeout(timer); reject(new Error(`probe child exited early: ${code}`)); });
+      });
       const resolve = sharedProcess.createPidResolver({
         ...LIVE_GATE,
         platformConfig: sharedProcess.getPlatformConfig(),
         startPid: child.pid,
         maxDepth: 2,
+        windowsSnapshotTimeoutMs: 5000,
         agentCmdlineCheck: (cmd) => cmd.includes(marker),
       });
       const result = resolve();
@@ -472,6 +551,7 @@ $selfLoopWalk = [ClawdWin32]::WalkWithProbe(100, 8, (& $makeProbe $selfLoopTable
       ...LIVE_GATE,
       platformConfig: sharedProcess.getPlatformConfig(),
       startPid: 2147483640,
+      windowsSnapshotTimeoutMs: 5000,
     });
     const result = resolve();
     assert.strictEqual(result.snapshotOk, false);

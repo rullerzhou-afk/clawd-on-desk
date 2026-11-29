@@ -369,12 +369,13 @@ public class ClawdWin32 {
 
   private static string TryGetProcessNameFromHandle(IntPtr hProc) {
     int cap = 1024;
-    for (int attempt = 0; attempt < 3; attempt++) {
+    for (int attempt = 0; attempt < 4; attempt++) {
       StringBuilder sb = new StringBuilder(cap);
       uint size = (uint)sb.Capacity;
       if (QueryFullProcessImageName(hProc, 0, sb, ref size)) {
         if (size == 0) return "";
-        return ExtractProcessBasename(sb.ToString(0, (int)size));
+        int len = Math.Min((int)size, sb.Length);
+        return ExtractProcessBasename(sb.ToString(0, len));
       }
       int err = Marshal.GetLastWin32Error();
       if (err != ERROR_INSUFFICIENT_BUFFER || cap >= 32768) return "";
@@ -589,10 +590,15 @@ public class ClawdWin32 {
 }
 `;
 
+const MAX_WINDOWS_INT32_PID = 0x7fffffff;
+
 function buildWindowsProcessSnapshotScript(startPid, maxDepth = 8) {
-  const safeStartPid = Number.isInteger(startPid) && startPid > 0 ? startPid : 0;
+  const safeStartPid = Number.isInteger(startPid) && startPid > 0 && startPid <= MAX_WINDOWS_INT32_PID
+    ? startPid
+    : 0;
   const safeMaxDepth = Number.isInteger(maxDepth) && maxDepth > 0 ? Math.min(maxDepth, 64) : 8;
   return `
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch {}
 $typeDef = @'
 ${WINDOWS_PROCESS_SNAPSHOT_TYPE_DEF}
 '@
@@ -618,13 +624,16 @@ $walk = [ClawdWin32]::Walk(${safeStartPid}, ${safeMaxDepth})
 // enumerating every process on the machine via WMI Win32_Process (#1432).
 // Returns an empty process map on failure.
 function getWindowsProcessSnapshot(execFileSync, timeoutMs = 3000, walkOptions = {}) {
-  const startPid = Number.isInteger(walkOptions && walkOptions.startPid) && walkOptions.startPid > 0
-    ? walkOptions.startPid
-    : process.ppid;
+  const hasExplicitStartPid = walkOptions
+    && Object.prototype.hasOwnProperty.call(walkOptions, "startPid");
+  const rawStartPid = hasExplicitStartPid ? walkOptions.startPid : process.ppid;
+  const startPid = Number.isInteger(rawStartPid) && rawStartPid > 0 && rawStartPid <= MAX_WINDOWS_INT32_PID
+    ? rawStartPid
+    : 0;
   const maxDepth = Number.isInteger(walkOptions && walkOptions.maxDepth) && walkOptions.maxDepth > 0
     ? Math.min(walkOptions.maxDepth, 64)
     : 8;
-  if (!Number.isInteger(startPid) || startPid <= 0) {
+  if (startPid <= 0) {
     return { processes: new Map(), foregroundWtHwnd: null, selfNotFound: false };
   }
   try {
