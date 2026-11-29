@@ -111,12 +111,16 @@ after(() => hookHarness.cleanup());
 const LIVE_RUNTIME = () => ({ app: "clawd-on-desk", port: 23333, ownerPid: process.pid });
 
 function runHookOffline(adapter, { runtimeJson, env } = {}) {
+  // Each vacuity check uses SPAWN_RECORDER, which simulates a failed snapshot
+  // and writes a budget-keyed backoff file into TEMP. Give each run a fresh
+  // temp dir so one adapter's simulated failure never suppresses the next.
+  const runTemp = fs.mkdtempSync(path.join(hookHarness.tempDir, "run-"));
   return hookHarness.run({
     script: path.join(HOOKS_DIR, adapter.name),
     args: adapter.argv || [],
     payload: adapter.payload,
     runtimeJson,
-    env,
+    env: { TEMP: runTemp, TMP: runTemp, TMPDIR: runTemp, ...(env || {}) },
     httpContract: "block",
     probeProcessSpawns: true,
   });
