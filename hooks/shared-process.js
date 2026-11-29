@@ -991,8 +991,10 @@ function createPidResolver(options) {
     if (!isWin || !meta || _cachedOutcomeRecorded) return;
     _cachedOutcomeRecorded = true;
     if (meta.attempted === true && meta.skipReason === SKIP_REASON_SNAPSHOT_FAILED) {
+      const currentNow = nowMs();
       pidCache.writeSnapshotBackoff(windowsSnapshotTimeoutMs, {
-        nowMs: Number.isFinite(_cachedCompletedAtMs) ? _cachedCompletedAtMs : nowMs(),
+        nowMs: Number.isFinite(_cachedCompletedAtMs) ? _cachedCompletedAtMs : currentNow,
+        currentNowMs: currentNow,
         ...(snapshotBackoffTtlMs !== undefined ? { ttlMs: snapshotBackoffTtlMs } : {}),
       });
     } else if (meta.snapshotOk === true) {

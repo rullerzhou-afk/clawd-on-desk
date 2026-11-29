@@ -497,4 +497,98 @@ describe("#1432 Windows snapshot failure backoff in shared-process", () => {
       cleanup();
     }
   });
+
+  // Regression for PR #1442 review: late SessionStart prewarm failure (A) must
+  // not overwrite a fresher failure written by another process (B) and rewind
+  // the deadline for subsequent hooks (C).
+  it("preserves a fresher backoff when a prewarmed SessionStart fails earlier and writes later (A/B/C interleaving)", () => {
+    const base = 1_700_000_200_000;
+    let clock = base + 3000;
+    const { mod, cleanup } = loadSharedProcessWithMock({
+      platform: "win32",
+      execFileSyncMock: () => { throw new Error("unexpected direct execFileSync"); },
+    });
+    const makeHook = (succeeds) => {
+      let spawns = 0;
+      const resolve = mod.createPidResolver({
+        readRuntimeIdentity: () => LIVE_IDENTITY,
+        env: {},
+        platformConfig: mod.getPlatformConfig(),
+        startPid: process.pid,
+        agentCmdlineCheck: (cmd) => cmd.includes("claude-code"),
+        windowsSnapshotTimeoutMs: 3000,
+        nowMs: () => clock,
+        getWindowsProcessSnapshot: () => {
+          spawns++;
+          if (!succeeds) return { processes: new Map(), foregroundWtHwnd: null };
+          return {
+            processes: new Map([
+              [process.pid, { name: "node.exe", ppid: process.ppid, commandLine: "node C:/x/claude-code/cli.js", startIdentity: null }],
+              [process.ppid, { name: "windowsterminal.exe", ppid: 0, commandLine: "", startIdentity: null }],
+            ]),
+            foregroundWtHwnd: null,
+          };
+        },
+      });
+      return { resolve, spawns: () => spawns };
+    };
+
+    try {
+      const hookA = makeHook(false);
+      const hookB = makeHook(false);
+      const hookC = makeHook(true);
+      const hookD = makeHook(true);
+
+      // 3.0s: Hook A's SessionStart prewarm times out and caches completion time (3.0s),
+      // then waits for stdin without writing the backoff file yet.
+      const preA = hookA.resolve();
+      assert.strictEqual(preA.skipReason, "snapshot-failed");
+      assert.strictEqual(hookA.spawns(), 1);
+      assert.strictEqual(pc.readSnapshotBackoff(3000, { nowMs: clock }), null, "no-arg prewarm has not written backoff yet");
+
+      // 6.5s: Hook B (another process) times out and writes backoff until 11.5s.
+      clock = base + 6500;
+      const resB = hookB.resolve({
+        namespace: "claude-code", sessionId: "interleave-b", cacheCwd: CWD, lifecycle: "event", cacheable: true,
+      });
+      assert.strictEqual(resB.skipReason, "snapshot-failed");
+      assert.strictEqual(hookB.spawns(), 1);
+      const afterB = pc.readSnapshotBackoff(3000, { nowMs: clock + 10 });
+      assert.ok(afterB);
+      assert.strictEqual(afterB.failedAtMs, base + 6500);
+      assert.strictEqual(afterB.expiresAtMs, base + 11500);
+
+      // 7.4s: Hook A finally receives stdin and runs startLifecycle with its 3.0s cached failure.
+      clock = base + 7400;
+      const resA = hookA.resolve({
+        namespace: "claude-code", sessionId: "interleave-a", cacheCwd: CWD, lifecycle: "start", cacheable: true,
+      });
+      assert.strictEqual(resA.skipReason, "snapshot-failed");
+      assert.strictEqual(hookA.spawns(), 1, "start reuses prewarmed snapshot");
+      const afterA = pc.readSnapshotBackoff(3000, { nowMs: clock + 10 });
+      assert.ok(afterA);
+      assert.strictEqual(afterA.failedAtMs, base + 6500, "late A must not rewind B's failedAtMs");
+      assert.strictEqual(afterA.expiresAtMs, base + 11500, "deadline must remain 11.5s, not rewind to 8.0s");
+
+      // 8.05s: Hook C arrives past A's 8.0s window but within B's 11.5s window -> suppressed.
+      clock = base + 8050;
+      const resC = hookC.resolve({
+        namespace: "claude-code", sessionId: "interleave-c", cacheCwd: CWD, lifecycle: "event", cacheable: true,
+      });
+      assert.strictEqual(hookC.spawns(), 0, "C must not spawn PowerShell at 8.05s");
+      assert.strictEqual(resC.attempted, false);
+      assert.strictEqual(resC.skipReason, "snapshot-backoff");
+      assert.strictEqual(resC.stablePid, null);
+
+      // 11.5s: Expiry boundary -> Hook D resumes normal snapshot.
+      clock = base + 11500;
+      const resD = hookD.resolve({
+        namespace: "claude-code", sessionId: "interleave-d", cacheCwd: CWD, lifecycle: "event", cacheable: true,
+      });
+      assert.strictEqual(hookD.spawns(), 1);
+      assert.strictEqual(resD.snapshotOk, true);
+    } finally {
+      cleanup();
+    }
+  });
 });
