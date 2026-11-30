@@ -422,17 +422,22 @@ module.exports = function initGravity(ctx, options = {}) {
     return startFall();
   }
 
-  // End of a drag: a fast release throws the pet, a slow one just drops it.
+  // End of a drag. Only an intentional release (the button let go) can throw:
+  // fast, it throws the pet; slow, it just drops it. An interrupted drag
+  // (context menu, lost capture or focus) always just drops.
   // The cursor at the release joins the samples while the hand was still moving.
-  function release(onEnd) {
-    const t = now();
-    const lastMove = dragSamples[dragSamples.length - 1];
-    let samples = dragSamples;
-    if (lastMove && t - lastMove.t <= THROW_RELEASE_GRACE_MS) {
-      const point = getCursorPoint();
-      if (point) samples = [...dragSamples, { x: point.x, y: point.y, t }];
+  function release(onEnd, intentional) {
+    let velocity = null;
+    if (intentional === true) {
+      const t = now();
+      const lastMove = dragSamples[dragSamples.length - 1];
+      let samples = dragSamples;
+      if (lastMove && t - lastMove.t <= THROW_RELEASE_GRACE_MS) {
+        const point = getCursorPoint();
+        if (point) samples = [...dragSamples, { x: point.x, y: point.y, t }];
+      }
+      velocity = getThrowVelocity(samples, t);
     }
-    const velocity = getThrowVelocity(samples, t);
     dragSamples = [];
     return startFall(onEnd, velocity);
   }

@@ -376,6 +376,20 @@ test("gravity: drag-end starts one fall with the registered end handler after re
   assert.deepStrictEqual(startedFalls(), [["startGravityFall", finishGravityFall]]);
 });
 
+test("gravity: only a drag-end marked intentional lets the fall measure a throw", () => {
+  const intents = [];
+  const { ipcMain } = createHarness({
+    startGravityFall: (_handler, intentional) => intents.push(intentional),
+  });
+
+  ipcMain.send("drag-end", true);
+  ipcMain.send("drag-end", false);
+  ipcMain.send("drag-end");
+  ipcMain.send("drag-end", "true");
+
+  assert.deepStrictEqual(intents, [true, false, false, false]);
+});
+
 test("pet interaction IPC requires the roam cancel dependency", () => {
   assert.throws(
     () => createHarness({ cancelRoam: null }),

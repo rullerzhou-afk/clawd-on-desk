@@ -181,7 +181,10 @@ function registerPetInteractionIpc(options = {}) {
     else sendToRenderer("play-click-reaction", svg, duration);
   });
 
-  on("drag-end", () => {
+  // `intentional` is true only when the hit window ended the drag on its
+  // pointerup; menu, lost capture or focus and the other interruptions send it
+  // false, so they drop the pet instead of throwing it.
+  on("drag-end", (_event, intentional) => {
     try {
       if (!isMiniMode() && !isMiniTransitioning()) {
         if (!getDisableMiniMode()) checkMiniModeSnap();
@@ -201,7 +204,7 @@ function registerPetInteractionIpc(options = {}) {
           repositionFloatingBubbles();
           refreshIdleVisualAfterDrag();
           // Gravity on: a pet released in mid-air drops to the floor.
-          startGravityFall(finishGravityFall);
+          startGravityFall(finishGravityFall, intentional === true);
         }
       }
     } finally {

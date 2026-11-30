@@ -5824,7 +5824,7 @@ function createWindow() {
     },
     setMouseOverPet: (value) => { mouseOverPet = !!value; },
     cancelRoam: () => _roam.cancelRoam(),
-    startGravityFall: (onEnd) => _gravity.release(onEnd),
+    startGravityFall: (onEnd, intentional) => _gravity.release(onEnd, intentional),
     beginGravityDrag: () => _gravity.beginDrag(),
     recordGravityDragSample: () => _gravity.recordDragSample(),
     endGravityPress: () => _gravity.endPress(),

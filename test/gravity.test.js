@@ -108,10 +108,11 @@ function drag(t, ctx, gravity, dx, dy, steps = 6) {
   }
 }
 
-// On the clock: releases and runs the frames until the landing (10 s at most).
-function releaseAndLand(t, gravity) {
+// On the clock: releases (the button let go, unless `intentional` is false)
+// and runs the frames until the landing (10 s at most).
+function releaseAndLand(t, gravity, intentional = true) {
   let end = null;
-  const started = gravity.release((landed, info) => { end = { landed, info }; });
+  const started = gravity.release((landed, info) => { end = { landed, info }; }, intentional);
   for (let ms = 0; started && !end && ms < 10000; ms += 16) t.mock.timers.tick(16);
   return { started, ...end };
 }
@@ -613,7 +614,7 @@ test("caught mid-air while spinning: back upright at once", (t) => {
   const ctx = makeCtx(700, 300);
   const gravity = makeClockedGravity(ctx);
   drag(t, ctx, gravity, 30, -40);
-  gravity.release(() => {});
+  gravity.release(() => {}, true);
   advanceFrames(t, 8);
   assert.ok(ctx.rotations.some((r) => r !== 0), "was spinning");
   ctx.dragLocked = true;
@@ -627,7 +628,7 @@ test("a throw paused by a display change resumes upright, as a plain drop", (t) 
   const ctx = makeCtx(700, 300);
   const gravity = makeClockedGravity(ctx);
   drag(t, ctx, gravity, 30, -40);
-  gravity.release(() => {});
+  gravity.release(() => {}, true);
   advanceFrames(t, 8);
   assert.ok(ctx.rotations.some((r) => r !== 0), "was spinning");
   gravity.suspend();
@@ -686,7 +687,7 @@ test("gravity off: a drag does not read the cursor", () => {
   gravity.beginDrag();
   gravity.recordDragSample();
   gravity.recordDragSample();
-  assert.strictEqual(gravity.release(() => assert.fail("should not fall")), false);
+  assert.strictEqual(gravity.release(() => assert.fail("should not fall"), true), false);
   assert.strictEqual(reads, 0);
 });
 
@@ -706,4 +707,39 @@ test("slow release or a still mouse: it just falls, with no throw", (t) => {
   const parkedX = parked.getPetWindowBounds().x;
   assert.strictEqual(releaseAndLand(t, parkedGravity).landed, true);
   assert.ok(parked.applied.every((b) => b.x === parkedX), "stopped before the release: falls straight down");
+});
+
+test("an interrupted drag (context menu, lost capture or focus) just drops, however fast it moved", (t) => {
+  useClock(t);
+  // The same flick thrown by the button release flies sideways and spins.
+  const thrown = makeCtx(300);
+  const thrownGravity = makeClockedGravity(thrown);
+  drag(t, thrown, thrownGravity, 40, -20);
+  const thrownX = thrown.getPetWindowBounds().x;
+  assert.strictEqual(releaseAndLand(t, thrownGravity).landed, true);
+  assert.ok(thrown.applied.some((b) => b.x !== thrownX), "the intentional release throws");
+  assert.ok(thrown.rotations.some((r) => r !== 0), "and spins");
+
+  const interruptions = {
+    "marked false": (gravity, onEnd) => gravity.release(onEnd, false),
+    "not marked": (gravity, onEnd) => gravity.release(onEnd),
+  };
+  for (const [name, release] of Object.entries(interruptions)) {
+    let reads = 0;
+    const ctx = makeCtx(300);
+    const gravity = makeGravity(ctx, {
+      now: () => Date.now(),
+      getCursorPoint: () => { reads += 1; return ctx.cursor; },
+    });
+    drag(t, ctx, gravity, 40, -20);
+    const readsInDrag = reads;
+    const startX = ctx.getPetWindowBounds().x;
+    let landed = null;
+    assert.strictEqual(release(gravity, (value) => { landed = value; }), true, `${name}: falls`);
+    for (let ms = 0; landed === null && ms < 10000; ms += 16) t.mock.timers.tick(16);
+    assert.strictEqual(landed, true, `${name}: lands`);
+    assert.ok(ctx.applied.every((b) => b.x === startX), `${name}: falls straight down`);
+    assert.ok(ctx.rotations.every((r) => r === 0), `${name}: no spin`);
+    assert.strictEqual(reads, readsInDrag, `${name}: the release does not read the cursor`);
+  }
 });
