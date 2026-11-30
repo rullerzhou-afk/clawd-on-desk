@@ -1968,6 +1968,18 @@ function playGravityLandSquash(intensity) {
 if (typeof window.electronAPI.onGravityLanded === "function") {
   window.electronAPI.onGravityLanded((intensity) => playGravityLandSquash(intensity));
 }
+// A new drag ends the squash right away (its cancel event only comes later),
+// so it can't keep scaling the drag pose or the next throw's spin.
+function endGravityLandSquash() {
+  const animation = gravityLandAnimation;
+  if (!animation) return;
+  gravityLandAnimation = null;
+  animation.cancel();
+  if (!motionStage.style.rotate) motionStage.style.transformOrigin = "";
+}
+if (typeof window.electronAPI.onGravitySquashEnd === "function") {
+  window.electronAPI.onGravitySquashEnd(() => endGravityLandSquash());
+}
 
 // The spin pivots on the center of the theme's body box (layout.contentBox),
 // placed like applyNormalizedLayoutStyle does; it fits the window at any angle.

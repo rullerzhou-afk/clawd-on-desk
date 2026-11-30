@@ -6518,4 +6518,70 @@ describe("renderer gravity spin", () => {
       loader.restore();
     }
   });
+
+  // Like Chromium, cancel() only queues the cancel event; the test fires it late.
+  function stubAnimate(stage) {
+    const animations = [];
+    stage.animate = (keyframes, timing) => {
+      const animation = { keyframes, timing, cancelled: false, cancel() { this.cancelled = true; } };
+      animations.push(animation);
+      return animation;
+    };
+    return animations;
+  }
+
+  it("a new drag ends the landing squash, so the next throw spins without it", () => {
+    const harness = createRendererHarness({ themeConfig: { layout } });
+    const stage = motionStageOf(harness);
+    const animations = stubAnimate(stage);
+
+    harness.electronHandlers.onGravityLanded(1);
+    assert.strictEqual(animations.length, 1);
+    assert.strictEqual(stage.style.transformOrigin, "50% 87.5%", "the squash pivots on the feet");
+
+    harness.electronHandlers.onGravitySquashEnd();
+    assert.strictEqual(animations[0].cancelled, true);
+    assert.strictEqual(stage.style.transformOrigin, "", "pivot cleared at once");
+
+    harness.electronHandlers.onGravityRotation(90);
+    assert.strictEqual(stage.style.transformOrigin, "62.5% calc(62.5% - 0px)");
+
+    // Caught mid-air before the old cancel event: upright, with no squash left
+    // holding the spin pivot.
+    harness.electronHandlers.onGravityRotation(0);
+    assert.strictEqual(stage.style.rotate, "");
+    assert.strictEqual(stage.style.transformOrigin, "");
+    animations[0].oncancel();
+    assert.strictEqual(stage.style.transformOrigin, "");
+
+    harness.electronHandlers.onGravitySquashEnd();
+    assert.strictEqual(animations.length, 1, "nothing running: no-op");
+  });
+
+  it("a squash end during a spin keeps the spin pivot, also when its cancel event comes", () => {
+    const harness = createRendererHarness({ themeConfig: { layout } });
+    const stage = motionStageOf(harness);
+    const animations = stubAnimate(stage);
+
+    harness.electronHandlers.onGravityLanded(1);
+    harness.electronHandlers.onGravityRotation(45);
+    harness.electronHandlers.onGravitySquashEnd();
+    assert.strictEqual(animations[0].cancelled, true);
+    assert.strictEqual(stage.style.rotate, "45deg");
+    assert.strictEqual(stage.style.transformOrigin, "62.5% calc(62.5% - 0px)");
+    animations[0].oncancel();
+    assert.strictEqual(stage.style.transformOrigin, "62.5% calc(62.5% - 0px)");
+  });
+
+  it("preload's onGravitySquashEnd relays gravity-squash-end with no payload", () => {
+    const loader = loadPreloadWithElectron();
+    try {
+      const received = [];
+      loader.electronAPI.onGravitySquashEnd((...args) => received.push(args));
+      loader.emitFromMain("gravity-squash-end", "ignored");
+      assert.deepStrictEqual(received, [[]]);
+    } finally {
+      loader.restore();
+    }
+  });
 });

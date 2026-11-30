@@ -98,9 +98,16 @@ function registerPetInteractionIpc(options = {}) {
   // The pet keeps its drag pose while falling: the hit window's
   // end-drag-reaction is held until the fall ends (landed or caught mid-air).
   let dragReactionEndHeld = false;
+  // The renderer's landing squash may still be running (up to 360 ms) when a
+  // new drag takes over; that drag ends it, so it can't carry into the drag
+  // pose or around the next throw's spin pivot.
+  let landingSquashShown = false;
   function finishGravityFall(landed, landing) {
     if (landed) {
-      if (landing && landing.intensity > 0) sendToRenderer("gravity-landed", landing.intensity);
+      if (landing && landing.intensity > 0) {
+        sendToRenderer("gravity-landed", landing.intensity);
+        landingSquashShown = true;
+      }
       flushRuntimeStateToPrefs();
       reassertWinTopmost();
       scheduleHwndRecovery();
@@ -153,6 +160,10 @@ function registerPetInteractionIpc(options = {}) {
       setMouseOverPet(true);
       cancelRoam();
       beginGravityDrag();
+      if (landingSquashShown) {
+        landingSquashShown = false;
+        sendToRenderer("gravity-squash-end");
+      }
       beginDragSnapshot();
     } else {
       clearDragSnapshot();

@@ -353,6 +353,31 @@ for (const landed of [true, false]) {
   });
 }
 
+test("gravity: the first press after a squashed landing ends the squash in the renderer", () => {
+  let finishGravityFall;
+  const { ipcMain, calls } = createHarness({
+    setGravityFallEndHandler: (handler) => { finishGravityFall = handler; },
+  });
+  const sent = () => calls.filter(([name]) => name === "sendToRenderer").map(([, channel]) => channel);
+  const press = () => {
+    ipcMain.send("drag-lock", true);
+    ipcMain.send("drag-lock", false);
+  };
+
+  press();
+  assert.deepStrictEqual(sent(), [], "no landing: nothing to end");
+
+  finishGravityFall(true, { intensity: 0 });
+  finishGravityFall(false, null);
+  press();
+  assert.deepStrictEqual(sent(), [], "too soft to squash, or caught mid-air: nothing to end");
+
+  finishGravityFall(true, { intensity: 0.6 });
+  press();
+  press();
+  assert.deepStrictEqual(sent(), ["gravity-landed", "gravity-squash-end"], "once, on the next press");
+});
+
 test("gravity: drag-end starts one fall with the registered end handler after refreshing the idle visual", () => {
   let finishGravityFall;
   const harness = createHarness({

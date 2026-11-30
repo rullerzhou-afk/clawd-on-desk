@@ -59,6 +59,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   onGravityLanded: (cb) => ipcRenderer.on("gravity-landed", (_, intensity) => cb(
     Number.isFinite(intensity) ? Math.min(1, Math.max(0, intensity)) : 1
   )),
+  onGravitySquashEnd: (cb) => ipcRenderer.on("gravity-squash-end", () => cb()),
   onGravityRotation: (cb) => ipcRenderer.on("gravity-rotation", (_, degrees) => cb(
     Number.isFinite(degrees) ? degrees : 0
   )),
