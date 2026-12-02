@@ -62,6 +62,19 @@
     return "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   }
 
+  // list-statuses reports binding security only once prefs show remote
+  // authority, which a deploy creates, so re-read it after a deploy instead of
+  // waiting for the next Settings window. Runtime statuses keep coming from
+  // the push events.
+  function refreshBindingSecurity() {
+    if (!window.remoteSsh || typeof window.remoteSsh.listStatuses !== "function") return;
+    window.remoteSsh.listStatuses().then((res) => {
+      if (!res || res.status !== "ok") return;
+      view.bindingSecurity = res.bindingSecurity || null;
+      if (state.activeTab === "remote-ssh") ops.requestRender({ content: true });
+    }).catch(() => {});
+  }
+
   function ensureRuntimeListeners() {
     if (view.listenerInstalled) return;
     if (!window.remoteSsh) return;
@@ -783,6 +796,7 @@
         })
         .then((r) => {
           if (r && r.status === "ok") {
+            refreshBindingSecurity();
             if (r.warning === "target_drift") {
               // The user edited host/port/identityFile/remoteForwardPort/
               // hostPrefix while the 30s deploy was running. The deploy ran

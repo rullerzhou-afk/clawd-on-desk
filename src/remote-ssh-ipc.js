@@ -35,6 +35,7 @@ const {
   localTargetFingerprint,
   redactTransportDiagnostic,
 } = require("./remote-ssh-transport");
+const { hasPersistedRemoteAuthority } = require("./remote-ssh-identity");
 const {
   deployTargetDrift,
   deployTargetFingerprint,
@@ -550,9 +551,25 @@ function registerRemoteSshIpc(options = {}) {
   // ── Status / list ──
 
   handle("remoteSsh:list-statuses", async () => {
+    const profiles = listProfiles(settingsController);
     if (transportCoordinator
       && typeof transportCoordinator.refreshProfileInspections === "function") {
-      await transportCoordinator.refreshProfileInspections(listProfiles(settingsController));
+      await transportCoordinator.refreshProfileInspections(profiles);
+    }
+    // Read the identity only when this machine's prefs show remote authority
+    // (deploy, isolation or identity-rotation state). Creating it just to
+    // render the page would make opening Settings wait on the OS keyring (a
+    // locked KWallet blocks the main process for ~50s) and, on timeout, store
+    // it as plaintext for good. This is local evidence only (clone recovery
+    // and isolation switches clear it), so it gates this passive read and
+    // nothing else: connect, deploy and cleanup verify the binding themselves.
+    if (!hasPersistedRemoteAuthority(profiles)) {
+      return {
+        status: "ok",
+        statuses: remoteSshRuntime.listStatuses(),
+        profileIsolationAvailable: enableProfileIsolation,
+        bindingSecurity: null,
+      };
     }
     let identity = null;
     try {

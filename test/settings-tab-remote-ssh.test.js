@@ -297,7 +297,7 @@ test("issue #1316: every platform mismatch hint names the exact emergency reset 
   }
 });
 
-function remoteSshTabHarness(profile, deployResult) {
+function remoteSshTabHarness(profile, deployResult, listStatusesResult) {
   class Element {
     constructor(tag) {
       this.tagName = tag; this.children = []; this.events = new Map(); this.className = "";
@@ -321,7 +321,7 @@ function remoteSshTabHarness(profile, deployResult) {
         writeText: async (value) => { clipboardWrites.push(value); },
       },
     },
-    window: { settingsAPI: { command: async (action, payload) => { commands.push({ action, payload }); return { status: "ok" }; } }, remoteSsh: { deploy: async () => deployResult, onStatusChanged: (listener) => { statusListener = listener; }, onProgress: (listener) => { progressListener = listener; } } },
+    window: { settingsAPI: { command: async (action, payload) => { commands.push({ action, payload }); return { status: "ok" }; } }, remoteSsh: { deploy: async () => deployResult, ...(listStatusesResult ? { listStatuses: async () => (typeof listStatusesResult === "function" ? listStatusesResult() : listStatusesResult) } : {}), onStatusChanged: (listener) => { statusListener = listener; }, onProgress: (listener) => { progressListener = listener; } } },
   };
   vm.runInNewContext(fs.readFileSync(path.join(SRC_DIR, "settings-tab-remote-ssh.js"), "utf8"), context);
   const core = { state: { snapshot: { remoteSsh: { profiles: [profile] } }, activeTab: "remote-ssh" }, tabs: {},
@@ -347,6 +347,53 @@ function remoteSshTabHarness(profile, deployResult) {
     pushProgress: (event) => progressListener(event),
   };
 }
+
+for (const [name, bindingSecurity, shown] of [
+  ["no identity yet (null)", null, false],
+  ["a weak backend", { strongStorage: false, storageBackend: "plaintext" }, true],
+  ["a strong backend", { strongStorage: true, storageBackend: "kwallet6" }, false],
+]) {
+  test(`Remote SSH weak-binding warning follows list-statuses: ${name}`, async () => {
+    const h = remoteSshTabHarness({ id: "p1", label: "Remote", host: "remote" }, undefined,
+      { status: "ok", statuses: [], profileIsolationAvailable: false, bindingSecurity });
+    await new Promise((resolve) => setImmediate(resolve));
+    const warning = h.find(h.render(), (element) => element.className.split(" ").includes("remote-ssh-warning"));
+    assert.equal(!!warning, shown);
+    if (shown) assert.match(warning.textContent, /plaintext/);
+  });
+}
+
+for (const [name, deployResult] of [
+  ["plain success", { status: "ok" }],
+  // The stamp skipped on drift, but the identity transaction committed, so
+  // list-statuses now answers; the page must not wait for the next window.
+  ["target drift", { status: "ok", warning: "target_drift", driftedField: "host" }],
+]) test(`Remote SSH re-reads binding security after a successful deploy: ${name}`, async () => {
+  // Before the first deploy list-statuses reports null; the deploy creates the
+  // (here plaintext) identity, and the open page should show the warning
+  // without waiting for the next Settings window.
+  let deployed = false;
+  let listCalls = 0;
+  const h = remoteSshTabHarness({ id: "p1", label: "Remote", host: "remote" },
+    deployResult,
+    () => {
+      listCalls += 1;
+      return {
+        status: "ok",
+        statuses: [],
+        profileIsolationAvailable: false,
+        bindingSecurity: deployed ? { strongStorage: false, storageBackend: "plaintext" } : null,
+      };
+    });
+  await new Promise((resolve) => setImmediate(resolve));
+  const hasWarning = () => !!h.find(h.render(), (element) => element.className.split(" ").includes("remote-ssh-warning"));
+  assert.equal(hasWarning(), false);
+  deployed = true;
+  h.find(h.render(), (element) => element.labelKey === "remoteSshDeploy").click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(listCalls, 2);
+  assert.equal(hasWarning(), true);
+});
 
 for (const step of ["check-node", "layout", "made-up-step"]) {
   test(`remote ssh deploy log: renders the label or raw name for ${step}`, () => {
