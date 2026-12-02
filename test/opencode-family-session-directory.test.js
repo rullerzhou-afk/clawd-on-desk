@@ -644,10 +644,16 @@ describe("opencode-family session title (#829)", () => {
     });
     await settlePosts();
 
+    // Wait for asynchronous log writes. Other plugin instances share this file,
+    // so check for this session's entry.
+    await plugin.__test.flushDebugLog();
     const logPath = plugin.__test._debugLogPath;
     const logContent = fs.readFileSync(logPath, "utf8");
     assert.ok(!logContent.includes(secretTitle), "debug log must not contain the title text");
-    assert.ok(logContent.includes("SESSION_TITLE"), "debug log should record that a title event happened");
+    assert.ok(
+      logContent.includes("SESSION_TITLE session=opencode:ses_l "),
+      "debug log should record the title event for this session",
+    );
   });
 
   it("handles MiMo-style patch event shape where info lives at event.properties.info", async () => {
