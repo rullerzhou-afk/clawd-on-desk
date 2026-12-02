@@ -563,7 +563,9 @@ function registerRemoteSshIpc(options = {}) {
     // it as plaintext for good. This is local evidence only (clone recovery
     // and isolation switches clear it), so it gates this passive read and
     // nothing else: connect, deploy and cleanup verify the binding themselves.
-    if (!hasPersistedRemoteAuthority(profiles)) {
+    // Re-read prefs here because a deploy can persist authority while the
+    // transport inspection is pending.
+    if (!hasPersistedRemoteAuthority(listProfiles(settingsController))) {
       return {
         status: "ok",
         statuses: remoteSshRuntime.listStatuses(),

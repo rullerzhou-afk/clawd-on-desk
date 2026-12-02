@@ -395,6 +395,33 @@ for (const [name, deployResult] of [
   assert.equal(hasWarning(), true);
 });
 
+test("Remote SSH keeps the post-deploy binding warning when the initial list-statuses reply arrives late", async () => {
+  const initial = Promise.withResolvers();
+  const response = { status: "ok", statuses: [], profileIsolationAvailable: false, bindingSecurity: null };
+  let listCalls = 0;
+  const h = remoteSshTabHarness({ id: "p1", label: "Remote", host: "remote" },
+    { status: "ok" },
+    () => {
+      listCalls += 1;
+      return listCalls === 1 ? initial.promise : {
+        ...response,
+        bindingSecurity: { strongStorage: false, storageBackend: "plaintext" },
+      };
+    });
+  const warning = () => h.find(h.render(), (element) => element.className.split(" ").includes("remote-ssh-warning"));
+  assert.equal(listCalls, 1);
+  assert.equal(warning(), undefined);
+
+  h.find(h.render(), (element) => element.labelKey === "remoteSshDeploy").click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(listCalls, 2);
+  assert.match(warning()?.textContent ?? "", /plaintext/);
+
+  initial.resolve(response);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(warning()?.textContent ?? "", /plaintext/);
+});
+
 for (const step of ["check-node", "layout", "made-up-step"]) {
   test(`remote ssh deploy log: renders the label or raw name for ${step}`, () => {
     const h = remoteSshTabHarness({ id: "p1", label: "Remote", host: "remote" });
