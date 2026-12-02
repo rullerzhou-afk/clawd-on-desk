@@ -1681,6 +1681,27 @@ function registerRemoteSshIpc(options = {}) {
             );
           }
         }
+        if (result.codebuddy && result.codebuddy.status === "ok") {
+          // CodeBuddy is off by default on a fresh desktop install. A
+          // remote-only user would otherwise lose every remote event at the
+          // local gate, so open it the same way Hermes does. Never touch
+          // integrationInstalled: nothing was installed on this machine.
+          let localCodeBuddyEnable = null;
+          try {
+            localCodeBuddyEnable = await settingsController.applyCommand("setAgentFlag", {
+              agentId: "codebuddy",
+              flag: "enabled",
+              value: true,
+            });
+          } catch (err) {
+            localCodeBuddyEnable = { status: "error", message: (err && err.message) || "setAgentFlag threw" };
+          }
+          if (transportContext) transportContext.assertActive();
+          if (!localCodeBuddyEnable || localCodeBuddyEnable.status !== "ok") {
+            log("remote-ssh: CodeBuddy deployed remotely but could not be enabled locally:",
+              (localCodeBuddyEnable && localCodeBuddyEnable.message) || "setAgentFlag returned non-ok");
+          }
+        }
         if (result.dshBridgeInstalled === true) {
           // Same Settings → Agents path as Hermes: open the local gate so the
           // remote bridge's state and approvals are accepted. Never touch
@@ -1706,6 +1727,7 @@ function registerRemoteSshIpc(options = {}) {
           status: "ok",
           codexHooksInstalled: result.codexHooksInstalled === true,
           hermes: result.hermes || null,
+          codebuddy: result.codebuddy || null,
           dshBridgeInstalled: result.dshBridgeInstalled === true,
           dshRestartRequired: result.dshRestartRequired === true,
           ...(result.dshDiscoveryWarning ? { dshDiscoveryWarning: result.dshDiscoveryWarning } : {}),

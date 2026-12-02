@@ -667,7 +667,7 @@ DeepSeek Harness 权限气泡（approval waterfall，阻塞）：
   web profile 与桌面版共用同一条 adapter；macOS 已真机验证开着 DND 时桌面版弹自己的原生审批框并能作答；Windows 上桌面版的会话已真机验证（宿主开着也能加载新加的插件），审批尚未真机验证（见 dsh-setup.md）。
 
 远程 SSH 状态同步（反向端口转发）：
-  远程服务器上的 Claude Code / Codex CLI
+  远程服务器上的 Claude Code / Codex CLI / Copilot CLI / CodeBuddy
     → secure hooks 只 POST 到 profile pin 住的远端转发端口
     → SSH 隧道落到该 profile 的临时本地 ingress
     → ingress 校验 routing nonce 并写入 profileId canonical namespace
@@ -1037,7 +1037,15 @@ opencode、MiMo Code、OpenClaw、Hermes 和 DeepSeek Harness 是 plugin 形式�
 - 远程场景只通过 Settings Remote SSH controller 部署：`runtimeKey → layout` 解析、
   installId/profileId/nonce 身份、原子 lease/fencing、持久部署事务和 profile 专属 ingress
   共同把远端 hook 事件回送到本地 Clawd；`scripts/remote-deploy.sh` 已 fail-fast 停用
-- Remote SSH deploy 的 agent 集合是 Claude Code / Codex / Copilot hooks 加 Hermes plugin。
+- Remote SSH deploy 的 agent 集合是 Claude Code / Codex / Copilot / CodeBuddy hooks 加 Hermes plugin。
+  CodeBuddy 是 `secureDeploy` 内 Claude 权限回读之后、Hermes 之前的 `install-codebuddy`
+  阶段，只在 POSIX `account-default` 且远端存在 `~/.codebuddy` 时运行：远端
+  `codebuddy-install.js --remote` 写入带 `--clawd-ssh-remote` 的 command hook 和带部署
+  nonce 的 `PermissionRequest` URL，同一条 fenced 命令里再用上传的安装器事件表回读命令形状、
+  nonce 与端口。CodeBuddy Code 和 CodeBuddy IDE Remote SSH 窗口在远端启动的 agent 读同一个
+  `~/.codebuddy/settings.json`，所以一次部署同时覆盖两者。它不增加身份事务步骤，失败只让
+  事务保持未提交；成功后像 Hermes 一样只打开本机 `enabled`，不设 `integrationInstalled`。
+  卸载只删远端形态的 command hook 和带 nonce 的 URL，本机形态的 CodeBuddy 集成不受影响。
   Hermes 是 `secureDeploy` 内的 `hermes-files` → `install-hermes` 两个阶段，跑在 installer
   loop 和 `claude-permission` 之后，是部署的最后一次远程变更，复用同一条 serialized
   transport、lease 与 fencing。

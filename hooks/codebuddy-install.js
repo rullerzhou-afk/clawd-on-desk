@@ -1,6 +1,13 @@
 #!/usr/bin/env node
 // Merge Clawd CodeBuddy hooks into ~/.codebuddy/settings.json (append-only, idempotent)
 // CodeBuddy uses Claude Code-compatible hook format: { matcher, hooks: [{ type, command }] }
+//
+// `--remote` is the Remote SSH form, run on the remote host by the Settings
+// deploy controller. CodeBuddy Code (CLI) and the agent that a CodeBuddy IDE
+// Remote SSH window starts on that host both read the same remote
+// ~/.codebuddy/settings.json, so one registration covers both. Remote command
+// hooks carry --clawd-ssh-remote, which makes codebuddy-hook.js read the
+// identity, secure marker and host prefix that sit next to it.
 
 const fs = require("fs");
 const path = require("path");
@@ -10,6 +17,8 @@ const {
   buildPermissionUrl,
   isManagedPermissionUrl,
   resolveInstallServerPort,
+  readRemoteIdentity,
+  ROUTING_NONCE_RE,
 } = require("./server-config");
 const {
   readJsonFile,
@@ -25,6 +34,7 @@ const MARKER = "codebuddy-hook.js";
 const DEFAULT_PARENT_DIR = path.join(os.homedir(), ".codebuddy");
 const DEFAULT_CONFIG_PATH = path.join(DEFAULT_PARENT_DIR, "settings.json");
 const CLAWD_PERMISSION_HOOK_NAME = "clawd-on-desk.permission.v1";
+const REMOTE_HOOK_FLAG = "--clawd-ssh-remote";
 
 // CodeBuddy supported hook events (as of v1.16+)
 const CODEBUDDY_HOOK_EVENTS = [
@@ -123,6 +133,39 @@ function parsePermissionTargetArgv(argv) {
   return { mode: "custom", url: normalizeCustomPermissionUrl(trimmed) };
 }
 
+// Remote commands are run by CodeBuddy through a POSIX shell. The installer
+// quotes both paths, so refuse characters that a double-quoted shell word
+// would still interpret instead of trying to escape them.
+function buildRemoteHookCommand(nodeBin, hookScript) {
+  for (const value of [nodeBin, hookScript]) {
+    if (typeof value !== "string" || !path.posix.isAbsolute(value) || /["`$\\\u0000-\u001f\u007f]/.test(value)) {
+      throw new Error(`CodeBuddy remote hooks need an absolute POSIX path without quotes, $, backticks, backslashes or control characters: ${value}`);
+    }
+  }
+  return `"${nodeBin}" "${hookScript}" ${REMOTE_HOOK_FLAG}`;
+}
+
+function resolveRemotePermissionTransport(options = {}) {
+  const value = options.remotePermissionTransport
+    || (options.env || process.env).CLAWD_REMOTE_PERMISSION_TRANSPORT
+    || "path";
+  return value === "query" || value === "native" ? value : "path";
+}
+
+function requireRemoteIdentity(options = {}) {
+  if ((options.platform || process.platform) === "win32") {
+    throw new Error("CodeBuddy Remote SSH hooks are not supported on Windows remote hosts");
+  }
+  const identity = options.remoteIdentity && options.remoteIdentity.ok !== undefined
+    ? options.remoteIdentity
+    : readRemoteIdentity({ env: options.env || process.env, remoteIdentityPath: options.remoteIdentityPath });
+  if (!identity || identity.ok !== true) {
+    const reason = identity && identity.reason ? identity.reason : "identity-invalid";
+    throw new Error(`Secure Remote SSH identity is required before installing CodeBuddy hooks (${reason})`);
+  }
+  return identity;
+}
+
 /**
  * Register Clawd hooks into ~/.codebuddy/settings.json
  * Uses Claude Code-compatible nested format: { matcher, hooks: [{ type, command }] }
@@ -130,10 +173,14 @@ function parsePermissionTargetArgv(argv) {
  * @param {boolean} [options.silent]
  * @param {string} [options.settingsPath]
  * @param {{ mode: "local" }|{ mode: "custom", url: string }|{ mode: "preserve" }} [options.permissionTarget]
+ * @param {boolean} [options.remote] Remote SSH registration. Requires the deployed
+ *   secure identity; the permission URL comes from it and permissionTarget is ignored.
  * @returns {{ added: number, skipped: number, updated: number }}
  */
 function registerCodeBuddyHooks(options = {}) {
   const settingsPath = options.settingsPath || path.join(os.homedir(), ".codebuddy", "settings.json");
+  const remote = options.remote === true;
+  const remoteIdentity = remote ? requireRemoteIdentity(options) : null;
 
   // Skip if ~/.codebuddy/ doesn't exist (CodeBuddy not installed)
   const codebuddyDir = path.dirname(settingsPath);
@@ -142,29 +189,45 @@ function registerCodeBuddyHooks(options = {}) {
     return { added: 0, skipped: 0, updated: 0 };
   }
 
-  const hookScript = asarUnpackedPath(path.resolve(__dirname, "codebuddy-hook.js").replace(/\\/g, "/"));
+  const hookScript = remote
+    ? (options.hookScript || path.resolve(__dirname, "codebuddy-hook.js"))
+    : asarUnpackedPath(path.resolve(__dirname, "codebuddy-hook.js").replace(/\\/g, "/"));
 
   let settings = {};
+  let preExisting = false;
   try {
     settings = readJsonFile(settingsPath);
+    preExisting = true;
   } catch (err) {
     if (err.code !== "ENOENT") {
       throw new Error(`Failed to read settings.json: ${err.message}`);
     }
   }
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
+    throw new Error("Failed to read settings.json: root must be a JSON object");
+  }
 
-  // Resolve node path; if detection fails, preserve existing absolute path
-  const resolved = options.nodeBin !== undefined ? options.nodeBin : resolveNodeBin();
-  const nodeBin = resolved
-    || extractExistingNodeBin(settings, MARKER, { nested: true })
-    || "node";
-  const desiredCommand = `"${nodeBin}" "${hookScript}"`;
+  let desiredCommand;
+  if (remote) {
+    // The deploy controller starts this installer with the verified remote
+    // Node, so the hook runs under that same binary without relying on the
+    // agent's PATH.
+    desiredCommand = buildRemoteHookCommand(options.nodeBin || process.execPath, hookScript);
+  } else {
+    // Resolve node path; if detection fails, preserve existing absolute path
+    const resolved = options.nodeBin !== undefined ? options.nodeBin : resolveNodeBin();
+    const nodeBin = resolved
+      || extractExistingNodeBin(settings, MARKER, { nested: true })
+      || "node";
+    desiredCommand = `"${nodeBin}" "${hookScript}"`;
+  }
 
   if (!settings.hooks || typeof settings.hooks !== "object") settings.hooks = {};
 
   let added = 0;
   let skipped = 0;
   let updated = 0;
+  let removed = 0;
   let changed = false;
 
   for (const event of CODEBUDDY_HOOK_EVENTS) {
@@ -176,6 +239,7 @@ function registerCodeBuddyHooks(options = {}) {
     const arr = settings.hooks[event];
     let found = false;
     let stalePath = false;
+    let keptHook = null;
 
     for (const entry of arr) {
       if (!entry || typeof entry !== "object") continue;
@@ -186,6 +250,7 @@ function registerCodeBuddyHooks(options = {}) {
           if (!h || !h.command) continue;
           if (!h.command.includes(MARKER)) continue;
           found = true;
+          keptHook = h;
           if (h.command !== desiredCommand) {
             h.command = desiredCommand;
             stalePath = true;
@@ -196,12 +261,34 @@ function registerCodeBuddyHooks(options = {}) {
       // Also check flat format for migration
       if (!found && entry.command && entry.command.includes(MARKER)) {
         found = true;
+        keptHook = entry;
         if (entry.command !== desiredCommand) {
           entry.command = desiredCommand;
           stalePath = true;
         }
       }
       if (found) break;
+    }
+
+    // A remote host has exactly one Clawd owner. A second Clawd entry (for
+    // example a hand-made local-form hook) would report every event twice,
+    // once without the secure identity, so remote registration keeps only the
+    // entry it just synchronized.
+    if (remote && keptHook) {
+      let keptOne = false;
+      const result = removeMatchingCommandHooks(settings.hooks[event], (command) => {
+        if (!commandMatchesMarker(command, MARKER)) return false;
+        if (command === desiredCommand && !keptOne) {
+          keptOne = true;
+          return false;
+        }
+        return true;
+      });
+      if (result.changed) {
+        settings.hooks[event] = result.entries;
+        removed += result.removed;
+        changed = true;
+      }
     }
 
     if (found) {
@@ -224,16 +311,31 @@ function registerCodeBuddyHooks(options = {}) {
   }
 
   // Register PermissionRequest HTTP hook (blocking, for permission bubble)
-  const hookPort = resolveInstallServerPort(options.port);
-  const permissionTarget = normalizePermissionTarget(options.permissionTarget);
   const permEvent = "PermissionRequest";
+  const remotePermissionTransport = remote ? resolveRemotePermissionTransport(options) : null;
+  if (remotePermissionTransport === "native") {
+    // Native transport keeps every approval in CodeBuddy's own prompt.
+    const result = removeMatchingHttpHooks(settings.hooks[permEvent], isManagedPermissionHook);
+    if (result.changed) {
+      if (result.entries.length > 0) settings.hooks[permEvent] = result.entries;
+      else delete settings.hooks[permEvent];
+      removed += result.removed;
+      changed = true;
+    }
+    return finishRegistration();
+  }
+  const hookPort = remote ? remoteIdentity.remotePort : resolveInstallServerPort(options.port);
+  const permissionTarget = remote ? null : normalizePermissionTarget(options.permissionTarget);
   if (!Array.isArray(settings.hooks[permEvent])) {
     settings.hooks[permEvent] = [];
     changed = true;
   }
   const existingPermissionHook = findManagedPermissionHook(settings.hooks[permEvent]);
-  const permissionUrl = resolvePermissionUrl(permissionTarget, existingPermissionHook, hookPort);
+  const permissionUrl = remote
+    ? buildPermissionUrl(hookPort, remoteIdentity.routingNonce, remotePermissionTransport)
+    : resolvePermissionUrl(permissionTarget, existingPermissionHook, hookPort);
   let permFound = false;
+  let keptPermissionHook = null;
   for (const entry of settings.hooks[permEvent]) {
     if (!entry || typeof entry !== "object") continue;
     const innerHooks = entry.hooks;
@@ -244,6 +346,7 @@ function registerCodeBuddyHooks(options = {}) {
         // refresh; foreign endpoints are skipped and we append our own entry.
         if (!isManagedPermissionHook(h)) continue;
         permFound = true;
+        keptPermissionHook = h;
         if (h.name !== CLAWD_PERMISSION_HOOK_NAME) { h.name = CLAWD_PERMISSION_HOOK_NAME; changed = true; }
         if (h.url !== permissionUrl) { h.url = permissionUrl; updated++; changed = true; }
         break;
@@ -251,10 +354,22 @@ function registerCodeBuddyHooks(options = {}) {
     }
     if (!permFound && entry.type === "http" && isManagedPermissionHook(entry)) {
       permFound = true;
+      keptPermissionHook = entry;
       if (entry.name !== CLAWD_PERMISSION_HOOK_NAME) { entry.name = CLAWD_PERMISSION_HOOK_NAME; changed = true; }
       if (entry.url !== permissionUrl) { entry.url = permissionUrl; updated++; changed = true; }
     }
     if (permFound) break;
+  }
+  if (remote && keptPermissionHook) {
+    // A stale second managed URL would carry an old nonce. Keep only the
+    // entry that now points at this deployment.
+    const result = removeMatchingHttpHooks(settings.hooks[permEvent], (hook) =>
+      hook !== keptPermissionHook && isManagedPermissionHook(hook));
+    if (result.changed) {
+      settings.hooks[permEvent] = result.entries;
+      removed += result.removed;
+      changed = true;
+    }
   }
   if (!permFound) {
     settings.hooks[permEvent].push({
@@ -265,20 +380,52 @@ function registerCodeBuddyHooks(options = {}) {
     changed = true;
   }
 
-  if (added > 0 || changed) {
-    writeJsonAtomic(settingsPath, settings);
-  }
+  return finishRegistration();
 
-  if (!options.silent) {
-    console.log(`Clawd CodeBuddy hooks → ${settingsPath}`);
-    console.log(`  Added: ${added}, updated: ${updated}, skipped: ${skipped}`);
-  }
+  function finishRegistration() {
+    if (added > 0 || changed) {
+      // A remote deploy edits a user-owned global config the user is not
+      // looking at, so keep a recoverable copy of the prior file.
+      if (remote && preExisting) writeJsonAtomicWithBackup(settingsPath, settings, { backup: true });
+      else writeJsonAtomic(settingsPath, settings);
+    }
 
-  return { added, skipped, updated };
+    if (!options.silent) {
+      console.log(`Clawd CodeBuddy hooks → ${settingsPath}`);
+      console.log(`  Added: ${added}, updated: ${updated}, skipped: ${skipped}${removed ? `, removed: ${removed}` : ""}`);
+    }
+
+    return remote ? { added, skipped, updated, removed } : { added, skipped, updated };
+  }
+}
+
+// Remote ownership is narrower than the local marker: only the command form
+// that a Remote SSH deploy writes, and only managed permission URLs that carry
+// a deployment nonce, belong to the remote integration.
+function isRemoteHookCommand(command) {
+  return commandMatchesMarker(command, MARKER)
+    && command.trim().split(/\s+/).includes(REMOTE_HOOK_FLAG);
+}
+
+function isRemotePermissionHook(hook) {
+  if (!isManagedPermissionHook(hook) || typeof hook.url !== "string") return false;
+  try {
+    const url = new URL(hook.url);
+    if (/^\/permission\/[a-f0-9]{32}$/.test(url.pathname)) return true;
+    return url.pathname === "/permission" && ROUTING_NONCE_RE.test(url.searchParams.get("nonce") || "");
+  } catch {
+    return false;
+  }
 }
 
 function unregisterCodeBuddyHooks(options = {}) {
   const settingsPath = options.settingsPath || path.join(os.homedir(), ".codebuddy", "settings.json");
+  const ownsCommand = typeof options.ownsCommand === "function"
+    ? options.ownsCommand
+    : (command) => commandMatchesMarker(command, MARKER);
+  const ownsPermission = typeof options.ownsPermission === "function"
+    ? options.ownsPermission
+    : isManagedPermissionHook;
 
   let settings = {};
   try {
@@ -297,7 +444,7 @@ function unregisterCodeBuddyHooks(options = {}) {
   for (const event of CODEBUDDY_HOOK_EVENTS) {
     const entries = settings.hooks[event];
     if (!Array.isArray(entries)) continue;
-    const result = removeMatchingCommandHooks(entries, (command) => commandMatchesMarker(command, MARKER));
+    const result = removeMatchingCommandHooks(entries, ownsCommand);
     if (!result.changed) continue;
     removed += result.removed;
     changed = true;
@@ -306,9 +453,7 @@ function unregisterCodeBuddyHooks(options = {}) {
   }
 
   if (Array.isArray(settings.hooks.PermissionRequest)) {
-    const result = removeMatchingHttpHooks(settings.hooks.PermissionRequest, (hook) =>
-      isManagedPermissionHook(hook)
-    );
+    const result = removeMatchingHttpHooks(settings.hooks.PermissionRequest, ownsPermission);
     if (result.changed) {
       removed += result.removed;
       changed = true;
@@ -325,18 +470,32 @@ function unregisterCodeBuddyHooks(options = {}) {
   return result;
 }
 
+function unregisterRemoteCodeBuddyHooks(options = {}) {
+  return unregisterCodeBuddyHooks({
+    backup: true,
+    ...options,
+    ownsCommand: isRemoteHookCommand,
+    ownsPermission: isRemotePermissionHook,
+  });
+}
+
 module.exports = {
   DEFAULT_PARENT_DIR,
   DEFAULT_CONFIG_PATH,
   CLAWD_PERMISSION_HOOK_NAME,
+  REMOTE_HOOK_FLAG,
   isManagedPermissionHook,
   registerCodeBuddyHooks,
   unregisterCodeBuddyHooks,
+  unregisterRemoteCodeBuddyHooks,
   CODEBUDDY_HOOK_EVENTS,
   __test: {
+    buildRemoteHookCommand,
     findManagedPermissionHook,
     isManagedPermissionHook,
     isManagedPermissionUrl,
+    isRemoteHookCommand,
+    isRemotePermissionHook,
     normalizeCustomPermissionUrl,
     normalizePreservedPermissionUrl,
     normalizePermissionTarget,
@@ -347,8 +506,15 @@ module.exports = {
 
 if (require.main === module) {
   try {
-    if (process.argv.includes("--uninstall")) unregisterCodeBuddyHooks({});
-    else registerCodeBuddyHooks({ permissionTarget: parsePermissionTargetArgv(process.argv.slice(2)) });
+    const remote = process.argv.includes("--remote");
+    if (process.argv.includes("--uninstall")) {
+      if (remote) unregisterRemoteCodeBuddyHooks({});
+      else unregisterCodeBuddyHooks({});
+    } else if (remote) {
+      registerCodeBuddyHooks({ remote: true });
+    } else {
+      registerCodeBuddyHooks({ permissionTarget: parsePermissionTargetArgv(process.argv.slice(2)) });
+    }
   } catch (err) {
     console.error(err.message);
     process.exit(1);

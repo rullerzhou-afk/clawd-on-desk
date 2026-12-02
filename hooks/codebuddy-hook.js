@@ -2,12 +2,16 @@
 // Clawd — CodeBuddy hook (stdin JSON with hook_event_name; stdout JSON for gating hooks)
 // Registered in ~/.codebuddy/settings.json by hooks/codebuddy-install.js
 // CodeBuddy uses Claude Code-compatible hook format with identical event names.
+// Remote SSH registrations append --clawd-ssh-remote: the hook then reads the
+// deployed identity, secure marker and host prefix next to this file.
 
+const os = require("os");
 const {
   postStateToRunningServer,
   readHostPrefix,
   applyWslSourceFields,
   readWindowsProcessChainHookContext,
+  applySshRemoteFlag,
 } = require("./server-config");
 const {
   createPidResolver,
@@ -240,7 +244,9 @@ function run() {
       const sessionId = (payload && payload.session_id) || "default";
       const cwd = (payload && payload.cwd) || "";
 
-      const pidMetadata = authoritativeProcessChain ? {} : resolve({
+      // Remote PIDs mean nothing on the desktop and are never sent, so a
+      // remote hook skips the process walk entirely.
+      const pidMetadata = (authoritativeProcessChain || remote) ? {} : resolve({
           namespace: "codebuddy",
           sessionId,
           cacheCwd: cwd,
@@ -292,6 +298,7 @@ function run() {
 }
 
 if (require.main === module) {
+  applySshRemoteFlag({ argv: process.argv, env: process.env, scriptDir: __dirname, homedir: os.homedir() });
   run();
 }
 

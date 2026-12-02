@@ -11,7 +11,7 @@
 - 远端已安装 Node.js
 - Windows 10/11 远程主机需启用系统自带的 OpenSSH 服务端，并将 Node.js 14+
   加入 PATH。默认 shell 使用 cmd、PowerShell 或 Git Bash 都可以，不需要修改
-- 远端已安装至少一个支持的 agent：Claude Code、Codex CLI、Copilot CLI 或 Hermes Agent
+- 远端已安装至少一个支持的 agent：Claude Code、Codex CLI、Copilot CLI、CodeBuddy（CodeBuddy Code 或 CodeBuddy IDE 的 Remote SSH 窗口）或 Hermes Agent
 - 使用 Hermes Agent 时，远端需要已经装好 Hermes，且其 CLI 可通过
   `<home>/hermes-agent/venv/bin/hermes`、`~/.local/bin/hermes`（git 安装）
   或非 login PATH 里的 `hermes` 访问到。
@@ -41,9 +41,10 @@ Clawd 不保存 SSH 密码或私钥口令。首次 host key 确认、passphrase�
    - Clawd 会原子写入 profile 身份，把 hook 和 Claude 静态权限 URL pin 到精确远端端口；隧道不会接触通用 `/state`、`/permission` 入口
    - 然后从当前已安装的 Clawd 应用复制 hook 文件到解析出的远端 runtime layout
    - 接着在远端已安装对应 agent 时，以远程模式注册 Claude Code hooks、Codex official hooks 和 Copilot CLI hooks
+   - 如果 Linux 或 macOS 远端存在 `~/.codebuddy`，以远程模式注册 CodeBuddy hooks 并回读确认
    - 随后在远端检测到 Hermes 时，把 Clawd 的 Hermes plugin 上传到一个独立 staging 目录，再注册进 Hermes home 及其 profile home
    - 配置下方会展示连接 / 部署日志
-5. 在远端终端里启动 Claude Code、Codex CLI、Copilot CLI 或一个 Hermes 会话。Dashboard 会在第一条远端 hook 事件到达后显示 session。
+5. 在远端启动 Claude Code、Codex CLI、Copilot CLI、CodeBuddy 或一个 Hermes 会话。Dashboard 会在第一条远端 hook 事件到达后显示 session。
 
 全新本机安装下，如果只是接收远程 Copilot CLI 事件，请到 **Settings -> AI 编程工具**
 打开 **Copilot CLI**，这样 Clawd 才会接收远程 hook 事件；不需要点
@@ -53,6 +54,23 @@ Clawd 不保存 SSH 密码或私钥口令。首次 host key 确认、passphrase�
 **Settings -> AI 编程工具** 打开 **Hermes Agent**，远程 hook 事件随即被接收；不需要点
 **Install / 安装**，除非你也想在本机安装 Hermes plugin：远程部署不会在本机装任何
 东西，也不会把本机集成标记为已安装。
+
+### CodeBuddy
+
+CodeBuddy Code（`codebuddy` 命令行）和 CodeBuddy IDE 5.x 的 Remote SSH 窗口在远端
+启动的 agent 读的都是远端的 `~/.codebuddy/settings.json`，所以部署一次就同时覆盖两者。
+Clawd 在里面加入上报状态的 command hook，以及用于权限气泡的 `PermissionRequest`
+HTTP hook；文件里的其他条目（例如 LongMemory 的 hook）保持不变。修改前的文件会另存为
+同目录下的 `settings.json.clawd-cleanup-*.bak`。权限传输选 **Native** 时不注册审批
+hook，审批留在 CodeBuddy 自己的提示里。
+
+部署验证通过后，Clawd 会在 **Settings -> AI 编程工具** 打开 **CodeBuddy**，远端事件
+随即被接收。和 Hermes 一样，不会把本机集成标记为已安装。
+
+CodeBuddy 在对话开始时读取 hook，部署前已经打开的对话仍用旧配置，部署后请新开一个对话。
+远端会话带 profile 的主机前缀显示；因为对话在远端窗口里，卡片上不提供「打开 CodeBuddy」。
+Windows 远程主机、`profile-isolated` 模式和自定义 `CODEBUDDY_CONFIG_DIR` 暂不支持，
+部署时 CodeBuddy 会显示为不适用。
 
 如果配置里开启了 **连接时自动启动 Codex 兜底监控**，Clawd 会把
 `~/.claude/hooks/codex-remote-monitor.js` 作为连接维护启动。在 serialized transport
@@ -94,7 +112,7 @@ EOF 请求持久 readiness 进程自然退出，并在开始下一条 SSH 操作
 ## Windows 远程主机
 
 Windows 远程部署支持 **Claude Code、Copilot CLI、Codex CLI 官方 hook 和 DeepSeek Harness 桌面版**，仅限
-`account-default` 模式。Windows 远程主机不支持 Hermes Agent、`profile-isolated`
+`account-default` 模式。Windows 远程主机不支持 Hermes Agent、CodeBuddy、`profile-isolated`
 模式、Claude 额度环和 Codex 备用监控。部署会跳过不支持的 agent，用户已有的
 Claude statusLine 保持原样。Codex 只承诺 CLI；Codex Desktop 尚未验证。
 
