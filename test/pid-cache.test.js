@@ -636,7 +636,7 @@ describe("Windows snapshot failure backoff (#1432)", () => {
     assert.ok(!path.basename(p3000).startsWith(pc.CACHE_PREFIX));
     assert.ok(!path.basename(p3000).startsWith(pc.CACHE_PREFIX_V2));
 
-    for (const bad of [0, -100, 1.5, NaN, "3000", null, undefined]) {
+    for (const bad of [0, -100, 1.5, NaN, 1e21, Number.MAX_SAFE_INTEGER + 1, "3000", null, undefined]) {
       assert.strictEqual(pc.snapshotBackoffFilePath(bad), null);
       assert.strictEqual(pc.writeSnapshotBackoff(bad), false);
       assert.strictEqual(pc.readSnapshotBackoff(bad), null);
@@ -678,9 +678,52 @@ describe("Windows snapshot failure backoff (#1432)", () => {
       JSON.stringify({ version: 1, timeoutMs: 3000, failedAtMs: t0, expiresAtMs: t0 }),
       JSON.stringify({ version: 1, timeoutMs: 3000, failedAtMs: t0, expiresAtMs: t0 + pc.MAX_SNAPSHOT_BACKOFF_TTL_MS + 1 }),
       JSON.stringify({ version: 1, timeoutMs: 3000, failedAtMs: t0 + pc.MAX_SNAPSHOT_BACKOFF_TTL_MS + 1000, expiresAtMs: t0 + pc.MAX_SNAPSHOT_BACKOFF_TTL_MS + 6000 }),
+      // Backward clock jump where failedAtMs is within +60s and TTL <= 60s,
+      // but remaining suppression (expiresAtMs - now) exceeds MAX_SNAPSHOT_BACKOFF_TTL_MS (60s).
+      JSON.stringify({ version: 1, timeoutMs: 3000, failedAtMs: t0 + 50_000, expiresAtMs: t0 + 90_000 }),
+      // Oversized payload (> 4096 bytes) must be rejected before JSON.parse.
+      `${JSON.stringify({ version: 1, timeoutMs: 3000, failedAtMs: t0, expiresAtMs: t0 + 5000 })}${" ".repeat(4200)}`,
     ]) {
       fs.writeFileSync(file, content, "utf8");
       assert.strictEqual(pc.readSnapshotBackoff(3000, { nowMs: t0 + 100 }), null);
+    }
+  });
+
+  it("rejects and sweeps oversized or symlinked backoff entries", () => {
+    const t0 = 1_700_000_000_000;
+    const oversized = pc.snapshotBackoffFilePath(4000);
+    fs.writeFileSync(
+      oversized,
+      `${JSON.stringify({ version: 1, timeoutMs: 4000, failedAtMs: t0, expiresAtMs: t0 + 5000 })}${" ".repeat(4200)}`,
+      "utf8"
+    );
+    assert.strictEqual(pc.readSnapshotBackoff(4000, { nowMs: t0 + 100 }), null);
+    pc.sweepStalePidCaches({ nowMs: t0 + 100, isProcessAlive: () => true });
+    assert.strictEqual(fs.existsSync(oversized), false, "oversized backoff file must be swept");
+
+    const target = path.join(ISO_DIR, "backoff-symlink-target.json");
+    fs.writeFileSync(
+      target,
+      JSON.stringify({ version: 1, timeoutMs: 4000, failedAtMs: t0, expiresAtMs: t0 + 5000 }),
+      "utf8"
+    );
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(target, oversized);
+      symlinkCreated = true;
+    } catch {
+      // Unprivileged Windows without Developer Mode cannot create file symlinks.
+    }
+    try {
+      if (symlinkCreated) {
+        assert.strictEqual(pc.readSnapshotBackoff(4000, { nowMs: t0 + 100 }), null, "must not follow backoff symlink");
+        pc.sweepStalePidCaches({ nowMs: t0 + 100, isProcessAlive: () => true });
+        assert.strictEqual(fs.existsSync(oversized), false, "symlinked backoff entry must be swept");
+        assert.strictEqual(fs.existsSync(target), true, "symlink target itself must not be removed");
+      }
+    } finally {
+      try { fs.unlinkSync(oversized); } catch {}
+      try { fs.unlinkSync(target); } catch {}
     }
   });
 
@@ -698,5 +741,65 @@ describe("Windows snapshot failure backoff (#1432)", () => {
 
     pc.clearSnapshotBackoff(3000);
     assert.strictEqual(fs.existsSync(pc.snapshotBackoffFilePath(3000)), false);
+  });
+
+  it("preserves fresher backoff records under out-of-order writes, rejects already-expired writes, and recovers dead locks", async () => {
+    const { spawn } = require("node:child_process");
+    const t0 = 1_700_000_000_000;
+    const file = pc.snapshotBackoffFilePath(3000);
+    const lockDir = `${file}.lock`;
+
+    // Fresher write (6.5s -> 11.5s) followed by late older write (3.0s -> 8.0s at 7.4s)
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: t0 + 6500, currentNowMs: t0 + 6500 }), true);
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: t0 + 3000, currentNowMs: t0 + 7400 }), true);
+    const kept = pc.readSnapshotBackoff(3000, { nowMs: t0 + 8050 });
+    assert.ok(kept);
+    assert.strictEqual(kept.failedAtMs, t0 + 6500);
+    assert.strictEqual(kept.expiresAtMs, t0 + 11500);
+
+    // Already-expired candidate does not write or clobber
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: t0 + 1000, currentNowMs: t0 + 7000 }), false);
+    assert.strictEqual(pc.readSnapshotBackoff(3000, { nowMs: t0 + 8050 }).expiresAtMs, t0 + 11500);
+
+    // Corrupt on-disk file is still overwritten by a valid write
+    fs.writeFileSync(file, "{corrupt", "utf8");
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: t0 + 9000, currentNowMs: t0 + 9000 }), true);
+    assert.strictEqual(pc.readSnapshotBackoff(3000, { nowMs: t0 + 9100 }).expiresAtMs, t0 + 14000);
+
+    // Dead-owner lock is quarantined and recovered automatically
+    fs.mkdirSync(lockDir, { recursive: true });
+    fs.writeFileSync(path.join(lockDir, "owner"), `2147483640-${Date.now()}-deadbeef`, "utf8");
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: t0 + 12000, currentNowMs: t0 + 12000 }), true);
+    assert.strictEqual(pc.readSnapshotBackoff(3000, { nowMs: t0 + 12100 }).expiresAtMs, t0 + 17000);
+    assert.strictEqual(fs.existsSync(lockDir), false, "recovered lock must be released cleanly");
+
+    // Cross-process concurrency: two real Node processes race writing 3.0s and 6.5s
+    // into the same budget tier; regardless of ordering, the 11.5s deadline wins.
+    pc.clearSnapshotBackoff(3000);
+    const workerCode = [
+      `const pc = require(${JSON.stringify(path.join(__dirname, "..", "hooks", "pid-cache.js"))});`,
+      `pc.__setCacheDirForTests(${JSON.stringify(ISO_DIR)});`,
+      "const failedAt = Number(process.argv[1]);",
+      "const currentNow = Number(process.argv[2]);",
+      "const ok = pc.writeSnapshotBackoff(3000, { nowMs: failedAt, currentNowMs: currentNow });",
+      "if (!ok) process.exit(2);",
+    ].join("\n");
+    const runWorker = (failedAt, currentNow) => new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, ["-e", workerCode, String(failedAt), String(currentNow)], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      child.once("error", reject);
+      child.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(`worker exit ${code}`))));
+    });
+    await Promise.all([
+      runWorker(t0 + 3000, t0 + 7400),
+      runWorker(t0 + 6500, t0 + 6500),
+    ]);
+    const finalRec = pc.readSnapshotBackoff(3000, { nowMs: t0 + 8050 });
+    assert.ok(finalRec, "concurrent cross-process writes must retain active 11.5s backoff");
+    assert.strictEqual(finalRec.failedAtMs, t0 + 6500);
+    assert.strictEqual(finalRec.expiresAtMs, t0 + 11500);
+    assert.strictEqual(fs.existsSync(lockDir), false, "no leftover lock directory after concurrent writes");
   });
 });

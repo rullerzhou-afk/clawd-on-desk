@@ -102,6 +102,10 @@ const CACHE_PREFIX_SNAPSHOT_BACKOFF = "clawd-win-snapshot-backoff-";
 const SNAPSHOT_BACKOFF_VERSION = 1;
 const DEFAULT_SNAPSHOT_BACKOFF_TTL_MS = 5000;
 const MAX_SNAPSHOT_BACKOFF_TTL_MS = 60 * 1000;
+const MAX_SNAPSHOT_BACKOFF_BYTES = 4096;
+const BACKOFF_LOCK_RETRY_COUNT = 40;
+const BACKOFF_LOCK_RETRY_MS = 5;
+const BACKOFF_LOCK_STALE_MS = 10 * 1000;
 // Sweep-only age floor: a file must be idle (mtime) at least this long before
 // it is even considered for cleanup. This is NOT a read-validity clock (see
 // module doc above) — it only bounds how eagerly the low-frequency
@@ -426,7 +430,7 @@ function dropPidCacheV2(namespace, sessionId, cacheCwd) {
 // timeout never suppresses a 5000 ms budget tier that can still succeed.
 // TTL is measured from failure completion time and reads never renew it.
 function isPositiveTimeoutBudget(value) {
-  return Number.isInteger(value) && value > 0;
+  return Number.isSafeInteger(value) && value > 0;
 }
 
 function snapshotBackoffFilePath(timeoutMs) {
@@ -442,16 +446,14 @@ function isValidSnapshotBackoffShape(obj, timeoutMs, now) {
   if (obj.expiresAtMs <= obj.failedAtMs) return false;
   if (obj.expiresAtMs - obj.failedAtMs > MAX_SNAPSHOT_BACKOFF_TTL_MS) return false;
   if (obj.failedAtMs > now + MAX_SNAPSHOT_BACKOFF_TTL_MS) return false;
+  if (obj.expiresAtMs > now + MAX_SNAPSHOT_BACKOFF_TTL_MS) return false;
   return true;
 }
 
-// Read-only: never touches mtime or renews TTL. Returns the active backoff
-// record when now < expiresAtMs, or null when absent / corrupt / expired.
-function readSnapshotBackoff(timeoutMs, options = {}) {
-  const file = snapshotBackoffFilePath(timeoutMs);
-  if (!file) return null;
-  const now = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+function readActiveSnapshotBackoffAtPath(file, timeoutMs, now, stat) {
   try {
+    const st = stat || fs.lstatSync(file);
+    if (!st.isFile() || st.size > MAX_SNAPSHOT_BACKOFF_BYTES) return null;
     const obj = JSON.parse(fs.readFileSync(file, "utf8"));
     if (!isValidSnapshotBackoffShape(obj, timeoutMs, now)) return null;
     if (now >= obj.expiresAtMs) return null;
@@ -466,33 +468,152 @@ function readSnapshotBackoff(timeoutMs, options = {}) {
   }
 }
 
-function writeSnapshotBackoff(timeoutMs, options = {}) {
+// Read-only: never touches mtime or renews TTL. Returns the active backoff
+// record when now < expiresAtMs, or null when absent / corrupt / expired.
+function readSnapshotBackoff(timeoutMs, options = {}) {
   const file = snapshotBackoffFilePath(timeoutMs);
-  if (!file) return false;
+  if (!file) return null;
   const now = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
-  const ttlMs = Number.isInteger(options.ttlMs) && options.ttlMs > 0
-    ? Math.min(options.ttlMs, MAX_SNAPSHOT_BACKOFF_TTL_MS)
-    : DEFAULT_SNAPSHOT_BACKOFF_TTL_MS;
+  return readActiveSnapshotBackoffAtPath(file, timeoutMs, now);
+}
+
+function sleepSync(ms) {
   try {
-    writeJsonAtomic(file, {
-      version: SNAPSHOT_BACKOFF_VERSION,
-      timeoutMs,
-      failedAtMs: now,
-      expiresAtMs: now + ttlMs,
-    });
+    const signal = new Int32Array(new SharedArrayBuffer(4));
+    Atomics.wait(signal, 0, 0, ms);
+  } catch {}
+}
+
+function isLockOwnerDead(lockPath, nowMs) {
+  const ownerPath = path.join(lockPath, "owner");
+  let token = "";
+  try {
+    token = fs.readFileSync(ownerPath, "utf8");
+  } catch {}
+  const match = /^(\d+)-(\d+)-[0-9a-f]+$/.exec(token);
+  if (match) {
+    const ownerPid = Number(match[1]);
+    if (Number.isInteger(ownerPid) && ownerPid > 0) {
+      try {
+        process.kill(ownerPid, 0);
+      } catch (err) {
+        if (err && err.code === "ESRCH") return true;
+      }
+    }
+    const createdAt = Number(match[2]);
+    if (Number.isFinite(createdAt) && nowMs - createdAt > BACKOFF_LOCK_STALE_MS) return true;
+    return false;
+  }
+  try {
+    const st = fs.lstatSync(lockPath);
+    return nowMs - st.mtimeMs > BACKOFF_LOCK_STALE_MS;
+  } catch {
+    return false;
+  }
+}
+
+function quarantineAndRemoveLock(lockPath) {
+  const quarantine = `${lockPath}.orphan-${process.pid}-${crypto.randomBytes(6).toString("hex")}`;
+  try {
+    fs.renameSync(lockPath, quarantine);
+    fs.rmSync(quarantine, { recursive: true, force: true });
     return true;
   } catch {
     return false;
   }
 }
 
+// Per-budget-tier lock directory mirroring hooks/session-recovery-lease.js:
+// publish a complete owner record atomically via renameSync so concurrent hook
+// processes serialize read-compare-write on the same backoff tier.
+function acquireSnapshotBackoffLock(filePath, options = {}) {
+  const lockPath = `${filePath}.lock`;
+  const ownerPath = path.join(lockPath, "owner");
+  const token = `${process.pid}-${Date.now()}-${crypto.randomBytes(8).toString("hex")}`;
+  const retryCount = options.nonBlocking === true ? 1 : BACKOFF_LOCK_RETRY_COUNT;
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  } catch {
+    return null;
+  }
+  for (let attempt = 0; attempt < retryCount; attempt++) {
+    const pendingPath = `${lockPath}.pending-${token}-${attempt}`;
+    const pendingOwnerPath = path.join(pendingPath, "owner");
+    try {
+      fs.mkdirSync(pendingPath, { mode: 0o700 });
+      fs.writeFileSync(pendingOwnerPath, token, { encoding: "utf8", flag: "wx", mode: 0o600 });
+      fs.renameSync(pendingPath, lockPath);
+      return { lockPath, ownerPath, token };
+    } catch (err) {
+      try { fs.rmSync(pendingPath, { recursive: true, force: true }); } catch {}
+      if (!err || !["EEXIST", "ENOTEMPTY", "EPERM", "EACCES"].includes(err.code)) return null;
+      if (isLockOwnerDead(lockPath, Date.now())) {
+        quarantineAndRemoveLock(lockPath);
+        continue;
+      }
+      if (attempt + 1 < retryCount) sleepSync(BACKOFF_LOCK_RETRY_MS);
+    }
+  }
+  return null;
+}
+
+function releaseSnapshotBackoffLock(lock) {
+  if (!lock) return;
+  try {
+    if (fs.readFileSync(lock.ownerPath, "utf8") !== lock.token) return;
+    fs.unlinkSync(lock.ownerPath);
+    fs.rmdirSync(lock.lockPath);
+  } catch {}
+}
+
+function writeSnapshotBackoff(timeoutMs, options = {}) {
+  const file = snapshotBackoffFilePath(timeoutMs);
+  if (!file) return false;
+  const failedAtMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const currentNowMs = Number.isFinite(options.currentNowMs) ? options.currentNowMs : failedAtMs;
+  const ttlMs = Number.isInteger(options.ttlMs) && options.ttlMs > 0
+    ? Math.min(options.ttlMs, MAX_SNAPSHOT_BACKOFF_TTL_MS)
+    : DEFAULT_SNAPSHOT_BACKOFF_TTL_MS;
+  const next = {
+    version: SNAPSHOT_BACKOFF_VERSION,
+    timeoutMs,
+    failedAtMs,
+    expiresAtMs: failedAtMs + ttlMs,
+  };
+  if (currentNowMs >= next.expiresAtMs) return false;
+  const lock = acquireSnapshotBackoffLock(file);
+  if (!lock) return false;
+  try {
+    const existing = readActiveSnapshotBackoffAtPath(file, timeoutMs, currentNowMs);
+    if (
+      existing
+      && (
+        existing.expiresAtMs > next.expiresAtMs
+        || (existing.expiresAtMs === next.expiresAtMs && existing.failedAtMs >= next.failedAtMs)
+      )
+    ) {
+      return true;
+    }
+    writeJsonAtomic(file, next);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    releaseSnapshotBackoffLock(lock);
+  }
+}
+
 function clearSnapshotBackoff(timeoutMs) {
   const file = snapshotBackoffFilePath(timeoutMs);
   if (!file) return;
+  const lock = acquireSnapshotBackoffLock(file);
+  if (!lock) return;
   try {
     fs.unlinkSync(file);
   } catch {
     /* already gone / race — fine */
+  } finally {
+    releaseSnapshotBackoffLock(lock);
   }
 }
 
@@ -542,28 +663,39 @@ function sweepStalePidCaches(options = {}) {
     return;
   }
   for (const name of names) {
-    if (name.startsWith(CACHE_PREFIX_SNAPSHOT_BACKOFF) && name.endsWith(".json")) {
+    if (name.startsWith(CACHE_PREFIX_SNAPSHOT_BACKOFF) && name.includes(".json.lock")) {
       const full = path.join(dir, name);
       try {
-        const st = fs.statSync(full);
-        const expectedBudget = parseSnapshotBackoffNameBudget(name);
-        let expiredOrCorrupt = expectedBudget === null;
-        if (!expiredOrCorrupt) {
-          try {
-            const obj = JSON.parse(fs.readFileSync(full, "utf8"));
-            expiredOrCorrupt = !isValidSnapshotBackoffShape(obj, expectedBudget, now)
-              || now >= obj.expiresAtMs;
-          } catch {
-            expiredOrCorrupt = true;
+        const wallNow = Date.now();
+        if (name.endsWith(".json.lock")) {
+          if (isLockOwnerDead(full, wallNow)) quarantineAndRemoveLock(full);
+        } else {
+          const st = fs.lstatSync(full);
+          if (wallNow - st.mtimeMs > BACKOFF_LOCK_STALE_MS) {
+            fs.rmSync(full, { recursive: true, force: true });
           }
         }
-        if (expiredOrCorrupt) {
-          const st2 = fs.statSync(full);
-          if (st2.mtimeMs !== st.mtimeMs) continue;
+      } catch {}
+      continue;
+    }
+    if (name.startsWith(CACHE_PREFIX_SNAPSHOT_BACKOFF) && name.endsWith(".json")) {
+      const full = path.join(dir, name);
+      const lock = acquireSnapshotBackoffLock(full, { nonBlocking: true });
+      if (!lock) continue;
+      try {
+        const st = fs.lstatSync(full);
+        if (st.isDirectory()) continue;
+        const expectedBudget = parseSnapshotBackoffNameBudget(name);
+        const active = expectedBudget !== null
+          ? readActiveSnapshotBackoffAtPath(full, expectedBudget, now, st)
+          : null;
+        if (!active) {
           fs.unlinkSync(full);
         }
       } catch {
         /* raced with a writer/other sweeper — skip */
+      } finally {
+        releaseSnapshotBackoffLock(lock);
       }
       continue;
     }

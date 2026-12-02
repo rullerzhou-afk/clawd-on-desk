@@ -1010,11 +1010,16 @@ function createPidResolver(options) {
   const deriveHeadless = (cmdline) => (headlessCheck ? headlessCheck(cmdline || "") === true : false);
 
   let _cached = null;
+  let _cachedCompletedAtMs = null;
+  let _cachedOutcomeRecorded = false;
+  let _windowsSkipChecked = false;
+  let _windowsSkipReason = null;
 
   // Why the Windows walk may not run at all (#681). Returns a skipReason, or
   // null to proceed. ZERO spawn on every path: isRemoteHookMode is an env read,
   // readRuntimeIdentity is one readFileSync + JSON.parse, and processAlive is
-  // kill(pid, 0) — a syscall, not a process creation.
+  // kill(pid, 0) — a syscall, not a process creation. Memoized per resolver
+  // instance so eventLifecycle and computeFreshSnapshot share one gate check.
   //
   // ownerPid liveness is a LIVENESS hint, not an ownership proof. processAlive
   // maps EPERM to "alive" (a PID we may not signal still exists), which says
@@ -1022,10 +1027,18 @@ function createPidResolver(options) {
   // owner that outlives its HTTP server, stay explicit residuals — see plan
   // §14.1. Do not describe this as authentication.
   function windowsSkipReason() {
-    if (isRemoteHookMode({ env: gateEnv })) return SKIP_REASON_REMOTE;
+    if (_windowsSkipChecked) return _windowsSkipReason;
+    _windowsSkipChecked = true;
+    if (isRemoteHookMode({ env: gateEnv })) {
+      _windowsSkipReason = SKIP_REASON_REMOTE;
+      return _windowsSkipReason;
+    }
     const identity = readRuntimeIdentityFn();
-    if (!identity || !identity.ok) return SKIP_REASON_OFFLINE;
-    if (!processAlive(identity.ownerPid)) return SKIP_REASON_OFFLINE;
+    if (!identity || !identity.ok || !processAlive(identity.ownerPid)) {
+      _windowsSkipReason = SKIP_REASON_OFFLINE;
+      return _windowsSkipReason;
+    }
+    _windowsSkipReason = null;
     return null;
   }
 
@@ -1247,6 +1260,8 @@ function createPidResolver(options) {
   function freshResolve() {
     if (_cached) return _cached;
     _cached = computeFreshSnapshot();
+    _cachedCompletedAtMs = nowMs();
+    _cachedOutcomeRecorded = false;
     return _cached;
   }
 
@@ -1325,12 +1340,17 @@ function createPidResolver(options) {
   // Windows snapshot failure backoff (#1432): record only genuine attempted
   // snapshot-failed outcomes (keyed by timeout budget tier, stamped at failure
   // completion time); clear once a snapshot succeeds. Offline/remote gates,
-  // self-not-found, and v2 disk-write failures never write backoff.
+  // self-not-found, and v2 disk-write failures never write backoff. Recorded at
+  // most once per cached snapshot so re-entry on the same resolver instance
+  // cannot renew TTL without a new attempt.
   function recordWindowsSnapshotOutcome(pidCache, meta) {
-    if (!isWin || !meta) return;
+    if (!isWin || !meta || _cachedOutcomeRecorded) return;
+    _cachedOutcomeRecorded = true;
     if (meta.attempted === true && meta.skipReason === SKIP_REASON_SNAPSHOT_FAILED) {
+      const currentNow = nowMs();
       pidCache.writeSnapshotBackoff(windowsSnapshotTimeoutMs, {
-        nowMs: nowMs(),
+        nowMs: Number.isFinite(_cachedCompletedAtMs) ? _cachedCompletedAtMs : currentNow,
+        currentNowMs: currentNow,
         ...(snapshotBackoffTtlMs !== undefined ? { ttlMs: snapshotBackoffTtlMs } : {}),
       });
     } else if (meta.snapshotOk === true) {
