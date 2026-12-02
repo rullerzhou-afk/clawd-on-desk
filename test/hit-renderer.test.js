@@ -27,6 +27,7 @@ class FakeArea {
 function createHarness({ isMac = false, sendState = {} } = {}) {
   const apiCalls = [];
   const apiHandlers = {};
+  const windowListeners = new Map();
   const area = new FakeArea();
 
   const fakeDocument = {
@@ -57,7 +58,7 @@ function createHarness({ isMac = false, sendState = {} } = {}) {
         onThemeConfig: (cb) => { apiHandlers.themeConfig = cb; },
         dragLock: (v) => apiCalls.push(["dragLock", v]),
         dragMove: () => apiCalls.push(["dragMove"]),
-        dragEnd: () => apiCalls.push(["dragEnd"]),
+        dragEnd: (intentional) => apiCalls.push(["dragEnd", intentional]),
         showContextMenu: () => apiCalls.push(["showContextMenu"]),
         focusTerminal: () => apiCalls.push(["focusTerminal"]),
         exitMiniMode: () => apiCalls.push(["exitMiniMode"]),
@@ -75,7 +76,7 @@ function createHarness({ isMac = false, sendState = {} } = {}) {
         dropPaths: (paths) => apiCalls.push(["dropPaths", paths]),
         onDropAccepted: (cb) => { apiHandlers.dropAccepted = cb; },
       },
-      addEventListener: () => {},
+      addEventListener: (event, cb) => { windowListeners.set(event, cb); },
     },
     setTimeout: (cb, ms) => {
       const t = { id: ++timerId, cb, ms, cleared: false };
@@ -120,7 +121,7 @@ function createHarness({ isMac = false, sendState = {} } = {}) {
     return true;
   }
 
-  return { apiCalls, apiHandlers, pointerdown, pointermove, pointerup, fireTimer, timers, area, context };
+  return { apiCalls, apiHandlers, pointerdown, pointermove, pointerup, fireTimer, timers, area, context, windowListeners };
 }
 
 describe("hit-renderer input layer", () => {
@@ -515,4 +516,39 @@ describe("hit-renderer context menu during drag (#1260)", () => {
     contextmenu(h);
     assert.deepStrictEqual(h.apiCalls, [["showContextMenu"]]);
   });
+});
+
+// With gravity on, an intentional release throws the pet with the drag speed,
+// so only the pointerup may mark the drag end intentional.
+describe("hit-renderer drag end: intentional release vs interruption", () => {
+  const dragEnds = (h) => h.apiCalls.filter((c) => c[0] === "dragEnd").map((c) => c[1]);
+  function movedDrag() {
+    const h = createHarness();
+    h.pointerdown({});
+    h.pointermove({ clientX: 160, clientY: 120, buttons: 1 });
+    return h;
+  }
+
+  it("a pointerup marks the drag end intentional", () => {
+    const h = movedDrag();
+    h.pointerup({ clientX: 160 });
+    assert.deepStrictEqual(dragEnds(h), [true]);
+  });
+
+  const interruptions = {
+    "the context menu": (h) => h.context.document._dispatch("contextmenu", { preventDefault() {} }),
+    "a window blur": (h) => h.windowListeners.get("blur")({ type: "blur" }),
+    "lost pointer capture": (h) => h.area.listeners.get("lostpointercapture")({}),
+    "a pointer cancel": (h) => h.area.listeners.get("pointercancel")({}),
+    "a move with no button (swallowed pointerup)": (h) => h.pointermove({ clientX: 170, clientY: 120, buttons: 0 }),
+    "a force-drag-release from main": (h) => h.apiHandlers.forceDragRelease(),
+  };
+  for (const [name, interrupt] of Object.entries(interruptions)) {
+    it(`${name} ends the drag unmarked, and a later pointerup does not mark it`, () => {
+      const h = movedDrag();
+      interrupt(h);
+      h.pointerup({ clientX: 170 });
+      assert.deepStrictEqual(dragEnds(h), [false]);
+    });
+  }
 });
