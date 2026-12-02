@@ -671,6 +671,43 @@ test("remoteSsh:list-statuses does not create the installation identity for neve
   ipc.dispose();
 });
 
+test("remoteSsh:list-statuses sees authority persisted during transport inspection", async (t) => {
+  const ipcMain = mockIpcMain();
+  const inspection = deferred();
+  let profiles = [baseProfile];
+  let inspectedProfiles;
+  let identityCalls = 0;
+  const ipc = registerRemoteSshIpc({
+    ipcMain,
+    settingsController: { getSnapshot: () => ({ remoteSsh: { profiles } }) },
+    remoteSshRuntime: mockRuntime(),
+    BrowserWindow: mockBrowserWindow().BrowserWindow,
+    transportCoordinator: {
+      refreshProfileInspections: (profiles) => {
+        inspectedProfiles = profiles;
+        return inspection.promise;
+      },
+    },
+    getInstallationIdentity: async () => {
+      identityCalls += 1;
+      return { installId: TEST_INSTALL_ID, strongStorage: false, storageBackend: "plaintext" };
+    },
+  });
+  t.after(() => ipc.dispose());
+
+  const statuses = ipcMain.invoke("remoteSsh:list-statuses");
+  assert.deepEqual(inspectedProfiles, [baseProfile]);
+  assert.equal(identityCalls, 0);
+  profiles = [{ ...baseProfile, managedDeployTargets: [ownedTarget()] }];
+  inspection.resolve();
+
+  assert.deepEqual((await statuses).bindingSecurity, {
+    strongStorage: false,
+    storageBackend: "plaintext",
+  });
+  assert.equal(identityCalls, 1);
+});
+
 test("remoteSsh fresh install: the first deploy creates and binds the identity lazily", async () => {
   // No installId in prefs and no identity yet: list-statuses must not create
   // it, and the first deploy must still bind the identity it creates.
