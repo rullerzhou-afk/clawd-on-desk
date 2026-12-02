@@ -498,26 +498,24 @@ describe("#1432 Windows snapshot failure backoff in shared-process", () => {
     }
   });
 
-  // Regression for PR #1442 review: late SessionStart prewarm failure (A) must
-  // not overwrite a fresher failure written by another process (B) and rewind
-  // the deadline for subsequent hooks (C).
-  it("preserves a fresher backoff when a prewarmed SessionStart fails earlier and writes later (A/B/C interleaving)", () => {
-    const base = 1_700_000_200_000;
-    let clock = base + 3000;
+  function makeInterleavedHooks(nowMs) {
     const { mod, cleanup } = loadSharedProcessWithMock({
       platform: "win32",
       execFileSyncMock: () => { throw new Error("unexpected direct execFileSync"); },
     });
-    const makeHook = (succeeds) => {
+    const makeHook = (succeeds, onWalk) => {
       let spawns = 0;
       const resolve = mod.createPidResolver({
         readRuntimeIdentity: () => LIVE_IDENTITY,
         env: {},
         platformConfig: mod.getPlatformConfig(),
         startPid: process.pid,
-        agentCmdlineCheck: (cmd) => cmd.includes("claude-code"),
+        agentCmdlineCheck: (cmd) => {
+          onWalk?.();
+          return cmd.includes("claude-code");
+        },
         windowsSnapshotTimeoutMs: 3000,
-        nowMs: () => clock,
+        nowMs,
         getWindowsProcessSnapshot: () => {
           spawns++;
           if (!succeeds) return { processes: new Map(), foregroundWtHwnd: null };
@@ -532,6 +530,14 @@ describe("#1432 Windows snapshot failure backoff in shared-process", () => {
       });
       return { resolve, spawns: () => spawns };
     };
+    return { makeHook, cleanup };
+  }
+
+  // A late SessionStart failure must preserve the expiry of a fresher failure.
+  it("preserves a fresher backoff when a prewarmed SessionStart fails earlier and writes later (A/B/C interleaving)", () => {
+    const base = 1_700_000_200_000;
+    let clock = base + 3000;
+    const { makeHook, cleanup } = makeInterleavedHooks(() => clock);
 
     try {
       const hookA = makeHook(false);
@@ -587,6 +593,78 @@ describe("#1432 Windows snapshot failure backoff in shared-process", () => {
       });
       assert.strictEqual(hookD.spawns(), 1);
       assert.strictEqual(resD.snapshotOk, true);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("PR #1442 follow-up: a late prewarmed success preserves a newer failure and suppresses the next hook", () => {
+    const base = 1_700_000_210_000;
+    let clock = base + 3000;
+    const { makeHook, cleanup } = makeInterleavedHooks(() => clock);
+    try {
+      const hookA = makeHook(true);
+      const hookB = makeHook(false);
+      const hookC = makeHook(true);
+
+      assert.strictEqual(hookA.resolve().snapshotOk, true);
+      assert.strictEqual(hookA.spawns(), 1);
+
+      clock = base + 6500;
+      const resB = hookB.resolve({
+        namespace: "claude-code", sessionId: "late-success-b", cacheCwd: CWD, lifecycle: "event", cacheable: true,
+      });
+      assert.strictEqual(resB.skipReason, "snapshot-failed");
+      const afterB = pc.readSnapshotBackoff(3000, { nowMs: clock });
+      assert.strictEqual(afterB.failedAtMs, base + 6500);
+      assert.strictEqual(afterB.expiresAtMs, base + 11500);
+
+      clock = base + 7400;
+      const resA = hookA.resolve({
+        namespace: "claude-code", sessionId: "late-success-a", cacheCwd: CWD, lifecycle: "start", cacheable: true,
+      });
+      assert.strictEqual(resA.snapshotOk, true);
+      assert.strictEqual(hookA.spawns(), 1, "start reuses the successful prewarm");
+      assert.deepStrictEqual(pc.readSnapshotBackoff(3000, { nowMs: clock }), afterB);
+
+      clock = base + 8050;
+      const resC = hookC.resolve({
+        namespace: "claude-code", sessionId: "late-success-c", cacheCwd: CWD, lifecycle: "event", cacheable: true,
+      });
+      assert.strictEqual(resC.skipReason, "snapshot-backoff");
+      assert.strictEqual(resC.attempted, false);
+      assert.strictEqual(hookC.spawns(), 0);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("PR #1442 follow-up: timestamps a successful snapshot before walking its process chain", () => {
+    const base = 1_700_000_220_000;
+    let clock = base + 3000;
+    const { makeHook, cleanup } = makeInterleavedHooks(() => clock);
+    try {
+      const hookB = makeHook(false);
+      let resB;
+      let afterB;
+      const hookA = makeHook(true, () => {
+        // A has already collected its snapshot. B fails while A is walking it.
+        clock = base + 5000;
+        resB = hookB.resolve({
+          namespace: "claude-code", sessionId: "snapshot-time-b", cacheCwd: CWD, lifecycle: "event", cacheable: true,
+        });
+        afterB = pc.readSnapshotBackoff(3000, { nowMs: clock });
+        clock = base + 7000;
+      });
+
+      const resA = hookA.resolve({
+        namespace: "claude-code", sessionId: "snapshot-time-a", cacheCwd: CWD, lifecycle: "start", cacheable: true,
+      });
+      assert.strictEqual(resA.snapshotOk, true);
+      assert.strictEqual(resB.skipReason, "snapshot-failed");
+      assert.strictEqual(afterB.failedAtMs, base + 5000);
+      assert.strictEqual(afterB.expiresAtMs, base + 10000);
+      assert.deepStrictEqual(pc.readSnapshotBackoff(3000, { nowMs: clock }), afterB);
     } finally {
       cleanup();
     }

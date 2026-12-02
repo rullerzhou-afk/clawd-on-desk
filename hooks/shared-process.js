@@ -1012,6 +1012,7 @@ function createPidResolver(options) {
   let _cached = null;
   let _cachedCompletedAtMs = null;
   let _cachedOutcomeRecorded = false;
+  let _windowsSnapshotCompletedAtMs = null;
   let _windowsSkipChecked = false;
   let _windowsSkipReason = null;
 
@@ -1059,9 +1060,12 @@ function createPidResolver(options) {
     }
 
     const { execFileSync } = require("child_process");
-    const winSnapshotResult = isWin
-      ? getWindowsProcessSnapshotFn(execFileSync, windowsSnapshotTimeoutMs, { startPid, maxDepth })
-      : null;
+    let winSnapshotResult = null;
+    if (isWin) {
+      winSnapshotResult = getWindowsProcessSnapshotFn(execFileSync, windowsSnapshotTimeoutMs, { startPid, maxDepth });
+      // The process-chain walk can delay when this outcome is recorded.
+      _windowsSnapshotCompletedAtMs = nowMs();
+    }
     const winSnapshot = winSnapshotResult ? winSnapshotResult.processes : null;
     const foregroundWtHwnd = winSnapshotResult ? winSnapshotResult.foregroundWtHwnd : null;
 
@@ -1260,7 +1264,7 @@ function createPidResolver(options) {
   function freshResolve() {
     if (_cached) return _cached;
     _cached = computeFreshSnapshot();
-    _cachedCompletedAtMs = nowMs();
+    _cachedCompletedAtMs = isWin && !_windowsSkipReason ? _windowsSnapshotCompletedAtMs : nowMs();
     _cachedOutcomeRecorded = false;
     return _cached;
   }
@@ -1338,11 +1342,11 @@ function createPidResolver(options) {
   }
 
   // Windows snapshot failure backoff (#1432): record only genuine attempted
-  // snapshot-failed outcomes (keyed by timeout budget tier, stamped at failure
-  // completion time); clear once a snapshot succeeds. Offline/remote gates,
-  // self-not-found, and v2 disk-write failures never write backoff. Recorded at
-  // most once per cached snapshot so re-entry on the same resolver instance
-  // cannot renew TTL without a new attempt.
+  // snapshot-failed outcomes, once per cached snapshot and keyed by timeout tier.
+  // Success clears failures from earlier snapshots. A later failure or one in
+  // the same millisecond survives even when the success is submitted late.
+  // Ordering uses wall time, so a clock rollback can reverse it for one TTL,
+  // bounded by MAX_SNAPSHOT_BACKOFF_TTL_MS.
   function recordWindowsSnapshotOutcome(pidCache, meta) {
     if (!isWin || !meta || _cachedOutcomeRecorded) return;
     _cachedOutcomeRecorded = true;
@@ -1354,7 +1358,10 @@ function createPidResolver(options) {
         ...(snapshotBackoffTtlMs !== undefined ? { ttlMs: snapshotBackoffTtlMs } : {}),
       });
     } else if (meta.snapshotOk === true) {
-      pidCache.clearSnapshotBackoff(windowsSnapshotTimeoutMs);
+      pidCache.clearSnapshotBackoff(windowsSnapshotTimeoutMs, {
+        succeededAtMs: _cachedCompletedAtMs,
+        currentNowMs: nowMs(),
+      });
     }
   }
 

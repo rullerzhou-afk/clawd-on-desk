@@ -103,7 +103,7 @@ const SNAPSHOT_BACKOFF_VERSION = 1;
 const DEFAULT_SNAPSHOT_BACKOFF_TTL_MS = 5000;
 const MAX_SNAPSHOT_BACKOFF_TTL_MS = 60 * 1000;
 const MAX_SNAPSHOT_BACKOFF_BYTES = 4096;
-const BACKOFF_LOCK_RETRY_COUNT = 40;
+const BACKOFF_LOCK_MAX_WAIT_MS = 200;
 const BACKOFF_LOCK_RETRY_MS = 5;
 const BACKOFF_LOCK_STALE_MS = 10 * 1000;
 // Sweep-only age floor: a file must be idle (mtime) at least this long before
@@ -450,22 +450,37 @@ function isValidSnapshotBackoffShape(obj, timeoutMs, now) {
   return true;
 }
 
-function readActiveSnapshotBackoffAtPath(file, timeoutMs, now, stat) {
+function readSnapshotBackoffState(file, timeoutMs, now, stat) {
+  let contents;
   try {
     const st = stat || fs.lstatSync(file);
-    if (!st.isFile() || st.size > MAX_SNAPSHOT_BACKOFF_BYTES) return null;
-    const obj = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (!isValidSnapshotBackoffShape(obj, timeoutMs, now)) return null;
-    if (now >= obj.expiresAtMs) return null;
-    return {
+    if (!st.isFile() || st.size > MAX_SNAPSHOT_BACKOFF_BYTES) return { state: "invalid" };
+    contents = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    return { state: err?.code === "ENOENT" ? "missing" : "unreadable" };
+  }
+  let obj;
+  try {
+    obj = JSON.parse(contents);
+  } catch {
+    return { state: "invalid" };
+  }
+  if (!isValidSnapshotBackoffShape(obj, timeoutMs, now) || now >= obj.expiresAtMs) {
+    return { state: "invalid" };
+  }
+  return {
+    state: "active",
+    record: {
       version: obj.version,
       timeoutMs: obj.timeoutMs,
       failedAtMs: obj.failedAtMs,
       expiresAtMs: obj.expiresAtMs,
-    };
-  } catch {
-    return null;
-  }
+    },
+  };
+}
+
+function readActiveSnapshotBackoffAtPath(file, timeoutMs, now) {
+  return readSnapshotBackoffState(file, timeoutMs, now).record || null;
 }
 
 // Read-only: never touches mtime or renews TTL. Returns the active backoff
@@ -484,12 +499,23 @@ function sleepSync(ms) {
   } catch {}
 }
 
-function isLockOwnerDead(lockPath, nowMs) {
-  const ownerPath = path.join(lockPath, "owner");
-  let token = "";
+// In-process test seam for retry timing and the race before taking the reclaim lock.
+let _backoffLockHooks = {};
+function __setBackoffLockHooksForTests(hooks = {}) {
+  _backoffLockHooks = hooks;
+}
+
+function readLockOwnerToken(lockPath) {
   try {
-    token = fs.readFileSync(ownerPath, "utf8");
-  } catch {}
+    return fs.readFileSync(path.join(lockPath, "owner"), "utf8");
+  } catch (err) {
+    return err?.code === "ENOENT" ? "" : null;
+  }
+}
+
+function readDeadLockOwnerToken(lockPath, nowMs) {
+  const token = readLockOwnerToken(lockPath);
+  if (token === null) return null;
   const match = /^(\d+)-(\d+)-[0-9a-f]+$/.exec(token);
   if (match) {
     const ownerPid = Number(match[1]);
@@ -497,18 +523,20 @@ function isLockOwnerDead(lockPath, nowMs) {
       try {
         process.kill(ownerPid, 0);
       } catch (err) {
-        if (err && err.code === "ESRCH") return true;
+        if (err && err.code === "ESRCH") return token;
       }
     }
     const createdAt = Number(match[2]);
-    if (Number.isFinite(createdAt) && nowMs - createdAt > BACKOFF_LOCK_STALE_MS) return true;
-    return false;
+    // Age also covers PID reuse. A live owner paused past this limit can be
+    // reclaimed and may write an older record when it resumes.
+    if (Number.isFinite(createdAt) && nowMs - createdAt > BACKOFF_LOCK_STALE_MS) return token;
+    return null;
   }
   try {
     const st = fs.lstatSync(lockPath);
-    return nowMs - st.mtimeMs > BACKOFF_LOCK_STALE_MS;
+    return nowMs - st.mtimeMs > BACKOFF_LOCK_STALE_MS ? token : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -516,45 +544,101 @@ function quarantineAndRemoveLock(lockPath) {
   const quarantine = `${lockPath}.orphan-${process.pid}-${crypto.randomBytes(6).toString("hex")}`;
   try {
     fs.renameSync(lockPath, quarantine);
-    fs.rmSync(quarantine, { recursive: true, force: true });
-    return true;
-  } catch {
+  } catch (err) {
+    return err?.code === "ENOENT";
+  }
+  try { fs.rmSync(quarantine, { recursive: true, force: true }); } catch {}
+  return true;
+}
+
+// After a crash, two cleaners can see the same stale mtime and the slower one
+// can remove a replacement. A reclaimer paused past the age limit can also
+// lose its lock and resume. Either race can allow an out-of-order write.
+function removeStaleBackoffReclaimLock(reclaimPath) {
+  try {
+    const st = fs.lstatSync(reclaimPath);
+    if (Date.now() - st.mtimeMs > BACKOFF_LOCK_STALE_MS) fs.rmdirSync(reclaimPath);
+  } catch {}
+}
+
+// If we read the same token under .reclaim after ESRCH, it's the same dead
+// lock. Its owner cannot release it, and other reclaimers cannot move it.
+// An owner judged dead by age may still be paused.
+// On POSIX, a publisher can rename a new lock over an empty lock directory.
+// Quarantining that path could move and delete the new lock. rmdirSync fails
+// on a nonempty directory, preserving the new lock.
+function reclaimDeadSnapshotBackoffLock(lockPath) {
+  if (readDeadLockOwnerToken(lockPath, Date.now()) === null) return false;
+  _backoffLockHooks.afterOwnerJudgedDead?.(lockPath);
+  const reclaimPath = `${lockPath}.reclaim`;
+  try {
+    fs.mkdirSync(reclaimPath);
+  } catch (err) {
+    if (err?.code === "EEXIST") removeStaleBackoffReclaimLock(reclaimPath);
     return false;
+  }
+  try {
+    // Another reclaimer may have replaced the lock before we took .reclaim.
+    const deadOwnerToken = readDeadLockOwnerToken(lockPath, Date.now());
+    if (deadOwnerToken === null || readLockOwnerToken(lockPath) !== deadOwnerToken) return false;
+    if (deadOwnerToken !== "") return quarantineAndRemoveLock(lockPath);
+    try {
+      fs.rmdirSync(lockPath);
+      return true;
+    } catch (err) {
+      return err?.code === "ENOENT";
+    }
+  } finally {
+    try { fs.rmdirSync(reclaimPath); } catch {}
   }
 }
 
-// Per-budget-tier lock directory mirroring hooks/session-recovery-lease.js:
-// publish a complete owner record atomically via renameSync so concurrent hook
-// processes serialize read-compare-write on the same backoff tier.
+// Both this lock and session-recovery-lease.js publish a pending directory by
+// atomic rename. Backoff reclaims dead locks during acquisition and sweep under
+// a reclaim lock. The lease reclaims in a separate cleanup step.
 function acquireSnapshotBackoffLock(filePath, options = {}) {
   const lockPath = `${filePath}.lock`;
   const ownerPath = path.join(lockPath, "owner");
   const token = `${process.pid}-${Date.now()}-${crypto.randomBytes(8).toString("hex")}`;
-  const retryCount = options.nonBlocking === true ? 1 : BACKOFF_LOCK_RETRY_COUNT;
+  const pendingPath = `${lockPath}.pending-${token}`;
+  const pendingOwnerPath = path.join(pendingPath, "owner");
   try {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.mkdirSync(pendingPath, { mode: 0o700 });
   } catch {
     return null;
   }
-  for (let attempt = 0; attempt < retryCount; attempt++) {
-    const pendingPath = `${lockPath}.pending-${token}-${attempt}`;
-    const pendingOwnerPath = path.join(pendingPath, "owner");
+  let published = false;
+  try {
     try {
-      fs.mkdirSync(pendingPath, { mode: 0o700 });
       fs.writeFileSync(pendingOwnerPath, token, { encoding: "utf8", flag: "wx", mode: 0o600 });
-      fs.renameSync(pendingPath, lockPath);
-      return { lockPath, ownerPath, token };
-    } catch (err) {
-      try { fs.rmSync(pendingPath, { recursive: true, force: true }); } catch {}
-      if (!err || !["EEXIST", "ENOTEMPTY", "EPERM", "EACCES"].includes(err.code)) return null;
-      if (isLockOwnerDead(lockPath, Date.now())) {
-        quarantineAndRemoveLock(lockPath);
-        continue;
+    } catch {
+      return null;
+    }
+    const { now = () => performance.now(), sleep = sleepSync } = _backoffLockHooks;
+    const deadline = now() + BACKOFF_LOCK_MAX_WAIT_MS;
+    do {
+      try {
+        fs.renameSync(pendingPath, lockPath);
+        published = true;
+        return { lockPath, ownerPath, token };
+      } catch (err) {
+        // Windows can report EPERM for an existing lock or a transient file hold.
+        if (!["EEXIST", "ENOTEMPTY", "EPERM", "EACCES"].includes(err?.code)) return null;
       }
-      if (attempt + 1 < retryCount) sleepSync(BACKOFF_LOCK_RETRY_MS);
+      const reclaimed = reclaimDeadSnapshotBackoffLock(lockPath);
+      if (options.nonBlocking === true) return null;
+      if (reclaimed) continue;
+      const remaining = deadline - now();
+      if (remaining <= 0) return null;
+      sleep(Math.min(BACKOFF_LOCK_RETRY_MS, remaining));
+    } while (now() < deadline);
+    return null;
+  } finally {
+    if (!published) {
+      try { fs.rmSync(pendingPath, { recursive: true, force: true }); } catch {}
     }
   }
-  return null;
 }
 
 function releaseSnapshotBackoffLock(lock) {
@@ -566,6 +650,8 @@ function releaseSnapshotBackoffLock(lock) {
   } catch {}
 }
 
+// nowMs is when the snapshot failed, which sets the TTL. currentNowMs is the
+// wall clock at submission, used to check whether a record has expired.
 function writeSnapshotBackoff(timeoutMs, options = {}) {
   const file = snapshotBackoffFilePath(timeoutMs);
   if (!file) return false;
@@ -584,7 +670,8 @@ function writeSnapshotBackoff(timeoutMs, options = {}) {
   const lock = acquireSnapshotBackoffLock(file);
   if (!lock) return false;
   try {
-    const existing = readActiveSnapshotBackoffAtPath(file, timeoutMs, currentNowMs);
+    const { state, record: existing } = readSnapshotBackoffState(file, timeoutMs, currentNowMs);
+    if (state === "unreadable") return false;
     if (
       existing
       && (
@@ -592,6 +679,7 @@ function writeSnapshotBackoff(timeoutMs, options = {}) {
         || (existing.expiresAtMs === next.expiresAtMs && existing.failedAtMs >= next.failedAtMs)
       )
     ) {
+      // An equal or newer backoff is already in effect.
       return true;
     }
     writeJsonAtomic(file, next);
@@ -603,12 +691,22 @@ function writeSnapshotBackoff(timeoutMs, options = {}) {
   }
 }
 
-function clearSnapshotBackoff(timeoutMs) {
+// succeededAtMs is when the snapshot succeeded. Omit it for unconditional
+// cleanup. currentNowMs is the wall clock used to check expiry.
+function clearSnapshotBackoff(timeoutMs, options = {}) {
   const file = snapshotBackoffFilePath(timeoutMs);
   if (!file) return;
+  const compareSuccess = Object.hasOwn(options, "succeededAtMs");
+  if (compareSuccess && !Number.isFinite(options.succeededAtMs)) return;
   const lock = acquireSnapshotBackoffLock(file);
   if (!lock) return;
   try {
+    if (compareSuccess) {
+      const now = Number.isFinite(options.currentNowMs) ? options.currentNowMs : Date.now();
+      const { state, record } = readSnapshotBackoffState(file, timeoutMs, now);
+      if (state === "missing" || state === "unreadable") return;
+      if (record && record.failedAtMs >= options.succeededAtMs) return;
+    }
     fs.unlinkSync(file);
   } catch {
     /* already gone / race — fine */
@@ -666,12 +764,15 @@ function sweepStalePidCaches(options = {}) {
     if (name.startsWith(CACHE_PREFIX_SNAPSHOT_BACKOFF) && name.includes(".json.lock")) {
       const full = path.join(dir, name);
       try {
-        const wallNow = Date.now();
         if (name.endsWith(".json.lock")) {
-          if (isLockOwnerDead(full, wallNow)) quarantineAndRemoveLock(full);
+          reclaimDeadSnapshotBackoffLock(full);
+        } else if (name.endsWith(".json.lock.reclaim")) {
+          removeStaleBackoffReclaimLock(full);
         } else {
           const st = fs.lstatSync(full);
-          if (wallNow - st.mtimeMs > BACKOFF_LOCK_STALE_MS) {
+          if (Date.now() - st.mtimeMs > BACKOFF_LOCK_STALE_MS) {
+            // If a pending publisher resumes during removal after its owner
+            // was deleted, the ownerless lock can block this tier until stale.
             fs.rmSync(full, { recursive: true, force: true });
           }
         }
@@ -686,12 +787,12 @@ function sweepStalePidCaches(options = {}) {
         const st = fs.lstatSync(full);
         if (st.isDirectory()) continue;
         const expectedBudget = parseSnapshotBackoffNameBudget(name);
-        const active = expectedBudget !== null
-          ? readActiveSnapshotBackoffAtPath(full, expectedBudget, now, st)
-          : null;
-        if (!active) {
-          fs.unlinkSync(full);
-        }
+        const state = expectedBudget === null
+          ? "invalid"
+          : readSnapshotBackoffState(full, expectedBudget, now, st).state;
+        // A record older than the maximum TTL can be swept even if unreadable.
+        const staleUnreadable = state === "unreadable" && now - st.mtimeMs > MAX_SNAPSHOT_BACKOFF_TTL_MS;
+        if (state === "invalid" || staleUnreadable) fs.unlinkSync(full);
       } catch {
         /* raced with a writer/other sweeper — skip */
       } finally {
@@ -780,6 +881,7 @@ module.exports = {
   readSnapshotBackoff,
   writeSnapshotBackoff,
   clearSnapshotBackoff,
-  // Test-only seam (no production env surface); see cacheDir() above.
+  // Test-only seams (no production env surface).
   __setCacheDirForTests,
+  __setBackoffLockHooksForTests,
 };
