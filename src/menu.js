@@ -389,6 +389,16 @@ module.exports = function initMenu(ctx) {
       { label: t("quit"), click: () => requestAppQuit() },
     ];
 
+    if (ctx.companions) {
+      const { enabled, pets } = ctx.companions.snapshot();
+      const submenu = enabled ? pets.map(pet => ({
+        label: isMac ? pet.name : pet.name.replace(/&/g, "&&"), type: "checkbox", checked: pet.visible,
+        click: item => ctx.companions.action({ op: "visibility", id: pet.id, visible: item.checked }),
+      })) : [];
+      if (submenu.length) submenu.push({ type: "separator" });
+      submenu.push({ label: t("companionsManage"), click: () => ctx.openSettingsWindow({ tab: "companions" }) });
+      appGroup.push({ label: t("companionsTitle"), submenu });
+    }
     const items = joinGroups([stateGroup, noiseGroup, workGroup, systemGroup, appGroup, quitGroup]);
     ctx.tray.setContextMenu(Menu.buildFromTemplate(items));
   }
