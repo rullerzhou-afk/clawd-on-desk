@@ -60,9 +60,14 @@ Clawd 不保存 SSH 密码或私钥口令。首次 host key 确认、passphrase�
 CodeBuddy Code（`codebuddy` 命令行）和 CodeBuddy IDE 5.x 的 Remote SSH 窗口在远端
 启动的 agent 读的都是远端的 `~/.codebuddy/settings.json`，所以部署一次就同时覆盖两者。
 Clawd 在里面加入上报状态的 command hook，以及用于权限气泡的 `PermissionRequest`
-HTTP hook；文件里的其他条目（例如 LongMemory 的 hook）保持不变。修改前的文件会另存为
-同目录下的 `settings.json.clawd-cleanup-*.bak`。权限传输选 **Native** 时不注册审批
-hook，审批留在 CodeBuddy 自己的提示里。
+HTTP hook；文件里的其他条目（例如 LongMemory 的 hook）、文件权限以及指向 dotfiles 的
+软链接都保持不变。修改前的文件会另存为同目录下的 `settings.json.clawd-cleanup-*.bak`。
+CodeBuddy 的审批请求不说明来自哪个 agent，所以审批 hook 会带上
+`X-Clawd-Agent-Id: codebuddy` 请求头，否则 Clawd 会把它当成 Claude Code 的请求。
+权限传输选 **Native** 时不注册审批 hook，审批留在 CodeBuddy 自己的提示里。
+
+删除 profile 时只移除运行本次部署 `codebuddy-hook.js` 的 hook，以及带本次部署
+routing nonce 的审批 URL；其他工具的 hook 和本机 Clawd 安装的集成都不受影响。
 
 部署验证通过后，Clawd 会在 **Settings -> AI 编程工具** 打开 **CodeBuddy**，远端事件
 随即被接收。和 Hermes 一样，不会把本机集成标记为已安装。

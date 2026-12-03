@@ -3784,7 +3784,8 @@ test("CodeBuddy phase: registers and reads back in one fenced command when ~/.co
   assert.match(command, /leaseId/, "fenced by the deployment lease");
   assert.ok(command.includes("'/home/remote-user/.claude/hooks/codebuddy-install.js' '--remote'"));
   assert.ok(command.includes("CLAWD_REMOTE_IDENTITY_PATH='/home/remote-user/.claude/hooks/clawd-remote.json'"));
-  assert.ok(command.includes("--clawd-ssh-remote"), "read-back checks the remote hook flag");
+  assert.ok(command.includes('const nodeBin="/usr/bin/node"'), "read-back compares against the verified remote Node");
+  assert.ok(command.includes('const transport="path"'), "read-back expects the profile's permission transport");
   assert.ok(command.includes("/home/remote-user/.codebuddy/settings.json"), "read-back reads the CodeBuddy settings");
   assert.ok(commands.indexOf(command) < commands.length - 1, "lease release still runs last");
   assert.match(commands.at(-1), /rm -rf/);
@@ -3842,6 +3843,7 @@ test("CodeBuddy phase: reports native approval when the profile keeps approvals 
   assert.deepEqual(result.codebuddy, { status: "ok", permission: "native" });
   const command = recorder.calls.map(lastArg).find(isCodeBuddyInstallerRun);
   assert.ok(command.includes("CLAWD_REMOTE_PERMISSION_TRANSPORT='native'"));
+  assert.ok(command.includes('const transport="native"'), "read-back requires no managed permission hook");
 });
 
 test("CodeBuddy preflight is account-default only and its read-back never targets an isolated root", () => {
@@ -3893,4 +3895,10 @@ test("secure cleanup removes the remote CodeBuddy hooks before the shipped insta
   assert.ok(removalIndex > codebuddyIndex, "hook files are removed only after the CodeBuddy uninstaller ran");
   assert.match(commands[codebuddyIndex], /if \[ -f '[^']*codebuddy-install\.js' \]; then/);
   assert.match(commands[codebuddyIndex], /leaseId/);
+  // Its ownership test reads the deployment identity, so it must see the
+  // identity path and run before the identity file is deleted.
+  assert.ok(commands[codebuddyIndex].includes("CLAWD_REMOTE_IDENTITY_PATH='/home/remote-user/.claude/hooks/clawd-remote.json'"));
+  const identityRemovalIndex = commands.findIndex((command) =>
+    command.includes("rm -f") && command.includes("clawd-remote.json"));
+  assert.ok(identityRemovalIndex > codebuddyIndex, "the identity outlives the CodeBuddy uninstaller");
 });

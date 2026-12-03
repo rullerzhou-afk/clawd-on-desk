@@ -1029,34 +1029,53 @@ function resolveRemoteCodeBuddyHome(layout) {
 }
 
 // Read back exactly what the remote installer wrote. The uploaded installer
-// and server-config.js are the source of truth for the event list and URL
-// ownership, so loading them must fail closed. Prints "managed" or "native".
-function buildCodeBuddyVerifyScript(layout) {
+// and server-config.js are the source of truth for the event list, command
+// ownership and URL shape, so loading them must fail closed. Every event needs
+// exactly one command that runs the deployed hook under the verified remote
+// Node (compared after resolving symlinks, since a home directory is often a
+// link). The permission hook must match the profile's transport: none for
+// native, otherwise exactly one URL for this deployment that also names
+// CodeBuddy in the agent header. Prints "managed" or "native".
+function buildCodeBuddyVerifyScript(layout, options = {}) {
   assertPosixRemoteLayout(layout);
   const codebuddyHome = resolveRemoteCodeBuddyHome(layout);
   if (!codebuddyHome) throw new TypeError("CodeBuddy verification requires an account-default layout");
+  const nodeBin = options.nodeBin;
+  if (typeof nodeBin !== "string" || !path.posix.isAbsolute(nodeBin)) {
+    throw new TypeError("CodeBuddy verification requires the absolute remote Node path");
+  }
+  const transport = options.permissionTransport === "query" || options.permissionTransport === "native"
+    ? options.permissionTransport
+    : "path";
   return [
     "const fs=require('fs'),p=require('path');",
     `const hooksDir=${JSON.stringify(layout.claudeHooksDir)};`,
     `const settingsPath=${JSON.stringify(path.posix.join(codebuddyHome, "settings.json"))};`,
     `const identityPath=${JSON.stringify(layout.identityFile)};`,
+    `const nodeBin=${JSON.stringify(nodeBin)};`,
+    `const transport=${JSON.stringify(transport)};`,
     "const installer=require(p.join(hooksDir,'codebuddy-install.js'));",
     "const c=require(p.join(hooksDir,'server-config.js'));",
-    "if(!Array.isArray(installer.CODEBUDDY_HOOK_EVENTS)||!installer.CODEBUDDY_HOOK_EVENTS.length||typeof installer.isManagedPermissionHook!=='function'||typeof c.isManagedPermissionUrl!=='function')process.exit(1);",
+    "if(!Array.isArray(installer.CODEBUDDY_HOOK_EVENTS)||!installer.CODEBUDDY_HOOK_EVENTS.length"
+      + "||['isManagedPermissionHook','isDeploymentPermissionHook','parseClawdHookCommand','runsHookScript'].some(k=>typeof installer[k]!=='function')"
+      + "||typeof c.buildPermissionUrl!=='function'||typeof c.readRemoteIdentity!=='function'||typeof c.CLAWD_AGENT_ID_HEADER!=='string')process.exit(1);",
     "const real=x=>{try{return fs.realpathSync(x)}catch{return null}};",
-    "const script=real(p.join(hooksDir,'codebuddy-hook.js'));if(!script)process.exit(2);",
+    "const script=p.join(hooksDir,'codebuddy-hook.js');const node=real(nodeBin);if(!real(script)||!node)process.exit(2);",
+    "const i=c.readRemoteIdentity({remoteIdentityPath:identityPath});if(!i||i.ok!==true)process.exit(2);",
     "const s=JSON.parse(fs.readFileSync(settingsPath,'utf8'));",
-    "const i=JSON.parse(fs.readFileSync(identityPath,'utf8'));",
     "const hooks=s&&s.hooks&&typeof s.hooks==='object'?s.hooks:{};",
     "const flat=v=>(Array.isArray(v)?v:[]).flatMap(e=>e&&Array.isArray(e.hooks)?e.hooks:[e]);",
-    "const owned=h=>h&&h.type==='command'&&typeof h.command==='string'&&h.command.includes('codebuddy-hook.js');",
-    "const remoteShape=cmd=>{const m=/^\"([^\"]+)\" \"([^\"]+)\" --clawd-ssh-remote$/.exec(cmd);return !!m&&p.isAbsolute(m[1])&&real(m[2])===script};",
-    "for(const ev of installer.CODEBUDDY_HOOK_EVENTS){const mine=flat(hooks[ev]).filter(owned);if(mine.length!==1||!remoteShape(mine[0].command))process.exit(3)}",
+    "for(const ev of installer.CODEBUDDY_HOOK_EVENTS){",
+    "const mine=flat(hooks[ev]).filter(h=>h&&typeof h.command==='string'&&installer.runsHookScript(h.command,script));",
+    "const cmd=mine.length===1&&mine[0].type==='command'?installer.parseClawdHookCommand(mine[0].command):null;",
+    "if(!cmd||!cmd.remote||real(cmd.nodeBin)!==node)process.exit(3)}",
     "const perms=flat(hooks.PermissionRequest).filter(h=>h&&h.type==='http'&&installer.isManagedPermissionHook(h));",
-    "if(!perms.length){console.log('native');process.exit(0)}",
-    "if(perms.length!==1||!c.isManagedPermissionUrl(perms[0].url))process.exit(4);",
-    "const u=new URL(perms[0].url);const n=u.pathname==='/permission'?u.searchParams.get('nonce'):u.pathname.split('/').pop();",
-    "if(n!==i.routingNonce||Number(u.port)!==i.remotePort)process.exit(5);",
+    "if(transport==='native'){if(perms.length)process.exit(4);console.log('native');process.exit(0)}",
+    "if(perms.length!==1||!installer.isDeploymentPermissionHook(perms[0],i)",
+    "||perms[0].url!==c.buildPermissionUrl(i.remotePort,i.routingNonce,transport))process.exit(5);",
+    "const hd=perms[0].headers&&typeof perms[0].headers==='object'?perms[0].headers:{};",
+    "const hk=Object.keys(hd).filter(k=>k.toLowerCase()===c.CLAWD_AGENT_ID_HEADER.toLowerCase());",
+    "if(hk.length!==1||hd[hk[0]]!=='codebuddy')process.exit(6);",
     "console.log('managed');",
   ].join("");
 }
@@ -2418,7 +2437,10 @@ async function secureDeploy({
             remoteNode,
             `${envPrefix} ${buildRemoteHookNodeCommand(remoteNode, "codebuddy-install.js", ["--remote"], {
               hooksDir: layout.claudeHooksDir,
-            })} && ${buildRemoteNodeEvalCommand(remoteNode, buildCodeBuddyVerifyScript(layout))}`,
+            })} && ${buildRemoteNodeEvalCommand(remoteNode, buildCodeBuddyVerifyScript(layout, {
+              nodeBin: remoteNode,
+              permissionTransport: profile.remotePermissionTransport,
+            }))}`,
           ),
         ]),
         { profile, timeoutMs: 60000, runtime, role: "installer-codebuddy", mutation: true },

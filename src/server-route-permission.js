@@ -9,6 +9,7 @@ const {
 const {
   CLAWD_SERVER_HEADER,
   CLAWD_SERVER_ID,
+  CLAWD_AGENT_ID_HEADER,
   CLAWD_HOOK_PID_HEADER,
   CLAWD_LEGACY_PROCESS_CACHE_HEADER,
   CLAWD_PROCESS_INSTANCE_HEADER,
@@ -902,6 +903,7 @@ function handlePermissionPost(req, res, options) {
       && Object.prototype.hasOwnProperty.call(data, "permission_event");
     const hookIdentity = resolveHookAgentId(data, {
       customAgentIds: typeof ctx.getCustomAgentIds === "function" ? ctx.getCustomAgentIds() : [],
+      headerAgentId: requestHeaders[CLAWD_AGENT_ID_HEADER.toLowerCase()],
     });
     // Lifecycle cleanup is not a new PermissionRequest. Do not even construct a
     // request recorder for it, otherwise a no-op completion can appear in the

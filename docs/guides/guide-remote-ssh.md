@@ -71,10 +71,18 @@ CodeBuddy Code (the `codebuddy` CLI) and the agent that a CodeBuddy IDE
 5.x Remote SSH window starts on the remote host both read the remote
 `~/.codebuddy/settings.json`, so one deployment covers both. Clawd adds its
 command hooks for state and a `PermissionRequest` HTTP hook for the approval
-bubble; other entries in that file, such as LongMemory hooks, are kept. The
-previous file is saved next to it as `settings.json.clawd-cleanup-*.bak`.
+bubble; other entries in that file, such as LongMemory hooks, are kept, along
+with the file's permissions and a symlink to a dotfiles copy. The previous
+file is saved next to it as `settings.json.clawd-cleanup-*.bak`. The approval
+hook sends an `X-Clawd-Agent-Id: codebuddy` header, because CodeBuddy's
+approval request does not say which agent sent it; without the header Clawd
+would treat it as a Claude Code request.
 With **Native** permission transport the approval hook is not registered and
 CodeBuddy keeps its own prompt.
+
+Removing the profile deletes only the hooks that run this deployment's
+`codebuddy-hook.js` and the approval URL with this deployment's routing
+nonce; hooks from other tools or from a local Clawd install stay in place.
 
 Once the deployment is verified, Clawd turns on **CodeBuddy** in
 **Settings → AI Coding Tools** so the remote events are accepted. As with

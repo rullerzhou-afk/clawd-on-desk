@@ -21,6 +21,15 @@ const MAX_SUBAGENT_TYPE_LENGTH = 128;
 // stamps, or session labels (#451).
 const KNOWN_HOOK_AGENT_IDS = new Set(getAllAgents().map((agent) => agent.id));
 
+// An HTTP hook is configured by the installer, not by the agent, so some
+// agents (CodeBuddy's PermissionRequest) post a body without agent_id. The
+// installer then names the agent in a request header. The header can only
+// name a registered agent with an HTTP hook, and only fills in when the body
+// itself carries no agent_id or hook_source.
+const HEADER_HOOK_AGENT_IDS = new Set(getAllAgents()
+  .filter((agent) => agent.capabilities && agent.capabilities.httpHook === true)
+  .map((agent) => agent.id));
+
 const HOOK_SOURCE_AGENT_IDS = new Map([
   ["antigravity-hook", "antigravity-cli"],
   ["codex-official", "codex"],
@@ -93,11 +102,17 @@ function resolveHookAgentId(data, options = {}) {
     };
   }
 
+  const headerAgentId = normalizeHookText(options.headerAgentId);
+  if (headerAgentId && HEADER_HOOK_AGENT_IDS.has(headerAgentId)) {
+    return { agentId: headerAgentId, source: "header", defaulted: false };
+  }
+
   return { agentId: DEFAULT_HOOK_AGENT_ID, source: "default", defaulted: true };
 }
 
 module.exports = {
   DEFAULT_HOOK_AGENT_ID,
+  HEADER_HOOK_AGENT_IDS,
   HOOK_SOURCE_AGENT_IDS,
   KNOWN_HOOK_AGENT_IDS,
   MAX_REJECTED_AGENT_ID_LENGTH,

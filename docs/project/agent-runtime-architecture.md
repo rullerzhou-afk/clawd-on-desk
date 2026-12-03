@@ -889,6 +889,10 @@ Settings Agent 页的 Install 会执行对应 sync 并把 `integrationInstalled=
 
 CodeBuddy 的 PermissionRequest HTTP 所有权只认严格的本机 managed URL，或版本化 marker `clawd-on-desk.permission.v1`。旧 `name:"clawd"` 只有在 URL 同时属于 managed local endpoint 时才会迁移；同名第三方/custom URL 注册和卸载均不触碰。进程内 startup、Settings install/clear/repair 显式传 `{mode:"local"}` 或 `{mode:"custom",url}`；裸 CLI 与 WSL deploy 用 `{mode:"preserve"}`，防止把 marker-owned custom URL 意外改回 localhost。
 
+CodeBuddy 的 HTTP PermissionRequest 请求体不带 `agent_id`（CodeBuddy Code 2.146 / 2.184 实测只有 `client`、`agent_type:"cli"`、`session_id`、`tool_*`、`permission_suggestions` 等字段），服务端默认会把它归为 `claude-code`，导致 agent 开关、权限条目和决策策略都按 Claude Code 走。因此安装器给指向 managed URL 的权限 hook 写入 `headers: { "X-Clawd-Agent-Id": "codebuddy" }`（CodeBuddy HTTP hook 原生支持 `headers`），已有 hook 缺头时补上并保留其他头；自定义 URL 保持用户原样。`resolveHookAgentId` 只在 body 没有 `agent_id`、`hook_source` 和 subagent 标记时读这个头，且只接受注册表中声明 `httpHook` 的 agent，其他值回落默认。Remote SSH ingress 原样转发请求头，所以本机和远程同一套规则；它要求权限 URL 的 query 只有 `nonce`，不能改用 query 传 agent。
+
+安装器写 `~/.codebuddy/settings.json` 时保留原文件权限位（0600 的配置可能带 provider token），并先 realpath 再原子写入，软链接到 dotfiles 的配置写回目标文件而不是被替换。
+
 ### Claude 多配置目录（#1250）
 
 Claude Code 用 `CLAUDE_CONFIG_DIR` 选择配置目录（settings、会话、登录），很多人同时用 `~/.claude` 和 `~/.claude-work`。Clawd 仍是**单进程单桌宠**：
@@ -1041,11 +1045,16 @@ opencode、MiMo Code、OpenClaw、Hermes 和 DeepSeek Harness 是 plugin 形式�
   CodeBuddy 是 `secureDeploy` 内 Claude 权限回读之后、Hermes 之前的 `install-codebuddy`
   阶段，只在 POSIX `account-default` 且远端存在 `~/.codebuddy` 时运行：远端
   `codebuddy-install.js --remote` 写入带 `--clawd-ssh-remote` 的 command hook 和带部署
-  nonce 的 `PermissionRequest` URL，同一条 fenced 命令里再用上传的安装器事件表回读命令形状、
-  nonce 与端口。CodeBuddy Code 和 CodeBuddy IDE Remote SSH 窗口在远端启动的 agent 读同一个
+  nonce 的 `PermissionRequest` URL，同一条 fenced 命令里再用上传的安装器回读：每个事件恰好
+  一条运行部署目录 `codebuddy-hook.js` 的远端形态命令，其 Node 与部署 Node 的 realpath 相同；
+  path/query 传输恰好一个 nonce、端口、URL 形态和 `X-Clawd-Agent-Id` 头都正确的权限 hook，
+  native 传输则一个都不能有。CodeBuddy Code 和 CodeBuddy IDE Remote SSH 窗口在远端启动的 agent 读同一个
   `~/.codebuddy/settings.json`，所以一次部署同时覆盖两者。它不增加身份事务步骤，失败只让
   事务保持未提交；成功后像 Hermes 一样只打开本机 `enabled`，不设 `integrationInstalled`。
-  卸载只删远端形态的 command hook 和带 nonce 的 URL，本机形态的 CodeBuddy 集成不受影响。
+  远程注册和卸载按命令 token 判断所有权：只认 Clawd 的精确命令形态，且脚本 realpath 等于部署
+  目录里的 `codebuddy-hook.js`；只提到脚本名或运行别处同名脚本的命令不碰。卸载在删除 identity
+  之前运行，只删 nonce 与端口都等于当前 identity 的权限 URL，identity 不可读时直接失败。
+  本机 Clawd 安装的 CodeBuddy 集成不受影响。
   Hermes 是 `secureDeploy` 内的 `hermes-files` → `install-hermes` 两个阶段，跑在 installer
   loop 和 `claude-permission` 之后，是部署的最后一次远程变更，复用同一条 serialized
   transport、lease 与 fencing。
