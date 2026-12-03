@@ -73,7 +73,13 @@ routing nonce 的审批 URL；其他工具的 hook 和本机 Clawd 安装的集�
 随即被接收。和 Hermes 一样，不会把本机集成标记为已安装。
 
 CodeBuddy 在对话开始时读取 hook，部署前已经打开的对话仍用旧配置，部署后请新开一个对话。
-远端会话带 profile 的主机前缀显示；因为对话在远端窗口里，卡片上不提供「打开 CodeBuddy」。
+远端会话带 profile 的主机前缀显示。macOS / Windows 上的 IDE 会话提供「打开 CodeBuddy」，
+由本机正在运行的 CodeBuddy 按对话 ID 找到自己的 IDE 或 Agents 窗口；要求只有一个支持
+对话深链的运行版本。多版本存在歧义、远程 CLI 终端不走此方式。中途接入时，hook 可从
+对应远端 transcript 补回原始用户输入标题，不会上传 transcript 内容。
+终端 CLI 会话也使用第一条实际提问作为标题，先执行 /model 等本地命令不会取代提问。
+CodeBuddy 卡片按首次出现时间排序，活动状态和时间持续更新，位置不随工具事件交换。
+会话结束时，未处理的审批会立即关闭并交回 CodeBuddy 原生流程，Clawd 不会替你批准或拒绝。
 Windows 远程主机、`profile-isolated` 模式和自定义 `CODEBUDDY_CONFIG_DIR` 暂不支持，
 部署时 CodeBuddy 会显示为不适用。
 

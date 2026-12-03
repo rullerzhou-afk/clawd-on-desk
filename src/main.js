@@ -2994,6 +2994,8 @@ const {
   findCodeBuddyMacApp,
   findCodeBuddyWindowsApp,
   openCodeBuddyMacApp,
+  findRunningCodeBuddyMacApp,
+  findRunningCodeBuddyWindowsApp,
   captureGhosttyTerminalId,
   clearMacFocusCooldownTimer,
 } = _focus;
@@ -3069,6 +3071,9 @@ function focusDashboardSession(sessionId, options = {}) {
       focusTerminalSession,
       platform: process.platform,
       findApp: isWindowsHost ? findCodeBuddyWindowsApp : findCodeBuddyMacApp,
+      ...((focusEntry.host || (focusEntry.profileId && focusEntry.profileId !== "local"))
+        ? { findRunningApp: isWindowsHost ? findRunningCodeBuddyWindowsApp : findRunningCodeBuddyMacApp }
+        : {}),
       // Windows has no bundle activation; leaving openApp unset makes a build
       // without the route (or a failed deep link) use the window focus below.
       ...(isWindowsHost ? {} : { openApp: openCodeBuddyMacApp }),

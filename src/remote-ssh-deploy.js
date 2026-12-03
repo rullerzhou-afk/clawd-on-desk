@@ -124,6 +124,7 @@ const HOOK_FILES = [
   "copilot-install.js",
   "hermes-install.js",
   "codebuddy-hook.js",
+  "codebuddy-session-title.js",
   "codebuddy-install.js",
   "remote-ssh-stdio-bridge.js",
 ];

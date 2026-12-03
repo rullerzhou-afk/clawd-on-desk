@@ -2,6 +2,16 @@
 
 const { CODEX_THREAD_ID_RE, getCodexThreadId } = require("./codex-thread-id");
 const { isCodexDesktopOriginator } = require("../hooks/codex-originator");
+const CODEBUDDY_CONVERSATION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+function isRemoteCodeBuddyIdeSession(entry) {
+  return !!entry && entry.agentId === "codebuddy" && entry.codebuddyClient === "CodeBuddyIDE"
+    && !!(entry.host || (entry.profileId && entry.profileId !== "local"))
+    && !entry.headless && !entry.wslDistro && entry.platform !== "wsl" && entry.platform !== "webui"
+    && !(typeof entry.host === "string" && entry.host.startsWith("wsl:"))
+    && typeof entry.rawSessionId === "string" && entry.rawSessionId.toLowerCase() !== "default"
+    && CODEBUDDY_CONVERSATION_ID_RE.test(entry.rawSessionId);
+}
 
 function normalizeString(value) {
   return typeof value === "string" ? value.trim() : "";
@@ -103,12 +113,23 @@ function getSessionFocusTarget(entry, options = {}) {
   }
   if (entry.platform === "webui") return { canFocus: false, type: null, url: null };
 
+  // The agent runs remotely, but CodeBuddy's conversation route locates the
+  // local IDE/Agents window by its raw conversation ID. No remote PID is used.
+  if (isRemoteCodeBuddyIdeSession(entry)) {
+    const platform = normalizeOsPlatform(options) || process.platform;
+    if (platform === "darwin" || platform === "win32") {
+      return { canFocus: true, type: "codebuddy-ide", url: null };
+    }
+  }
+
   // Orca forwards its local pane identity into managed SSH PTYs. That key can
   // target the local Orca UI without treating the remote process PID as local.
   // Keep the exception narrow: supported host OS, strict pane-key shape, and
-  // terminal focus only. Every other remote session remains unfocusable.
+  // terminal focus only. Other remote sessions remain unfocusable.
   const hasOrcaPaneTarget = hasSupportedOrcaPaneTarget(entry, options);
-  if (entry.host && !hasOrcaPaneTarget) return { canFocus: false, type: null, url: null };
+  if ((entry.host || (entry.profileId && entry.profileId !== "local")) && !hasOrcaPaneTarget) {
+    return { canFocus: false, type: null, url: null };
+  }
   if (hasOrcaPaneTarget) return { canFocus: true, type: "terminal", url: null };
 
   // Ahead of the Codex Desktop deep link for the same reason as Orca: the pane id
@@ -245,6 +266,8 @@ function mergeSessionFocusEntry(session, fallback, id) {
 }
 
 module.exports = {
+  CODEBUDDY_CONVERSATION_ID_RE,
+  isRemoteCodeBuddyIdeSession,
   mergeSessionFocusEntry,
   getCodexThreadId,
   getCodexThreadUrl,

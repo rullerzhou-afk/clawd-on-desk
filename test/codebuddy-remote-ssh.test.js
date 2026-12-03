@@ -365,7 +365,7 @@ describe("CodeBuddy remote installer", () => {
 });
 
 describe("CodeBuddy remote hook flag", () => {
-  function runHook(t, mode) {
+  function runHook(t, mode, payloadOverrides = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-cb-remote-hook-"));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const hooksDir = path.join(dir, "hooks");
@@ -377,6 +377,13 @@ describe("CodeBuddy remote hook flag", () => {
     if (mode !== "identity-missing") fs.writeFileSync(path.join(hooksDir, "clawd-remote.json"), JSON.stringify(identity));
     fs.writeFileSync(path.join(hooksDir, "clawd-ssh-secure-v1"), "clawd-ssh-secure-v1");
     fs.writeFileSync(path.join(hooksDir, "clawd-host-prefix"), "CVM");
+    const sid = "01a23826-b31b-7e03-b733-4b84c8f8bc37";
+    const transcript = path.join(dir, ".codebuddy", "projects", "project", sid + ".jsonl");
+    if (mode === "mid-turn") {
+      fs.mkdirSync(path.dirname(transcript), { recursive: true });
+      fs.writeFileSync(transcript, JSON.stringify({ type: "message", role: "user", sessionId: sid,
+        content: [{ type: "input_text", text: "原始用户输入标题" }] }) + "\n");
+    }
     const attemptsPath = path.join(dir, "attempts.json");
     const spawnsPath = path.join(dir, "spawns.json");
     const env = { ...process.env };
@@ -393,8 +400,10 @@ describe("CodeBuddy remote hook flag", () => {
     ], {
       env,
       input: JSON.stringify({
-        hook_event_name: "UserPromptSubmit", session_id: "01a23826-b31b-7e03-b733-4b84c8f8bc37",
-        cwd: "/data/home/u/project", client: "CLI", prompt: "list files",
+        hook_event_name: mode === "mid-turn" ? "PostToolUse" : "UserPromptSubmit", session_id: sid,
+        cwd: "/data/home/u/project", client: mode === "mid-turn" ? "CodeBuddyIDE" : "CLI",
+        ...(mode === "mid-turn" ? { transcript_path: transcript } : { prompt: "list files" }),
+        ...payloadOverrides,
       }),
       encoding: "utf8",
       timeout: 10000,
@@ -423,6 +432,27 @@ describe("CodeBuddy remote hook flag", () => {
     for (const field of ["source_pid", "agent_pid", "pid_chain", "editor"]) assert.equal(field in body, false, field);
     assert.deepEqual(spawns, []);
     assert.equal(attempts.some((entry) => entry.kind === "get"), false, "no port scan in secure mode");
+  });
+
+  it("fills the original prompt title when the first remote IDE event arrives mid-turn", (t) => {
+    const { attempts, spawns } = runHook(t, "mid-turn");
+    const post = attempts.find(entry => entry.kind === "request");
+    const body = JSON.parse(post.body);
+    assert.equal(body.event, "PostToolUse");
+    assert.equal(body.session_title, "原始用户输入标题");
+    assert.equal(body.session_title_from_prompt, true);
+    assert.equal(body.codebuddy_client, "CodeBuddyIDE");
+    assert.deepEqual(spawns, []);
+  });
+
+  it("does not post sessionless startup notifications locally or over Remote SSH", (t) => {
+    for (const mode of ["local", "remote"]) {
+      for (const session_id of [undefined, "default", "DEFAULT", "CodeBuddy:DEFAULT", "codebuddy:", "bad\nID", "  "]) {
+        const { attempts, spawns } = runHook(t, mode, { hook_event_name: "Notification", session_id });
+        assert.equal(attempts.filter(entry => entry.kind === "request" || entry.kind === "get").length, 0);
+        assert.deepEqual(spawns, []);
+      }
+    }
   });
 
   it("fails closed without scanning ports when the identity is missing", (t) => {

@@ -13,6 +13,50 @@ const { requestZcodePermission } = require("../hooks/zcode-hook");
 const { parseClawdPermissionResponse } = require("../hooks/copilot-hook");
 const { createPermissionIngressHarness, postPermission, waitUntil, dummyPermission } = require("./helpers/permission-ingress-harness");
 
+
+test("CodeBuddy SessionEnd closes outstanding tool approvals without a decision, scoped by profile and agent", async (t) => {
+  const h = await createPermissionIngressHarness({ ctxOverrides: {
+    STATE_SVGS: { idle: "idle.svg", working: "working.svg", sleeping: "sleeping.svg" },
+  } });
+  t.after(() => h.close());
+  const nonce = "b".repeat(32);
+  const ingress = h.api.openRemoteSshIngress({
+    remoteProfile: { profileId: "codebuddy-end-remote", displayHost: "CVM" },
+    getAcceptedNonces: () => [nonce],
+  });
+  const remotePort = await ingress.start();
+  t.after(() => ingress.close());
+  const payload = {
+    session_id: "shared-end-id", hook_event_name: "PermissionRequest", client: "CLI",
+    tool_name: "Bash", tool_input: { command: "printf test-only" },
+  };
+  const headers = { "X-Clawd-Agent-Id": "codebuddy" };
+  const remotePath = "/permission/" + nonce;
+  const first = postPermission(remotePort, { ...payload, tool_use_id: "first" }, headers, remotePath);
+  const second = postPermission(remotePort, { ...payload, tool_use_id: "second" }, headers, remotePath);
+  const otherProfile = postPermission(h.port, payload, headers);
+  const otherAgent = postPermission(remotePort, { ...payload, agent_id: "claude-code" }, {}, remotePath);
+  await waitUntil(() => h.shown.length === 4, "four isolated approvals did not arrive");
+  assert.equal(first.settled, false);
+  assert.equal(second.settled, false);
+  const surviving = h.permission.pendingPermissions.filter(entry => entry.agentId !== "codebuddy" || entry.profileId === "local");
+  const ended = await postPermission(remotePort, {
+    agent_id: "codebuddy", session_id: payload.session_id, event: "SessionEnd", state: "sleeping",
+  }, { "x-clawd-routing-nonce": nonce }, "/state").response;
+  assert.equal(ended.status, 200);
+  await waitUntil(() => first.settled && second.settled, "SessionEnd left ordinary tool approval HTTP requests open", 1000);
+  assert.equal((await first.response).error, "ECONNRESET");
+  assert.equal((await second.response).error, "ECONNRESET");
+  assert.equal(otherProfile.settled, false);
+  assert.equal(otherAgent.settled, false);
+  assert.deepEqual(h.permission.pendingPermissions, surviving);
+  // Late clicks cannot resolve an entry whose SessionEnd already removed it.
+  for (const entry of h.shown.filter(entry => !surviving.includes(entry))) {
+    h.permission.resolvePermissionEntry(entry, "allow");
+  }
+  assert.deepEqual(h.permission.pendingPermissions, surviving);
+});
+
 async function setup(t) {
   const harness = await createPermissionIngressHarness();
   t.after(() => harness.close());

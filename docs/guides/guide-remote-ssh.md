@@ -90,8 +90,18 @@ Hermes, it does not mark the local integration as installed.
 
 CodeBuddy reads its hooks when a conversation starts. A conversation that was
 already open keeps its old hooks; start a new conversation after deploying.
-Remote sessions appear with the profile's host prefix. **Open CodeBuddy** is
-not offered for them, because the conversation lives in the remote window.
+Remote sessions appear with the profile's host prefix. IDE sessions offer
+**Open CodeBuddy** on macOS and Windows: the conversation ID lets the running
+local CodeBuddy find its own IDE or Agents window. This requires one running
+CodeBuddy build with conversation-link support; ambiguous editions and remote
+CLI terminal sessions cannot be selected this way. If tracking starts mid-turn,
+the hook can recover the original user-input title from that session's remote
+transcript without transmitting the transcript.
+CLI sessions also use the first actual question as their title, even if a
+local command such as /model was run first. CodeBuddy cards keep their
+order by first appearance while their activity status and elapsed time update.
+When a session ends, its pending approvals close immediately and return to
+CodeBuddy's native flow without an approval or denial from Clawd.
 Windows remote hosts, the `profile-isolated` runtime and a custom
 `CODEBUDDY_CONFIG_DIR` are not supported; deployment reports CodeBuddy as not
 applicable there.

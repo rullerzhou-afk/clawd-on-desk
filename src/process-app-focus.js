@@ -446,9 +446,65 @@ function findCodeBuddyWindowsApp(pids, { execFile, fs: fsApi = fs, readImagePath
   });
 }
 
+// Remote IDE hooks have no desktop PID. Discover only currently running local
+// CodeBuddy apps, verify product/route support just as for local sessions, and
+// refuse ambiguity rather than guessing Stable versus Insiders.
+function uniqueCodeBuddyConversationApp(apps) {
+  const capable = apps.filter(app => app && app.urlScheme);
+  return capable.length > 1 ? { ambiguous: true } : capable[0] || null;
+}
+
+function findRunningCodeBuddyMacApp({ execFile, fs: fsApi = fs } = {}) {
+  const output = new Promise(resolve => {
+    try {
+      execFile("ps", ["-ww", "-axo", "pid=,comm="],
+        { timeout: 1000, encoding: "utf8", maxBuffer: 2 * 1024 * 1024, env: { ...process.env, LC_ALL: "C" } },
+        (error, stdout) => resolve(error ? "" : stdout));
+    } catch { resolve(""); }
+  });
+  return output.then(async stdout => {
+    const bundles = new Set();
+    for (const line of String(stdout || "").split(/\r?\n/)) {
+      const match = line.match(/^\s*\d+\s+(.+)$/);
+      const image = match && match[1];
+      const bundle = codeBuddyBundlePathFromImage(image);
+      if (bundle && /codebuddy/i.test(bundle) && image.startsWith(bundle + "/Contents/MacOS/")) bundles.add(bundle);
+    }
+    const apps = await Promise.all([...bundles].map(bundle => inspectCodeBuddyBundle(bundle, fsApi)));
+    return uniqueCodeBuddyConversationApp(apps);
+  });
+}
+
+function findRunningCodeBuddyWindowsApp({ execFile, fs: fsApi = fs } = {}) {
+  const script = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false",
+    "foreach ($p in Get-Process | Where-Object { $_.ProcessName -like 'CodeBuddy*' }) {",
+    "  if ($p.Path) { [Console]::Out.WriteLine(([string]$p.Id) + [char]9 + $p.Path) }",
+    "}",
+  ].join("\n");
+  const output = new Promise(resolve => {
+    try {
+      execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script],
+        { timeout: 3000, windowsHide: true, encoding: "utf8", maxBuffer: 128 * 1024 },
+        (error, stdout) => resolve(error ? "" : stdout));
+    } catch { resolve(""); }
+  });
+  return output.then(async stdout => {
+    const directories = new Map();
+    for (const line of String(stdout || "").split(/\r?\n/)) {
+      const match = line.match(/^\s*\d+\t(.+)$/);
+      const directory = codeBuddyWindowsAppDirFromImage(match && match[1]);
+      if (directory) directories.set(directory.toLowerCase(), directory);
+    }
+    const apps = await Promise.all([...directories.values()].map(directory =>
+      inspectCodeBuddyApp(directory, win32.join(directory, "resources", "app"), win32, fsApi)));
+    return uniqueCodeBuddyConversationApp(apps);
+  });
+}
+
 // Activate the verified bundle with one argv value, no shell. A successful
-// submission is not a confirmed foreground change (same contract as Codex
-// app activation), so callers must branch on `submitted`.
+// submission is not a confirmed foreground change, so callers check submitted.
 function openCodeBuddyMacApp(bundlePath, { execFile } = {}) {
   return new Promise((resolve) => {
     try {
@@ -469,6 +525,8 @@ module.exports = {
   focusProcessAppWindow,
   findCodeBuddyMacApp,
   findCodeBuddyWindowsApp,
+  findRunningCodeBuddyMacApp,
+  findRunningCodeBuddyWindowsApp,
   getWindowsImagePathReader,
   openCodeBuddyMacApp,
   windowsProcessAppScript,

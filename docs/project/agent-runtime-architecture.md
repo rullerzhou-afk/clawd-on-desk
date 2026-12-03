@@ -386,6 +386,47 @@ CodeBuddy 状态同步（Claude Code 兼容 hook，command）：
   Windows 点击时从深层 agent-harness.exe 路径向上定位安装目录；harness 退出而 sourcePid 仍活时，
   会话按普通会话超时退场，不立即删除。
 
+CodeBuddy 中途接入时可能只有 PreToolUse / PostToolUse 等事件，没有之前的 UserPromptSubmit。
+没有显式标题时，hook 在拥有 transcript 的机器上由 codebuddy-session-title.js 读取对应
+session 的首条用户输入，并继续标记 session_title_from_prompt；只检查配置目录 projects 内、
+文件名与 session ID 一致的真实路径。支持 CLI 的 user/message.content 和 IDE 的
+message/role:user/content:input_text，跳过工具结果、内部消息与 IDE 前置的 system-reminder
+块，沿用完整首行的密钥检查和 40 字符截断。读取通常在第一个 32 KiB 块找到标题，最多
+扫描 256 KiB，不保存标题缓存、不上传 transcript；文件缺失、损坏或超限时保持原回退。
+找到首条真实用户消息但密钥过滤拒绝时，会保留“已找到首问”的信息，不再改取当前
+后续提问。记录显式携带 sessionId/session_id 时（包括空值）必须严格匹配；打开文件时
+不跟随替换的软链接，并核对验证时与 descriptor 的 dev/ino，读取对象变更就放弃标题。
+
+CLI 本地命令（例如 /model）会写入 type:message/role:user 的 command-caveat、command-name
+和 local-command-stdout 记录，随后才出现真实用户输入。标题读取和直接 prompt 回退跳过
+这些明确的系统/命令包装（也含 local-command-stderr），不跳过普通斜杠技能消息。启动和
+认证通知可能没有 session_id；CodeBuddy hook 与 /state 入口均丢弃无 ID/default 占位事件，
+避免在真实 CLI 会话旁创建 codebuddy:default 卡片，stdout 与原生审批流程不变。
+旧 hook 已写入的命令包装 prompt 标题也会由状态机更正：只在
+sessionTitleFromPrompt=true 且标题匹配上述系统/命令包装时放弃旧标题，允许后续有效
+提问或正式标题补上；新来的包装 prompt 不再被认领。有效首问、正式标题以及
+firstSeenAt 不因这项更正而改变。远端 hook 仍须通过 Settings 的部署 / 修复 Hook 升级。
+
+SessionEnd 通过 /state 清理同 canonical session、同 agent 的所有未决阻塞审批，含普通
+Bash/Read 等工具审批。主会话结束覆盖该会话全部子代理，子代理结束只清自身请求；
+其他 profile、agent、会话保持不变。清理使用 no-decision 和 agent_gone/decided:false，
+取消本地与远程审批通道并撤销 pending membership；CodeBuddy/Claude HTTP 连接立即断开，
+由原生流程接管，既不发送 allow/deny，也不等客户端的 600 秒 hook 超时。迟到按钮、
+热键与自动化回调不能重新决定已退出 pending 的请求。
+
+CodeBuddy 卡片顺序使用状态机记录的 firstSeenAt（首次接受真实生命周期事件），后续
+工具、提示、完成、通知不改变该时间；Dashboard/HUD 因而不会随并行任务交替上报而交换
+位置。其他 agent 仍按 updatedAt 排序，菜单仍按状态优先级；最近会话摘要、时间显示、
+超时清理继续使用 updatedAt。firstSeenAt 是主进程生成的显示顺序，不接受 hook 输入，
+SessionEnd 删除后重新观察才分配新值。
+
+CodeBuddyIDE 的 Remote SSH 会话在 macOS / Windows 本机也可导航：snapshot 给出
+codebuddy-ide 目标，点击时只枚举本机正在运行的 CodeBuddy，核验 product.json 和
+/conversation/open 支持，要求恰好一个可用版本，再交给 CodeBuddy 按 rawSessionId 找到
+自己的 IDE / Agents 窗口。远端 PID 从不参与本机发现，找不到、有多个版本或深链失败时
+不回退到远端终端；CLI、WSL、headless、占位 ID 和 Linux 不进入该例外，Direct Send
+仍保持手动粘贴。现有本机会话继续使用自身进程链选择版本。
+
 自定义 HTTP Agent（动态注册，state-only）：
   Settings 选择本机可执行文件
     → customApplications 生成稳定 custom-... ID（只代表注册，不证明应用是 AI，也不安装 hook）
