@@ -1096,6 +1096,9 @@ opencode、MiMo Code、OpenClaw、Hermes 和 DeepSeek Harness 是 plugin 形式�
   目录里的 `codebuddy-hook.js`；只提到脚本名或运行别处同名脚本的命令不碰。卸载在删除 identity
   之前运行，只删 nonce 与端口都等于当前 identity 的权限 URL，identity 不可读时直接失败。
   本机 Clawd 安装的 CodeBuddy 集成不受影响。
+  安装器和回读复用 `json-utils.readJsonFile` 的 BOM 处理，避免已正确配置且未重写的
+  UTF-8 BOM 文件在验证时误报损坏。命令脚本路径完全相同时直接比较，只有别名路径
+  才读 realpath；不增加跨部署缓存，后续部署仍重新检查别名。
   Hermes 是 `secureDeploy` 内的 `hermes-files` → `install-hermes` 两个阶段，跑在 installer
   loop 和 `claude-permission` 之后，是部署的最后一次远程变更，复用同一条 serialized
   transport、lease 与 fencing。

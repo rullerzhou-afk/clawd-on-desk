@@ -515,6 +515,21 @@ describe("CodeBuddy deploy read-back", () => {
     assert.equal(commandsFor(settings, "Stop")[0], "longmemory write");
   });
 
+  it("accepts an unchanged CodeBuddy settings file with a UTF-8 BOM", {
+    skip: process.platform === "win32" ? "requires POSIX filesystem semantics" : false,
+  }, (t) => {
+    const { install, verify, settingsPath } = setup(t);
+    assert.equal(install().status, 0);
+    fs.writeFileSync(settingsPath, "\uFEFF" + fs.readFileSync(settingsPath, "utf8"));
+    const before = fs.readFileSync(settingsPath, "utf8");
+    const again = install();
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(fs.readFileSync(settingsPath, "utf8"), before, "idempotent registration preserves the file");
+    const checked = verify();
+    assert.equal(checked.status, 0, checked.stderr);
+    assert.equal(checked.stdout.trim(), "managed");
+  });
+
   it("rejects a missing event, a local-form hook, a wrong Node, and a permission hook that does not match", {
     skip: process.platform === "win32" ? "requires POSIX filesystem semantics" : false,
   }, (t) => {

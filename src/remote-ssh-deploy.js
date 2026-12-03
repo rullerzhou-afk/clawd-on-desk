@@ -1057,13 +1057,14 @@ function buildCodeBuddyVerifyScript(layout, options = {}) {
     `const transport=${JSON.stringify(transport)};`,
     "const installer=require(p.join(hooksDir,'codebuddy-install.js'));",
     "const c=require(p.join(hooksDir,'server-config.js'));",
+    "const j=require(p.join(hooksDir,'json-utils.js'));",
     "if(!Array.isArray(installer.CODEBUDDY_HOOK_EVENTS)||!installer.CODEBUDDY_HOOK_EVENTS.length"
       + "||['isManagedPermissionHook','isDeploymentPermissionHook','parseClawdHookCommand','runsHookScript'].some(k=>typeof installer[k]!=='function')"
-      + "||typeof c.buildPermissionUrl!=='function'||typeof c.readRemoteIdentity!=='function'||typeof c.CLAWD_AGENT_ID_HEADER!=='string')process.exit(1);",
+      + "||typeof c.buildPermissionUrl!=='function'||typeof c.readRemoteIdentity!=='function'||typeof c.CLAWD_AGENT_ID_HEADER!=='string'||typeof j.readJsonFile!=='function')process.exit(1);",
     "const real=x=>{try{return fs.realpathSync(x)}catch{return null}};",
     "const script=p.join(hooksDir,'codebuddy-hook.js');const node=real(nodeBin);if(!real(script)||!node)process.exit(2);",
     "const i=c.readRemoteIdentity({remoteIdentityPath:identityPath});if(!i||i.ok!==true)process.exit(2);",
-    "const s=JSON.parse(fs.readFileSync(settingsPath,'utf8'));",
+    "const s=j.readJsonFile(settingsPath);",
     "const hooks=s&&s.hooks&&typeof s.hooks==='object'?s.hooks:{};",
     "const flat=v=>(Array.isArray(v)?v:[]).flatMap(e=>e&&Array.isArray(e.hooks)?e.hooks:[e]);",
     "for(const ev of installer.CODEBUDDY_HOOK_EVENTS){",

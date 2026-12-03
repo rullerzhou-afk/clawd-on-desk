@@ -164,6 +164,11 @@ function canonicalPath(value) {
 function runsHookScript(command, hookScript) {
   const parsed = parseClawdHookCommand(command);
   if (!parsed) return false;
+  // Exact absolute paths already name the same invocation. Keep realpath for
+  // aliases such as /home/u -> /data/home/u, without re-reading identical paths
+  // for every event during an idempotent install or the deploy read-back.
+  if (typeof hookScript === "string" && path.posix.isAbsolute(hookScript)
+    && parsed.hookScript === hookScript) return true;
   const expected = canonicalPath(hookScript);
   return expected !== null && canonicalPath(parsed.hookScript) === expected;
 }
