@@ -47,14 +47,50 @@ test("a link replacement between path validation and open cannot read outside th
   const { home, read, transcript } = fixture(t, [nativeUser("owned title")]);
   const outside = path.join(home, "mid-turn-session.jsonl");
   fs.writeFileSync(outside, JSON.stringify(nativeUser("outside private data")) + "\n");
-  const fsApi = { ...fs, statSync(file) {
-    const stat = fs.statSync(file);
+  const fsApi = { ...fs, statSync(file, options) {
+    const stat = fs.statSync(file, options);
     if (file === fs.realpathSync(transcript)) {
       fs.unlinkSync(transcript);
       fs.symlinkSync(outside, transcript);
     }
     return stat;
   } };
+  assert.equal(read({}, { fs: fsApi }), null);
+});
+
+test("a missing Windows path-stat device id still reads the same file", t => {
+  const { read } = fixture(t, [nativeUser("owned title")]);
+  const fsApi = { ...fs, statSync(file, options) {
+    const stat = fs.statSync(file, options);
+    stat.dev = 0n;
+    return stat;
+  } };
+  assert.equal(read({}, { fs: fsApi }), process.platform === "win32" ? "owned title" : null);
+});
+
+test("a missing Windows device id cannot admit a replacement descriptor", t => {
+  const { home, read } = fixture(t, [nativeUser("owned title")]);
+  const outside = path.join(home, "mid-turn-session.jsonl");
+  fs.writeFileSync(outside, JSON.stringify(nativeUser("outside private data")) + "\n");
+  const fsApi = { ...fs, statSync(file, options) {
+    const stat = fs.statSync(file, options);
+    stat.dev = 0n;
+    return stat;
+  }, openSync(_file, flags) { return fs.openSync(outside, flags); } };
+  assert.equal(read({}, { fs: fsApi }), null);
+});
+
+test("missing device and file ids cannot authorize a transcript read", t => {
+  const { read } = fixture(t, [nativeUser("owned title")]);
+  const fsApi = { ...fs };
+  for (const method of ["statSync", "fstatSync"]) {
+    fsApi[method] = (...args) => {
+      const stat = fs[method](...args);
+      stat.dev = 0n;
+      stat.ino = 0n;
+      return stat;
+    };
+  }
   assert.equal(read({}, { fs: fsApi }), null);
 });
 

@@ -69,14 +69,21 @@ function readTranscriptPromptTitleInfo(payload, extractPromptTitle, options = {}
     const relative = path.relative(projects, target);
     if (!relative || relative === ".." || relative.startsWith(".." + path.sep)
       || path.isAbsolute(relative) || path.basename(target) !== sid + ".jsonl") return null;
-    const expectedStat = fsApi.statSync(target);
+    const expectedStat = fsApi.statSync(target, { bigint: true });
     if (!expectedStat.isFile()) return null;
     // Do not follow a replacement link after resolving the owning directory.
     // The descriptor identity also catches replacements of parent directories.
     fd = fsApi.openSync(target, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-    const stat = fsApi.fstatSync(fd);
-    if (!stat.isFile() || stat.dev !== expectedStat.dev || stat.ino !== expectedStat.ino) return null;
-    const scanBytes = Math.min(stat.size, MAX_SCAN_BYTES);
+    const stat = fsApi.fstatSync(fd, { bigint: true });
+    // Older Windows Node reports dev=0 for path stats but a real volume id
+    // for fd stats. Keep the exact file id check and recheck the canonical path
+    // when the path's device id is unavailable, rather than dropping identity.
+    const missingDevice = process.platform === "win32" && expectedStat.dev === 0n;
+    if (!stat.isFile() || !stat.ino || stat.ino !== expectedStat.ino
+      || (!missingDevice && stat.dev !== expectedStat.dev)
+      || (missingDevice && fsApi.realpathSync(filename) !== target)) return null;
+    const fileSize = Number(stat.size);
+    const scanBytes = Math.min(fileSize, MAX_SCAN_BYTES);
     const chunk = Buffer.alloc(Math.min(CHUNK_BYTES, scanBytes));
     let position = 0;
     let pending = Buffer.alloc(0);
@@ -105,7 +112,7 @@ function readTranscriptPromptTitleInfo(payload, extractPromptTitle, options = {}
       }
       pending = Buffer.from(data.subarray(start));
     }
-    if (position === stat.size && pending.length) {
+    if (position === fileSize && pending.length) {
       const found = inspect(pending);
       if (found) return found;
     }
