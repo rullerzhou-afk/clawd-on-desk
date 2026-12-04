@@ -1863,7 +1863,7 @@ function scheduleTmuxPaneFocus(pidChain, tmuxSocket, tmuxClient) {
   const tmuxClientTarget = normalizeTmuxClient(tmuxClient);
   const clientArgs = tmuxClientTarget ? ["-c", tmuxClientTarget] : [];
 
-  const pidsArg = candidates.slice(0, 8).join(",");
+  const pidsArg = candidates.slice(0, 32).join(",");
   execFile("ps", ["-o", "pid=,comm=", "-p", pidsArg], { encoding: "utf8", timeout: 500 }, (err, stdout) => {
     if (err || !stdout) return;
     const tmuxPids = new Set();
@@ -1900,8 +1900,10 @@ function scheduleTmuxPaneFocus(pidChain, tmuxSocket, tmuxClient) {
           const paneId = parts[2];
           const session = parts.slice(3).join(" ");
           setTimeout(() => {
-            execFile(tmuxBin, [...socketArgs, "switch-client", ...clientArgs, "-t", session], { timeout: 500 }, () => {
-              execFile(tmuxBin, [...socketArgs, "select-window", "-t", windowId], { timeout: 500 }, () => {
+            execFile(tmuxBin, [...socketArgs, "switch-client", ...clientArgs, "-t", session], { timeout: 500 }, (switchError) => {
+              if (switchError) return;
+              execFile(tmuxBin, [...socketArgs, "select-window", "-t", windowId], { timeout: 500 }, (windowError) => {
+                if (windowError) return;
                 execFile(tmuxBin, [...socketArgs, "select-pane", "-t", paneId], { timeout: 500 }, () => {});
               });
             });
@@ -2707,8 +2709,17 @@ return {
   openCodeBuddyMacApp: bundlePath => require("./process-app-focus").openCodeBuddyMacApp(bundlePath, {
     execFile,
   }),
-  findRunningCodeBuddyMacApp: () => require("./process-app-focus").findRunningCodeBuddyMacApp({ execFile, fs }),
-  findRunningCodeBuddyWindowsApp: () => require("./process-app-focus").findRunningCodeBuddyWindowsApp({ execFile, fs }),
+  findRunningCodeBuddyMacApp: (options) => require("./process-app-focus").findRunningCodeBuddyMacApp({ ...options, execFile, fs }),
+  findRunningCodeBuddyWindowsApp: (options) => {
+    const processAppFocus = require("./process-app-focus");
+    return processAppFocus.findRunningCodeBuddyWindowsApp({ ...options, execFile, fs,
+      readProcessIds: processAppFocus.getWindowsProcessIdReader(),
+      readImagePath: processAppFocus.getWindowsImagePathReader(), requireNative: true,
+    });
+  },
+  inspectTerminalFocusAvailability: (entries, options) => require("./terminal-focus-availability").inspectTerminalFocusAvailability(entries, {
+    ...options, execFile, platform: process.platform, resolveTmuxBin, buildTmuxSocketArgs,
+  }),
   captureGhosttyTerminalId,
   clearMacFocusCooldownTimer,
   cleanup,

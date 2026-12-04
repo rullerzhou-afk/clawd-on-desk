@@ -1033,15 +1033,20 @@ describe("Orca focus wiring", () => {
     // of these lines otherwise fails nothing. The snapshot entry is a whitelist:
     // omit it there and the field silently never reaches Telegram Direct Send.
     const sites = [
-      ["src/main.js", "if (entry.orcaPaneKey) focusEntry.orcaPaneKey = entry.orcaPaneKey;"],
-      ["src/main.js", "orcaPaneKey: session.orcaPaneKey,"],
+      ["src/main.js", "const focusEntry = buildSessionFocusEntry(entry, id);"],
+      ["src/main.js", "orcaPaneKey: target.orcaPaneKey,"],
       ["src/main.js", "if (!session || (!session.sourcePid && !session.orcaPaneKey)) return false;"],
-      ["src/permission.js", "if (perm.orcaPaneKey) focusEntry.orcaPaneKey = perm.orcaPaneKey;"],
+      ["src/permission.js", "const focusEntry = buildSessionFocusEntry(perm, sessionId);"],
       ["src/state-session-snapshot.js", "orcaPaneKey: (session && session.orcaPaneKey) || null,"],
     ];
     for (const [rel, needle] of sites) {
       const src = fs.readFileSync(path.join(repo, rel), "utf8");
       assert.ok(src.includes(needle), `${rel} must carry the pane key: ${needle}`);
     }
+    const key = "tab-fixture:leaf-fixture";
+    const { buildSessionFocusEntry } = require("../src/session-focus");
+    const { buildPermissionFocusEntry } = require("../src/permission").__test;
+    assert.equal(buildSessionFocusEntry({ orcaPaneKey: key }, "fixture").orcaPaneKey, key);
+    assert.equal(buildPermissionFocusEntry({ sessionId: "fixture", orcaPaneKey: key }).orcaPaneKey, key);
   });
 });

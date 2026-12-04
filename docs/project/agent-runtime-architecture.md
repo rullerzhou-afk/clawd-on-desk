@@ -420,8 +420,34 @@ CodeBuddy 卡片顺序使用状态机记录的 firstSeenAt（首次接受真实�
 超时清理继续使用 updatedAt。firstSeenAt 是主进程生成的显示顺序，不接受 hook 输入，
 SessionEnd 删除后重新观察才分配新值。
 
-CodeBuddyIDE 的 Remote SSH 会话在 macOS / Windows 本机也可导航：snapshot 给出
-codebuddy-ide 目标，点击时只枚举本机正在运行的 CodeBuddy，核验 product.json 和
+导航机制的纯分类在 session-focus.js；需要现有本机前端的目标由
+session-focus-runtime.js 异步核验，再通过共享 snapshot 的 canFocus 提供给 Dashboard、
+HUD 与快捷导航。CodeBuddy 远程 IDE 在首次核验前、找不到本机应用、缺少深链支持或
+多个可用发行版时隐藏跳转按钮。打开、关闭应用不需要新 hook 事件：主进程定期复查，
+可用性变化单独广播，不改变会话状态、活动时间、排序或审批。Codex 持久线程和 DSH
+桌面协议本身可以启动应用，保留原来的打开能力，不受现有窗口检查约束。
+
+macOS / Linux 的普通 CLI 共用 terminal-focus-availability.js 的异步进程表和按 socket
+共享的 tmux 查询。普通 GUI 父进程（例如后台工具服务所属的 ChatGPT）不能被当成终端；
+只接受已知终端、编辑器，或该 agent 注册的自身应用。tmux server 的祖先进程、旧 sourcePid 和旧 client 都不能证明当前
+终端可用；需要该 pane 所属 session 的现有本机 GUI client，SSH-only、control mode
+及 detached 情况不提供跳转按钮。点击时复查并使用当前 client / GUI PID，但 canonical
+sourcePid 继续承担生命周期用途。Windows 普通终端保留既有窗口聚焦路径。
+Windows 的 CodeBuddy 应用可用性轮询使用进程内 K32EnumProcesses 和既有的映像读取 API，
+不周期启动 PowerShell；原生查询不可用时按未确认处理。Orca / herdr 的显式 pane carrier 保留既有导航合约。查询有超时、并发和缓存上限，
+同一持久 agent 的短命 hook PID 不使按钮反复消失；退出时取消查询与定时器。
+
+已有 cmux / Superset 载体继续使用自己的 workspace/pane 聚焦；只有应用的 GUI
+可执行文件可作为前端，其同名 CLI helper 不作证据。Linux 编辑器沿用既有 GUI
+名称；CodeBuddy 与独立 CLI 同名，必须同时有 CodeBuddyIDE 来源标记才认作 IDE。
+审批卡片没有会话行时，permission owner 在撤掉 pending 之前签发仅供本次跳转的
+内存凭据。它限时、只能消费一次，跳转仍重新查询本机进程；会话创建/结束、身份
+变化或退出后拒绝使用，不写入 snapshot、hook、prefs，也不恢复旧卡片。
+主会话结束通过已接受的生命周期回调取消凭据，即使没有可删除的会话行；子代理
+结束不取消父会话目标，可回复的 Codex 会话继续保留既有导航。
+
+CodeBuddyIDE 的 Remote SSH 会话在 macOS / Windows 本机也可导航：核验后 snapshot
+给出 codebuddy-ide 目标，点击时只枚举本机正在运行的 CodeBuddy，核验 product.json 和
 /conversation/open 支持，要求恰好一个可用版本，再交给 CodeBuddy 按 rawSessionId 找到
 自己的 IDE / Agents 窗口。远端 PID 从不参与本机发现，找不到、有多个版本或深链失败时
 不回退到远端终端；CLI、WSL、headless、占位 ID 和 Linux 不进入该例外，Direct Send

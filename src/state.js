@@ -1474,6 +1474,7 @@ function buildSessionSnapshot() {
     pendingPermissionSessionIds: new Set((ctx.pendingPermissions || [])
       .filter(Boolean).map((entry) => entry.sessionId)),
     focusHostPlatform: ctx.focusHostPlatform || process.platform,
+    getSessionFocusAvailability: ctx.getSessionFocusAvailability,
     isProcessAlive,
     accountQuota: accountQuota.snapshot({ mergeSources: ctx.quotaMergeSources === true }),
     sessionAutomationRecords: typeof ctx.getSessionAutomationRecords === "function"

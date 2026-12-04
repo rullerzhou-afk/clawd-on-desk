@@ -75,6 +75,38 @@ describe("PR #1386 follow-up: CodeBuddy IDE session metadata", () => {
   beforeEach(() => { api = require("../src/state")(makeCtx()); });
   afterEach(() => api.cleanup());
 
+  it("broadcasts frontend availability changes without updating activity, order or pending approvals", async () => {
+    const { createSessionFocusRuntime } = require("../src/session-focus-runtime");
+    let runtime, app = null;
+    const broadcasts = [];
+    const pendingPermissions = [{ sessionId: "unrelated", agentId: "claude-code", tool: "Bash" }];
+    const localApi = require("../src/state")(makeCtx({ processKill: () => true, pendingPermissions,
+      getSessionFocusAvailability: entry => runtime?.getAvailability(entry) || null,
+      broadcastSessionSnapshot: snapshot => broadcasts.push(snapshot) }));
+    runtime = createSessionFocusRuntime({ getSessions: () => localApi.sessions, osPlatform: "darwin",
+      findRunningCodeBuddyApp: async () => app,
+      inspectTerminals: async entries => new Map(entries.map(entry => [entry.id, { canFocus: true }])),
+      onChange: () => localApi.emitSessionSnapshot() });
+    try {
+      localApi.updateSession("cb-remote", "working", "PostToolUse", { agentId: "codebuddy",
+        codebuddyClient: "CodeBuddyIDE", host: "CVM", profileId: "cvm", rawSessionId: "remote-conversation" });
+      localApi.updateSession("cb-local", "working", "PostToolUse", { agentId: "codebuddy", sourcePid: 200 });
+      const before = JSON.stringify([...localApi.sessions]);
+      const order = localApi.buildSessionSnapshot().orderedIds;
+      await runtime.refresh();
+      assert.equal(broadcasts.at(-1).sessions.find(entry => entry.id === "cb-remote").canFocus, false);
+      app = { bundlePath: "/Applications/CodeBuddy CN.app", urlScheme: "codebuddycn" };
+      await runtime.refresh();
+      assert.equal(broadcasts.at(-1).sessions.find(entry => entry.id === "cb-remote").canFocus, true);
+      app = null;
+      await runtime.refresh();
+      assert.equal(broadcasts.at(-1).sessions.find(entry => entry.id === "cb-remote").canFocus, false);
+      assert.deepEqual(broadcasts.at(-1).orderedIds, order);
+      assert.equal(JSON.stringify([...localApi.sessions]), before);
+      assert.deepEqual(pendingPermissions, [{ sessionId: "unrelated", agentId: "claude-code", tool: "Bash" }]);
+    } finally { runtime.dispose(); localApi.cleanup(); }
+  });
+
   it("keeps CodeBuddy list positions fixed across alternating tool and completion events", () => {
     const baseTime = Date.now();
     let now = baseTime;

@@ -451,44 +451,25 @@ function registerCodeBuddyHooks(options = {}) {
     ? buildPermissionUrl(hookPort, remoteIdentity.routingNonce, remotePermissionTransport)
     : resolvePermissionUrl(permissionTarget, existingPermissionHook, hookPort);
   const wantsAgentHeader = isManagedPermissionUrl(permissionUrl);
-  let permFound = false;
-  let keptPermissionHook = null;
-  for (const entry of settings.hooks[permEvent]) {
-    if (!entry || typeof entry !== "object") continue;
-    const innerHooks = entry.hooks;
-    if (Array.isArray(innerHooks)) {
-      for (const h of innerHooks) {
-        if (!h || h.type !== "http") continue;
-        // Only URLs we wrote ourselves are eligible for the in-place port
-        // refresh; foreign endpoints are skipped and we append our own entry.
-        if (!isManagedPermissionHook(h)) continue;
-        permFound = true;
-        keptPermissionHook = h;
-        if (h.name !== CLAWD_PERMISSION_HOOK_NAME) { h.name = CLAWD_PERMISSION_HOOK_NAME; changed = true; }
-        refreshPermissionHook(h);
-        break;
-      }
+  if (existingPermissionHook) {
+    if (existingPermissionHook.name !== CLAWD_PERMISSION_HOOK_NAME) {
+      existingPermissionHook.name = CLAWD_PERMISSION_HOOK_NAME;
+      changed = true;
     }
-    if (!permFound && entry.type === "http" && isManagedPermissionHook(entry)) {
-      permFound = true;
-      keptPermissionHook = entry;
-      if (entry.name !== CLAWD_PERMISSION_HOOK_NAME) { entry.name = CLAWD_PERMISSION_HOOK_NAME; changed = true; }
-      refreshPermissionHook(entry);
-    }
-    if (permFound) break;
+    refreshPermissionHook(existingPermissionHook);
   }
-  if (remote && keptPermissionHook) {
+  if (remote && existingPermissionHook) {
     // A stale second managed URL would carry an old nonce. Keep only the
     // entry that now points at this deployment.
     const result = removeMatchingHttpHooks(settings.hooks[permEvent], (hook) =>
-      hook !== keptPermissionHook && isManagedPermissionHook(hook));
+      hook !== existingPermissionHook && isManagedPermissionHook(hook));
     if (result.changed) {
       settings.hooks[permEvent] = result.entries;
       removed += result.removed;
       changed = true;
     }
   }
-  if (!permFound) {
+  if (!existingPermissionHook) {
     const hook = { name: CLAWD_PERMISSION_HOOK_NAME, type: "http", url: permissionUrl, timeout: 600 };
     if (wantsAgentHeader) ensureAgentHeader(hook);
     settings.hooks[permEvent].push({

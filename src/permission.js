@@ -26,6 +26,7 @@ const { isOpencodeFamilyEntry, getFamilyConfig } = require("../agents/opencode-f
 const { getAgent } = require("../agents/registry");
 const { isPassiveNotifyEntry, isNativeQuestionNotify } = require("./passive-notify-entry");
 const { DEFAULT_CODEX_PROFILE_ID } = require("./codex-profiles");
+const { buildSessionFocusEntry } = require("./session-focus");
 const { isCodexRemoteFallbackSuppressed } = require("./codex-remote-fallback-notice");
 const { validateQuestionAnswers } = require("./agent-question-wire");
 const { reminderHolds } = require("./permission-reminder");
@@ -794,20 +795,9 @@ function buildPermissionFocusEntry(perm) {
   if (!perm || typeof perm !== "object") return null;
   const sessionId = String(perm.sessionId || "");
   if (!sessionId) return null;
-  const focusEntry = { id: sessionId, agentId: perm.agentId || null };
-  if (perm.sourcePid) focusEntry.sourcePid = perm.sourcePid;
-  if (perm.cwd) focusEntry.cwd = perm.cwd;
-  if (perm.agentPid) focusEntry.agentPid = perm.agentPid;
-  if (perm.pidChain) focusEntry.pidChain = perm.pidChain;
-  if (perm.tmuxSocket) focusEntry.tmuxSocket = perm.tmuxSocket;
-  if (perm.tmuxClient) focusEntry.tmuxClient = perm.tmuxClient;
-  if (perm.orcaPaneKey) focusEntry.orcaPaneKey = perm.orcaPaneKey;
-  if (perm.host) focusEntry.host = perm.host;
-  if (perm.platform) focusEntry.platform = perm.platform;
-  if (perm.model) focusEntry.model = perm.model;
-  if (perm.codexOriginator) focusEntry.codexOriginator = perm.codexOriginator;
-  if (perm.codexSource) focusEntry.codexSource = perm.codexSource;
-  if (perm.codexProfileId) focusEntry.codexProfileId = perm.codexProfileId;
+  const focusEntry = buildSessionFocusEntry(perm, sessionId);
+  if (perm.wslDistro) focusEntry.wslDistro = perm.wslDistro;
+  if (perm.profileId) focusEntry.profileId = perm.profileId;
   if (typeof perm.codexClientEphemeral === "boolean") focusEntry.codexClientEphemeral = perm.codexClientEphemeral;
   // An approval can arrive before the session lifecycle event, so the fallback
   // entry needs the carrier and raw id to raise the app and select the session.
@@ -3930,8 +3920,9 @@ function hidePermissionBubbleSafely(permEntry) {
 
 // A remote-only entry (bubbles disabled, decided over Feishu/Telegram) has no
 // desktop bubble to drop — route it through the shared no-decision path.
-function dismissPermissionForTerminal(perm) {
+function dismissPermissionForTerminal(perm, preparedFocusOptions = null) {
   if (!perm) return;
+  const focusOptions = preparedFocusOptions || preparePermissionTerminalFocus(perm);
   if (perm.remoteOnly) {
     resolvePermissionEntry(
       perm,
@@ -3939,7 +3930,7 @@ function dismissPermissionForTerminal(perm) {
       "Go to terminal from remote approval",
       resolutionOptions("handed_to_terminal", false)
     );
-    ctx.focusTerminalForSession(perm.sessionId, { fallbackEntry: buildPermissionFocusEntry(perm) });
+    ctx.focusTerminalForSession(perm.sessionId, focusOptions);
     return;
   }
   // Cancel before splicing so a late Telegram decision can't slip in between
@@ -3970,7 +3961,14 @@ function dismissPermissionForTerminal(perm) {
   repositionBubbles();
   repositionDependentBubbles();
   syncPermissionShortcuts();
-  ctx.focusTerminalForSession(perm.sessionId, { fallbackEntry: buildPermissionFocusEntry(perm) });
+  ctx.focusTerminalForSession(perm.sessionId, focusOptions);
+}
+
+function preparePermissionTerminalFocus(perm) {
+  const fallbackEntry = buildPermissionFocusEntry(perm);
+  const focusHandoff = typeof ctx.capturePermissionFocus === "function"
+    ? ctx.capturePermissionFocus(perm, fallbackEntry) : null;
+  return focusHandoff ? { fallbackEntry, focusHandoff } : { fallbackEntry };
 }
 
 function maybeStartRemoteApproval(permEntry) {
@@ -4228,13 +4226,14 @@ function handleRemoteApprovalDecision(
         // Hermes treats an explicit deny as "clarification cancelled"; only a
         // no-decision (204) falls back to its native terminal prompt, which is
         // what "go to terminal" means here.
+        const focusOptions = preparePermissionTerminalFocus(permEntry);
         resolvePermissionEntry(
           permEntry,
           "no-decision",
           "Go to terminal from remote approval",
           resolutionOptions("handed_to_terminal", false)
         );
-        ctx.focusTerminalForSession(permEntry.sessionId, { fallbackEntry: buildPermissionFocusEntry(permEntry) });
+        ctx.focusTerminalForSession(permEntry.sessionId, focusOptions);
         return true;
       }
       resolvePermissionEntry(
@@ -4246,13 +4245,14 @@ function handleRemoteApprovalDecision(
       return true;
     }
     if (permEntry.isCodex || permEntry.isQwenCode || permEntry.isAntigravity || permEntry.isZcode || permEntry.isDsh) {
+      const focusOptions = preparePermissionTerminalFocus(permEntry);
       resolvePermissionEntry(
         permEntry,
         "no-decision",
         "Go to terminal from remote approval",
         resolutionOptions("handed_to_terminal", false)
       );
-      ctx.focusTerminalForSession(permEntry.sessionId, { fallbackEntry: buildPermissionFocusEntry(permEntry) });
+      ctx.focusTerminalForSession(permEntry.sessionId, focusOptions);
     } else {
       dismissPermissionForTerminal(permEntry);
     }
@@ -4424,6 +4424,10 @@ function applyPermissionSuggestion(perm, index, options = {}) {
   const disposition = options && options.disposition && typeof options.disposition === "object"
     ? options.disposition
     : { reason: "cancelled", decided: false };
+  const focusOptions = focusPlanReviewFallback
+    || (permEntry.isElicitation && !(behavior === "allow" && permEntry.resolvedUpdatedInput)
+      && (!permEntry.agentId || permEntry.agentId === "claude-code"))
+    ? preparePermissionTerminalFocus(permEntry) : null;
   if (!detachPendingPermission(
     permEntry,
     observationDisposition(disposition.reason, disposition.decided, "resolved")
@@ -4594,7 +4598,7 @@ function applyPermissionSuggestion(perm, index, options = {}) {
       // Autoclose: drop the socket so CC stops waiting, then refocus the
       // terminal — same UX as the deny path but without sending a decision.
       try { res.destroy(); } catch {}
-      ctx.focusTerminalForSession(permEntry.sessionId);
+      ctx.focusTerminalForSession(permEntry.sessionId, focusOptions || undefined);
       return;
     }
     if (behavior === "allow" && permEntry.resolvedUpdatedInput) {
@@ -4604,7 +4608,7 @@ function applyPermissionSuggestion(perm, index, options = {}) {
       });
     } else {
       sendPermissionResponse(res, "deny", message, "Elicitation");
-      ctx.focusTerminalForSession(permEntry.sessionId);
+      ctx.focusTerminalForSession(permEntry.sessionId, focusOptions || undefined);
     }
     return;
   }
@@ -4616,9 +4620,7 @@ function applyPermissionSuggestion(perm, index, options = {}) {
     // than treating it as an explicit deny.
     try { res.destroy(); } catch {}
     if (focusPlanReviewFallback && typeof ctx.focusTerminalForSession === "function") {
-      ctx.focusTerminalForSession(permEntry.sessionId, {
-        fallbackEntry: buildPermissionFocusEntry(permEntry),
-      });
+      ctx.focusTerminalForSession(permEntry.sessionId, focusOptions);
     }
     return;
   }
@@ -4959,9 +4961,10 @@ function handleBubbleExpanded(event, expanded) {
   if (perm.isKiroDesktopNotify) return false;
   if (isNativeQuestionNotify(perm)) {
     if (expanded === true) {
+      const focusOptions = preparePermissionTerminalFocus(perm);
       dismissPassiveNotify(perm, "expand-focus");
       if (canFocusNativeQuestion(perm)) {
-        ctx.focusTerminalForSession(perm.sessionId, { fallbackEntry: buildPermissionFocusEntry(perm) });
+        ctx.focusTerminalForSession(perm.sessionId, focusOptions);
       }
     }
     return false;
@@ -5264,6 +5267,9 @@ function handleDecide(event, behavior) {
   const perm = pendingPermissions.find(p => p.bubble === senderWin);
   permLog(`IPC permission-decide: behavior=${behavior} matched=${!!perm}`);
   if (!perm) return;
+  const focusOptions = behavior === "deny-and-focus" || behavior === "kiro-desktop-focus"
+    || behavior === "codex-user-input-focus" || perm.isKimiNotify
+    ? preparePermissionTerminalFocus(perm) : null;
   const resolvedDecisionOptions = resolutionOptions("resolved", true);
   const unsupportedActionOptions = behavior === "deny-and-focus"
     ? resolutionOptions("handed_to_terminal", false)
@@ -5271,7 +5277,7 @@ function handleDecide(event, behavior) {
   if (perm.isKiroDesktopNotify) {
     dismissPassiveNotify(perm, "ipc-decide");
     if (behavior === "kiro-desktop-focus") {
-      ctx.focusTerminalForSession(perm.sessionId, { fallbackEntry: buildPermissionFocusEntry(perm) });
+      ctx.focusTerminalForSession(perm.sessionId, focusOptions);
     }
     return;
   }
@@ -5280,7 +5286,7 @@ function handleDecide(event, behavior) {
     // "codex-user-input-focus" is the renderer's generic native-question focus
     // action (name kept for compatibility); it covers the Claude card too.
     if (behavior === "codex-user-input-focus" && canFocusNativeQuestion(perm)) {
-      ctx.focusTerminalForSession(perm.sessionId, { fallbackEntry: buildPermissionFocusEntry(perm) });
+      ctx.focusTerminalForSession(perm.sessionId, focusOptions);
     }
     return;
   }
@@ -5293,7 +5299,7 @@ function handleDecide(event, behavior) {
       return;
     }
     resolvePermissionEntry(perm, "no-decision", "Question native fallback");
-    if (behavior === "deny-and-focus") ctx.focusTerminalForSession(perm.sessionId);
+    if (behavior === "deny-and-focus") ctx.focusTerminalForSession(perm.sessionId, focusOptions);
     return;
   }
   if (perm.isCodexNotify || perm.isKimiNotify) {
@@ -5303,7 +5309,7 @@ function handleDecide(event, behavior) {
     // originating terminal after dismissing. Codex's passive notify is
     // informational-only, so it stays a plain acknowledge.
     if (perm.isKimiNotify) {
-      ctx.focusTerminalForSession(perm.sessionId, { fallbackEntry: buildPermissionFocusEntry(perm) });
+      ctx.focusTerminalForSession(perm.sessionId, focusOptions);
     }
     return;
   }
@@ -5335,7 +5341,7 @@ function handleDecide(event, behavior) {
       unsupportedActionOptions
     );
     if (behavior === "deny-and-focus") {
-      ctx.focusTerminalForSession(perm.sessionId, { fallbackEntry: buildPermissionFocusEntry(perm) });
+      ctx.focusTerminalForSession(perm.sessionId, focusOptions);
     }
     return;
   }
@@ -5351,7 +5357,7 @@ function handleDecide(event, behavior) {
       unsupportedActionOptions
     );
     if (behavior === "deny-and-focus") {
-      ctx.focusTerminalForSession(perm.sessionId, { fallbackEntry: buildPermissionFocusEntry(perm) });
+      ctx.focusTerminalForSession(perm.sessionId, focusOptions);
     }
     return;
   }
@@ -5396,7 +5402,7 @@ function handleDecide(event, behavior) {
     }
     resolvePermissionEntry(perm, "no-decision", `Unsupported ZCode bubble action: ${String(behavior)}`);
     if (behavior === "deny-and-focus") {
-      ctx.focusTerminalForSession(perm.sessionId, { fallbackEntry: buildPermissionFocusEntry(perm) });
+      ctx.focusTerminalForSession(perm.sessionId, focusOptions);
     }
     return;
   }
@@ -5417,7 +5423,7 @@ function handleDecide(event, behavior) {
       unsupportedActionOptions
     );
     if (behavior === "deny-and-focus") {
-      ctx.focusTerminalForSession(perm.sessionId, { fallbackEntry: buildPermissionFocusEntry(perm) });
+      ctx.focusTerminalForSession(perm.sessionId, focusOptions);
     }
     return;
   }
@@ -5429,7 +5435,7 @@ function handleDecide(event, behavior) {
       unsupportedActionOptions
     );
     if (behavior === "deny-and-focus") {
-      ctx.focusTerminalForSession(perm.sessionId, { fallbackEntry: buildPermissionFocusEntry(perm) });
+      ctx.focusTerminalForSession(perm.sessionId, focusOptions);
     }
     return;
   }
@@ -5492,7 +5498,7 @@ function handleDecide(event, behavior) {
       unsupportedActionOptions
     );
     if (behavior === "deny-and-focus") {
-      ctx.focusTerminalForSession(perm.sessionId, { fallbackEntry: buildPermissionFocusEntry(perm) });
+      ctx.focusTerminalForSession(perm.sessionId, focusOptions);
     }
     return;
   }
@@ -5578,7 +5584,7 @@ function handleDecide(event, behavior) {
     }
     resolvePermissionEntry(perm, "allow", undefined, resolvedDecisionOptions);
   } else if (behavior === "deny-and-focus") {
-    dismissPermissionForTerminal(perm);
+    dismissPermissionForTerminal(perm, focusOptions);
   } else {
     resolvePermissionEntry(
       perm,

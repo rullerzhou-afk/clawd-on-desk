@@ -493,6 +493,7 @@ function buildSessionSnapshotEntry(id, session, sessionAliases = {}, options = {
   const focusTarget = session && !session.headless && !startupRecovered && state !== "sleeping" && !hiddenByExistingReason
     ? getSessionFocusTarget({ ...(session || {}), id }, {
       osPlatform: options.focusHostPlatform || options.osPlatform,
+      getSessionFocusAvailability: options.getSessionFocusAvailability,
     })
     : { canFocus: false, type: null, url: null };
   const source = deriveSourceInfo(session && session.host);
@@ -823,6 +824,7 @@ function sessionSnapshotSignature(snapshot) {
       sourcePid: entry.sourcePid,
       wtHwnd: entry.wtHwnd,
       canFocus: entry.canFocus,
+      focusUnavailableReason: entry.focusUnavailableReason,
       canOpenInTerminal: entry.canOpenInTerminal,
       focusTarget: entry.focusTarget,
       headless: entry.headless,
