@@ -40,6 +40,10 @@ let mouseDownX, mouseDownY;
 let lastDragClientX;
 let dragReactionDirection = null;
 let dragMoveRAF = null;
+// Backpressure: at most one drag-move awaits main's reply. Main reads the live
+// cursor per move, so a backlog only replays after release (sticky pet).
+let dragMoveInFlight = false;
+let dragMovePending = false;
 const DRAG_THRESHOLD = 3;
 
 // --- Reaction state (tracked here to gate input) ---
@@ -55,15 +59,27 @@ window.hitAPI.onCancelReaction(() => {
 });
 
 function queueDragMove() {
+  if (dragMoveInFlight) {
+    dragMovePending = true;
+    return;
+  }
   if (dragMoveRAF !== null) return;
   dragMoveRAF = requestAnimationFrame(() => {
     dragMoveRAF = null;
     if (!isDragging) return;
-    window.hitAPI.dragMove();
+    dragMoveInFlight = true;
+    Promise.resolve(window.hitAPI.dragMove()).catch(() => {}).finally(() => {
+      dragMoveInFlight = false;
+      if (dragMovePending && isDragging) {
+        dragMovePending = false;
+        queueDragMove();
+      }
+    });
   });
 }
 
 function clearQueuedDragMove() {
+  dragMovePending = false;
   if (dragMoveRAF === null) return;
   cancelAnimationFrame(dragMoveRAF);
   dragMoveRAF = null;
