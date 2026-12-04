@@ -25,6 +25,46 @@ function makeMock(handlers) {
 }
 
 describe("scheduleTmuxPaneFocus", () => {
+  it("does not change window or pane when the selected client has detached", async () => {
+    const { calls, mock } = makeMock({
+      ps: (_args, cb) => cb(null, "100 zsh\n200 tmux\n300 alacritty\n", ""),
+      "/usr/bin/tmux": (args, cb) => {
+        if (args.includes("list-panes")) return cb(null, "100 @3 %7 work\n", "");
+        if (args.includes("switch-client")) return cb(new Error("client not found"), "", "");
+        cb(null, "", "");
+      },
+    });
+    const { initFocus, cleanup } = loadFocusWithMock(mock, { platform: "linux" });
+    try {
+      const focus = initFocus({});
+      focus.__test.__setTmuxBin("/usr/bin/tmux");
+      focus.__test.scheduleTmuxPaneFocus([100, 200, 300], "/tmp/tmux-test/default", "/dev/pts/7");
+      await new Promise(resolve => setTimeout(resolve, 650));
+      assert.ok(calls.some(call => call.args.includes("switch-client")));
+      assert.ok(!calls.some(call => call.args.includes("select-window") || call.args.includes("select-pane")));
+    } finally { cleanup(); }
+  });
+
+  it("finds a tmux server deeper than eight process ancestors", async () => {
+    const chain = Array.from({ length: 12 }, (_, index) => 1000 + index);
+    const { calls, mock } = makeMock({
+      ps: (args, cb) => {
+        const requested = new Set(args.at(-1).split(","));
+        cb(null, chain.filter(pid => requested.has(String(pid))).map(pid => String(pid)
+          + (pid === 1009 ? " tmux" : " zsh")).join("\n"), "");
+      },
+      "/usr/bin/tmux": (args, cb) => cb(null, args.includes("list-panes") ? "1008 @3 %7 work\n" : "", ""),
+    });
+    const { initFocus, cleanup } = loadFocusWithMock(mock, { platform: "linux" });
+    try {
+      const focus = initFocus({});
+      focus.__test.__setTmuxBin("/usr/bin/tmux");
+      focus.__test.scheduleTmuxPaneFocus(chain, "/tmp/tmux-test/default", "/dev/pts/7");
+      await new Promise(resolve => setTimeout(resolve, 650));
+      assert.ok(calls.some(call => call.args.includes("select-pane")));
+    } finally { cleanup(); }
+  });
+
   it("issues switch-client + select-window + select-pane when chain crosses tmux", (t, done) => {
     const { calls, mock } = makeMock({
       ps: (args, cb) => {

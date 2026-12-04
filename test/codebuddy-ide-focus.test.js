@@ -23,8 +23,11 @@ const {
 } = require("../src/session-focus");
 const {
   createWindowsImagePathReader,
+  createWindowsProcessIdReader,
   findCodeBuddyMacApp,
   findCodeBuddyWindowsApp,
+  findRunningCodeBuddyMacApp,
+  findRunningCodeBuddyWindowsApp,
   openCodeBuddyMacApp,
 } = require("../src/process-app-focus");
 const { focusCodeBuddyIdeTarget } = require("../src/session-focus-handoff");
@@ -1359,7 +1362,7 @@ describe("PR #1386 follow-up: CodeBuddy click dispatch", () => {
 });
 
 describe("PR #1386 follow-up: main CodeBuddy dispatch wiring", () => {
-  function runMainDispatch(platform) {
+  function runMainDispatch(platform, overrides = {}) {
     const mainSource = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
     const begin = mainSource.indexOf("function focusDashboardSession(");
     const end = mainSource.indexOf("function hideDashboardSession(", begin);
@@ -1370,22 +1373,30 @@ describe("PR #1386 follow-up: main CodeBuddy dispatch wiring", () => {
     const findWindowsApp = () => Promise.resolve(null);
     const openApp = () => Promise.resolve({ submitted: true });
     const focusTerminalSession = () => true;
+    const app = { bundlePath: "/Applications/CodeBuddy CN.app", urlScheme: "codebuddycn" };
+    const verified = [];
     const context = {
+      _sessionFocusRuntime: { getAvailability: () => ({ canFocus: true }),
+        verify: async entry => { verified.push(entry); return { canFocus: true, app }; } },
       sessions: new Map([["codebuddy:cb", {
         id: "codebuddy:cb",
         agentId: "codebuddy",
         codebuddyClient: "CodeBuddyIDE",
         sourcePid: 12089,
         state: "working",
+        ...overrides,
       }]]),
       process: { platform },
       mergeSessionFocusEntry,
       getSessionFocusTarget,
+      getSessionFocusCandidate: require("../src/session-focus").getSessionFocusCandidate,
       focusLog: () => {},
       focusTerminalSession,
       focusCodeBuddyIdeTarget: (args) => { dispatched.push(args); return Promise.resolve(); },
       findCodeBuddyMacApp: findApp,
       findCodeBuddyWindowsApp: findWindowsApp,
+      findRunningCodeBuddyMacApp: findApp,
+      findRunningCodeBuddyWindowsApp: findWindowsApp,
       openCodeBuddyMacApp: openApp,
       focusCodexThreadTarget: () => { throw new Error("unexpected codex dispatch"); },
       focusDshDesktopTarget: () => { throw new Error("unexpected dsh dispatch"); },
@@ -1396,7 +1407,7 @@ describe("PR #1386 follow-up: main CodeBuddy dispatch wiring", () => {
     vm.createContext(context);
     vm.runInContext(mainSource.slice(begin, end), context);
     const returned = context.focusDashboardSession("codebuddy:cb");
-    return { returned, dispatched, findApp, findWindowsApp, openApp, focusTerminalSession };
+    return { returned, dispatched, findApp, findWindowsApp, openApp, focusTerminalSession, app, verified };
   }
 
   it("calls the handoff helper and returns true synchronously", () => {
@@ -1419,6 +1430,17 @@ describe("PR #1386 follow-up: main CodeBuddy dispatch wiring", () => {
     assert.equal(Object.hasOwn(dispatched[0], "openApp"), false);
     assert.equal(dispatched[0].focusTerminalSession, focusTerminalSession);
     assert.equal(dispatched[0].platform, "win32");
+  });
+  it("rechecks local app availability for a remote IDE click", async () => {
+    for (const platform of ["darwin", "win32"]) {
+      const { returned, dispatched, app, verified } = runMainDispatch(platform, {
+        sourcePid: null, rawSessionId: "remote-conversation", host: "CVM", profileId: "remote-profile",
+      });
+      assert.equal(returned, true);
+      assert.equal(await dispatched[0].findRunningApp(), app);
+      assert.equal(verified.length, 1);
+      assert.equal(verified[0].rawSessionId, "remote-conversation");
+    }
   });
 });
 
@@ -1538,6 +1560,184 @@ async function renderDashboardButtons(session) {
   const actions = byClass(elements.get("content"), "actions")[0];
   return descendants(actions).filter((element) => element.tagName === "BUTTON");
 }
+
+describe("Remote SSH CodeBuddy IDE navigation", () => {
+  const remote = {
+    id: "remote:cb", rawSessionId: "remote-conversation", agentId: "codebuddy",
+    codebuddyClient: "CodeBuddyIDE", host: "CVM", profileId: "remote-profile",
+    state: "working", sourcePid: null,
+  };
+
+  it("offers a conversation target on macOS and Windows after confirming a local app", () => {
+    for (const osPlatform of ["darwin", "win32"]) {
+      const getSessionFocusAvailability = () => ({ canFocus: true });
+      assert.deepEqual(getSessionFocusTarget(remote, { osPlatform, getSessionFocusAvailability }), {
+        canFocus: true, type: "codebuddy-ide", url: null,
+      });
+      const snapshot = buildSessionSnapshotEntry(remote.id, remote, {}, {
+        focusHostPlatform: osPlatform, resolveAgentDisplayName: () => "CodeBuddy",
+        getSessionFocusAvailability,
+      });
+      assert.equal(snapshot.canFocus, true);
+      assert.equal(snapshot.focusTarget.type, "codebuddy-ide");
+      assert.equal(getDirectSendFocusTarget(remote, { osPlatform }).canFocus, false);
+    }
+  });
+
+  it("hides the remote IDE action until the local app has been verified", async () => {
+    for (const osPlatform of ["darwin", "win32"]) {
+      const pending = getSessionFocusTarget(remote, { osPlatform });
+      assert.equal(pending.canFocus, false);
+      assert.equal(pending.reason, "local-frontend-unconfirmed");
+      const missing = buildSessionSnapshotEntry(remote.id, remote, {}, {
+        focusHostPlatform: osPlatform,
+        getSessionFocusAvailability: () => ({ canFocus: false, reason: "local-frontend-codebuddy-not-found" }),
+      });
+      assert.equal(missing.canFocus, false);
+      assert.equal(missing.focusUnavailableReason, "local-frontend-codebuddy-not-found");
+      assert.deepEqual(await renderDashboardButtons(missing), []);
+    }
+  });
+
+  it("hides local CLI actions without a frontend but keeps the folder action", async () => {
+    const entry = buildSessionSnapshotEntry("cb-cli", { agentId: "codebuddy", state: "working",
+      sourcePid: 444, cwd: "/tmp/project" }, {}, { focusHostPlatform: "darwin",
+      getSessionFocusAvailability: () => ({ canFocus: false, reason: "local-frontend-tmux-client-not-found" }) });
+    const buttons = await renderDashboardButtons(entry);
+    assert.equal(entry.canFocus, false);
+    assert.ok(buttons.every(button => button.textContent !== i18n.en.dashboardJumpTerminal));
+    assert.ok(buttons.some(button => button.textContent === i18n.en.dashboardOpenFolder));
+  });
+
+  it("does not show a disabled jump action when a local CLI has no process target", async () => {
+    const entry = buildSessionSnapshotEntry("cb-no-pid", { agentId: "codebuddy", state: "working", cwd: "/tmp/project" });
+    const buttons = await renderDashboardButtons(entry);
+    assert.ok(buttons.every(button => button.textContent !== i18n.en.dashboardJumpTerminal));
+    assert.ok(buttons.some(button => button.textContent === i18n.en.dashboardOpenFolder));
+  });
+
+  it("keeps CLI, WSL, invalid IDs and unsupported hosts out of the remote exception", () => {
+    for (const overrides of [
+      { codebuddyClient: "CLI" }, { codebuddyClient: null }, { rawSessionId: "default" }, { rawSessionId: "DEFAULT" },
+      { rawSessionId: "bad?id=other" }, { rawSessionId: null }, { headless: true },
+      { wslDistro: "Ubuntu" }, { host: "wsl:Ubuntu" }, { platform: "webui" },
+    ]) assert.equal(getSessionFocusTarget({ ...remote, ...overrides }, { osPlatform: "darwin" }).canFocus, false);
+    assert.equal(getSessionFocusTarget(remote, { osPlatform: "linux" }).canFocus, false);
+  });
+
+  it("discovers a local app instead of looking up remote process numbers", async () => {
+    const calls = [];
+    await focusCodeBuddyIdeTarget({
+      focusEntry: { ...remote, sourcePid: 12345, agentPid: 23456, pidChain: [34567] },
+      platform: "darwin",
+      findApp() { throw new Error("remote PIDs must not be queried"); },
+      findRunningApp(...args) { assert.deepEqual(args, []); return { bundlePath: "/Applications/CodeBuddy CN Insiders.app", urlScheme: "codebuddycn-insiders" }; },
+      shell: { openExternal: async url => calls.push(url) },
+      focusTerminalSession() { throw new Error("no remote terminal fallback"); },
+    });
+    assert.deepEqual(calls, ["codebuddycn-insiders://codebuddy-ide/conversation/open?id=remote-conversation"]);
+  });
+
+  it("failed or ambiguous remote targets never activate an arbitrary app or terminal", async () => {
+    for (const app of [null, { ambiguous: true }, { bundlePath: "/Applications/CodeBuddy CN.app", urlScheme: null },
+      { bundlePath: "/Applications/CodeBuddy CN.app", urlScheme: "codebuddycn" }]) {
+      const terminal = [], activation = [], logs = [];
+      await focusCodeBuddyIdeTarget({
+        focusEntry: { ...remote, sourcePid: 12345 }, platform: "darwin",
+        findRunningApp: async () => app,
+        shell: { openExternal: async () => { throw new Error("route failed"); } },
+        openApp: async (...args) => { activation.push(args); return { submitted: true }; },
+        focusTerminalSession: (...args) => terminal.push(args), focusLog: line => logs.push(line),
+      });
+      assert.deepEqual(terminal, []);
+      assert.deepEqual(activation, []);
+      assert.ok(logs.some(line => line.includes("branch=none")));
+    }
+  });
+});
+
+describe("Remote SSH local CodeBuddy app discovery", () => {
+  const stable = "/Applications/CodeBuddy CN.app";
+  const insiders = "/Applications/CodeBuddy CN Insiders.app";
+  const files = { ...codeBuddyFiles(stable), ...codeBuddyFiles(insiders, { protocol: "codebuddycn-insiders" }) };
+  const stats = { ...codeBuddyStats(stable), ...codeBuddyStats(insiders) };
+
+  it("finds the one running verified macOS build and ignores helper and unrelated images", async () => {
+    const execFile = makeExecFile({ stdout: [
+      psLine(20, insiders + "/Contents/MacOS/Electron"),
+      psLine(21, insiders + "/Contents/Frameworks/Helper.app/Contents/MacOS/Helper"),
+      psLine(22, "/Applications/Other.app/Contents/MacOS/Other"),
+    ].join("\n") });
+    const app = await findRunningCodeBuddyMacApp({ execFile, fs: makeFs(files, stats) });
+    assert.deepEqual(app, { bundlePath: insiders, urlScheme: "codebuddycn-insiders" });
+    assert.ok(execFile.calls[0].args.includes("-axo"));
+  });
+
+  it("refuses to select an edition if two running builds support the route", async () => {
+    const execFile = makeExecFile({ stdout: [psLine(20, stable + "/Contents/MacOS/Electron"), psLine(30, insiders + "/Contents/MacOS/Electron")].join("\n") });
+    assert.deepEqual(await findRunningCodeBuddyMacApp({ execFile, fs: makeFs(files, stats) }), { ambiguous: true });
+  });
+
+  it("ignores an unverified product or a build with no conversation route", async () => {
+    const execFile = makeExecFile({ stdout: psLine(20, stable + "/Contents/MacOS/Electron") });
+    const noRoute = codeBuddyFiles(stable, { route: "no route" });
+    assert.equal(await findRunningCodeBuddyMacApp({ execFile, fs: makeFs(noRoute, codeBuddyStats(stable, 998)) }), null);
+  });
+
+  it("finds a verified Windows build from local process images, with no remote PID lookup", async () => {
+    const dir = "C:\\CodeBuddy CN";
+    const execFile = makeExecFile({ stdout: "20\t" + dir + "\\CodeBuddy.exe\n" });
+    assert.deepEqual(await findRunningCodeBuddyWindowsApp({ execFile, fs: makeFs(winCodeBuddyFiles(dir), winCodeBuddyStats(dir)) }),
+      { bundlePath: dir, urlScheme: "codebuddycn" });
+    assert.ok(execFile.calls[0].args.at(-1).includes("Get-Process |"));
+  });
+
+  it("uses native Windows readers for availability without spawning PowerShell", async () => {
+    const dir = path.win32.join("C:\\", "CodeBuddy CN");
+    const execFile = () => { throw new Error("must not spawn a process"); };
+    const result = await findRunningCodeBuddyWindowsApp({ execFile, fs: makeFs(winCodeBuddyFiles(dir), winCodeBuddyStats(dir)), requireNative: true,
+      readProcessIds: () => [20, 21], readImagePath: processId => path.win32.join(dir, processId === 20 ? "CodeBuddy.exe" : "Other.exe") });
+    assert.deepEqual(result, { bundlePath: dir, urlScheme: "codebuddycn" });
+  });
+
+  it("native-only Windows availability fails closed without a reader or with an incomplete table", async () => {
+    let spawns = 0;
+    const execFile = () => { spawns++; };
+    assert.equal(await findRunningCodeBuddyWindowsApp({ execFile, requireNative: true }), null);
+    assert.equal(await findRunningCodeBuddyWindowsApp({ execFile, requireNative: true, readProcessIds: () => null, readImagePath: () => null }), null);
+    assert.equal(spawns, 0);
+  });
+
+  it("native Windows availability still rejects ambiguous editions", async () => {
+    const dir = path.win32.join("C:\\", "CodeBuddy CN"), other = path.win32.join("C:\\", "CodeBuddy CN Insiders");
+    const files = { ...winCodeBuddyFiles(dir), ...winCodeBuddyFiles(other, { protocol: "codebuddycn-insiders" }) };
+    const stats = { ...winCodeBuddyStats(dir), ...winCodeBuddyStats(other) };
+    assert.deepEqual(await findRunningCodeBuddyWindowsApp({ requireNative: true, fs: makeFs(files, stats),
+      readProcessIds: () => [20, 21], readImagePath: processId => path.win32.join(processId === 20 ? dir : other, "CodeBuddy.exe") }), { ambiguous: true });
+  });
+
+  it("enumerates Windows PIDs in-process with a bounded uint32 buffer", () => {
+    const reader = createWindowsProcessIdReader({ koffi: { load: () => ({ func: signature => {
+      assert.ok(signature.includes("K32EnumProcesses"));
+      return (pids, bytes, needed) => { assert.equal(bytes, 16384 * 4); pids.set([0, 20, 30]); needed[0] = 12; return true; };
+    } }) } });
+    assert.deepEqual(reader(), [20, 30]);
+  });
+
+  it("rejects a truncated or failed Windows native enumeration", () => {
+    for (const enumerate of [() => false, (_pids, bytes, needed) => { needed[0] = bytes; return true; }, () => { throw new Error("query failed"); }]) {
+      const reader = createWindowsProcessIdReader({ koffi: { load: () => ({ func: () => enumerate }) } });
+      assert.equal(reader(), null);
+    }
+    assert.equal(createWindowsProcessIdReader({ koffi: { load: () => { throw new Error("no native reader"); } } }), null);
+  });
+
+  it("process discovery failures produce no target", async () => {
+    const execFile = makeExecFile({ error: new Error("failed"), stdout: psLine(20, stable + "/Contents/MacOS/Electron") });
+    assert.equal(await findRunningCodeBuddyMacApp({ execFile, fs: makeFs(files, stats) }), null);
+    assert.equal(await findRunningCodeBuddyWindowsApp({ execFile, fs: makeFs(files, stats) }), null);
+  });
+});
 
 describe("PR #1386 follow-up: Dashboard CodeBuddy label", () => {
   it("labels the codebuddy-ide action with the Open CodeBuddy copy", async () => {

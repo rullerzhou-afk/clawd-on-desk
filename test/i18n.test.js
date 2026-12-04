@@ -173,7 +173,7 @@ describe("i18n locales", () => {
     const steps = [
       "verify", "mkdir", "check-node", "scp", "host-prefix",
       "install-claude", "install-codex", "install-copilot", "hermes-files",
-      "install-hermes", "remote-shell",
+      "install-hermes", "install-codebuddy", "remote-shell",
       "claude-permission", "cli-probe", "codex-monitor", "connect", "deployment-stamp",
       "dsh-files", "hook-files", "identity", "identity-commit", "install-dsh",
       "isolated-artifacts", "isolated-wrappers", "layout", "legacy-monitor",

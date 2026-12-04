@@ -466,7 +466,8 @@ describe("CodeBuddy hook installer", () => {
     let hook = readJson(settingsPath).hooks.PermissionRequest[0].hooks[0];
     assert.ok(__test.isManagedPermissionUrl(hook.url));
     assert.strictEqual(hook.timeout, 30);
-    assert.deepStrictEqual(hook.headers, { "x-keep": "yes" });
+    // The local endpoint gets the agent header next to the user's own header.
+    assert.deepStrictEqual(hook.headers, { "x-keep": "yes", "X-Clawd-Agent-Id": "codebuddy" });
 
     registerCodeBuddyHooks({
       silent: true,
@@ -477,7 +478,64 @@ describe("CodeBuddy hook installer", () => {
     hook = readJson(settingsPath).hooks.PermissionRequest[0].hooks[0];
     assert.strictEqual(hook.url, "https://new.example/permission");
     assert.strictEqual(hook.timeout, 30);
-    assert.deepStrictEqual(hook.headers, { "x-keep": "yes" });
+    // Switching to a custom URL leaves the headers as they are.
+    assert.deepStrictEqual(hook.headers, { "x-keep": "yes", "X-Clawd-Agent-Id": "codebuddy" });
+  });
+
+  it("names CodeBuddy in a header on the local permission hook, including an upgraded one", () => {
+    const fresh = makeTempSettingsFile({});
+    registerCodeBuddyHooks({ silent: true, settingsPath: fresh, nodeBin: "/usr/local/bin/node" });
+    assert.deepStrictEqual(readJson(fresh).hooks.PermissionRequest[0].hooks[0].headers, {
+      "X-Clawd-Agent-Id": "codebuddy",
+    });
+
+    // A hook written before the header existed is repaired once, and a stale
+    // value under another spelling is replaced instead of duplicated.
+    const upgraded = makeTempSettingsFile({
+      hooks: {
+        PermissionRequest: [{
+          matcher: "",
+          hooks: [{
+            name: CLAWD_PERMISSION_HOOK_NAME,
+            type: "http",
+            url: "http://127.0.0.1:23333/permission",
+            timeout: 600,
+            headers: { "x-clawd-agent-id": "claude-code", authorization: "keep" },
+          }],
+        }],
+      },
+    });
+    const first = registerCodeBuddyHooks({ silent: true, settingsPath: upgraded, nodeBin: "/usr/local/bin/node" });
+    assert.strictEqual(first.added, CODEBUDDY_HOOK_EVENTS.length);
+    const hook = readJson(upgraded).hooks.PermissionRequest[0].hooks[0];
+    assert.deepStrictEqual(hook.headers, { authorization: "keep", "X-Clawd-Agent-Id": "codebuddy" });
+    const before = fs.readFileSync(upgraded, "utf8");
+    registerCodeBuddyHooks({ silent: true, settingsPath: upgraded, nodeBin: "/usr/local/bin/node" });
+    assert.strictEqual(fs.readFileSync(upgraded, "utf8"), before);
+  });
+
+  it("keeps file permissions and writes through a symlinked settings.json", { skip: process.platform === "win32" }, () => {
+    const privateFile = makeTempSettingsFile({ env: { EXAMPLE_TOKEN: "synthetic" } });
+    fs.chmodSync(privateFile, 0o600);
+    const previousUmask = process.umask(0o022);
+    try {
+      registerCodeBuddyHooks({ silent: true, settingsPath: privateFile, nodeBin: "/usr/local/bin/node" });
+      assert.strictEqual(fs.statSync(privateFile).mode & 0o777, 0o600);
+      unregisterCodeBuddyHooks({ silent: true, settingsPath: privateFile });
+      assert.strictEqual(fs.statSync(privateFile).mode & 0o777, 0o600);
+    } finally {
+      process.umask(previousUmask);
+    }
+
+    const target = makeTempSettingsFile({ env: { EXAMPLE_SETTING: "keep" } });
+    const link = path.join(path.dirname(makeTempSettingsFile({})), "linked-settings.json");
+    fs.symlinkSync(target, link);
+    registerCodeBuddyHooks({ silent: true, settingsPath: link, nodeBin: "/usr/local/bin/node" });
+    assert.strictEqual(fs.lstatSync(link).isSymbolicLink(), true);
+    assert.ok(readJson(target).hooks.PreToolUse);
+    unregisterCodeBuddyHooks({ silent: true, settingsPath: link });
+    assert.strictEqual(fs.lstatSync(link).isSymbolicLink(), true);
+    assert.strictEqual(readJson(target).hooks.PreToolUse, undefined);
   });
 
   it("unregister removes versioned-marker custom URLs but keeps legacy-name foreign URLs", () => {

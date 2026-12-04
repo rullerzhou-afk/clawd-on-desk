@@ -1648,7 +1648,22 @@ describe("server-route-state POST", () => {
     assert.strictEqual(spoofedSubagent.calls.updateSession[0][3].recapIsSubagent, undefined);
   });
 
-  it("clears main-thread and all subagent decisions on a main-session SessionEnd", async () => {
+  it("keeps parent and sibling approvals when only one subagent ends", async () => {
+    const parent = { ...makePlanPermission("scoped-end"), toolName: "Bash",
+      interaction: classifyPermissionInteraction({ agentId: "claude-code", toolName: "Bash" }) };
+    const child = { ...parent, subagentId: "child-a" };
+    const sibling = { ...parent, subagentId: "child-b" };
+    const childPlan = { ...makePlanPermission("scoped-end"), subagentId: "child-a" };
+    const res = await callStatePost(JSON.stringify({
+      state: "sleeping", event: "SessionEnd", agent_id: "claude-code", session_id: "scoped-end", subagent_id: "child-a",
+    }), { ctx: { pendingPermissions: [parent, child, sibling, childPlan] } });
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.calls.resolved.map(({ perm, behavior }) => ({ perm, behavior })), [
+      { perm: child, behavior: "no-decision" }, { perm: childPlan, behavior: "no-decision" },
+    ]);
+  });
+
+  it("clears main-thread and all subagent approvals on a main-session SessionEnd", async () => {
     const main = makePlanPermission("whole-session");
     const childPlan = {
       ...makePlanPermission("whole-session"),
@@ -1664,6 +1679,8 @@ describe("server-route-state POST", () => {
       }),
     };
     const otherSession = makePlanPermission("other-session");
+    const mainTool = { ...main, toolName: "Bash", interaction: classifyPermissionInteraction({ agentId: "claude-code", toolName: "Bash" }) };
+    const childTool = { ...childPlan, toolName: "Read", interaction: classifyPermissionInteraction({ agentId: "claude-code", toolName: "Read" }) };
     const otherAgent = {
       ...makePlanPermission("whole-session"),
       agentId: "codebuddy",
@@ -1680,7 +1697,7 @@ describe("server-route-state POST", () => {
       agent_id: "claude-code",
     }), {
       ctx: {
-        pendingPermissions: [main, childPlan, childQuestion, otherSession, otherAgent],
+        pendingPermissions: [main, childPlan, childQuestion, mainTool, childTool, otherSession, otherAgent],
       },
     });
 
@@ -1691,6 +1708,8 @@ describe("server-route-state POST", () => {
         { perm: main, behavior: "no-decision" },
         { perm: childPlan, behavior: "no-decision" },
         { perm: childQuestion, behavior: "no-decision" },
+        { perm: mainTool, behavior: "no-decision" },
+        { perm: childTool, behavior: "no-decision" },
       ]
     );
   });
@@ -4375,6 +4394,18 @@ describe("DeepSeek balance ingress", () => {
 });
 
 describe("PR #1386 follow-up: CodeBuddy client ingress", () => {
+  it("ignores CodeBuddy startup notifications that cannot identify a conversation", async () => {
+    for (const session_id of [undefined, null, "", "  ", "default", "DEFAULT", "codebuddy:default", "CodeBuddy:DEFAULT", "codebuddy:", "bad\nID", "x".repeat(513), 42]) {
+      const result = await callStatePost(JSON.stringify({
+        state: "notification", event: "Notification", agent_id: "codebuddy", session_id,
+        cwd: "/remote/project", host: "CVM", codebuddy_client: "CLI",
+      }));
+      assert.equal(result.statusCode, 200);
+      assert.deepEqual(result.calls.updateSession, []);
+      assert.deepEqual(result.calls.setState, []);
+    }
+  });
+
   it("forwards codebuddy_client and drops the retired app fields", async () => {
     const result = await callStatePost(JSON.stringify({
       state: "working",

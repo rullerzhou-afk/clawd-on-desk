@@ -5,6 +5,7 @@ const assert = require("node:assert");
 
 const {
   DEFAULT_HOOK_AGENT_ID,
+  HEADER_HOOK_AGENT_IDS,
   KNOWN_HOOK_AGENT_IDS,
   MAX_SUBAGENT_ID_LENGTH,
   MAX_SUBAGENT_TYPE_LENGTH,
@@ -145,6 +146,30 @@ describe("resolveHookAgentId", () => {
         source: "default",
         defaulted: true,
       });
+    }
+  });
+
+  it("uses the agent header only when the body names no agent", () => {
+    assert.deepStrictEqual(resolveHookAgentId({}, { headerAgentId: " codebuddy " }), {
+      agentId: "codebuddy",
+      source: "header",
+      defaulted: false,
+    });
+    // The body always wins: an explicit id, a hook_source, or a Claude Code
+    // subagent uuid keeps its own meaning.
+    assert.strictEqual(resolveHookAgentId({ agent_id: "claude-code" }, { headerAgentId: "codebuddy" }).source, "explicit");
+    assert.strictEqual(resolveHookAgentId({ hook_source: "copilot-hook" }, { headerAgentId: "codebuddy" }).agentId, "copilot-cli");
+    assert.strictEqual(resolveHookAgentId({ agent_id: SUBAGENT_UUID }, { headerAgentId: "codebuddy" }).source, "subagent");
+  });
+
+  it("ignores an agent header that does not name an HTTP-hook agent", () => {
+    assert.ok(HEADER_HOOK_AGENT_IDS.has("codebuddy"));
+    for (const headerAgentId of ["codex", "hermes", "custom-nova-ai-0123456789ab", "unknown", "", ["codebuddy"], 42]) {
+      assert.deepStrictEqual(resolveHookAgentId({}, { headerAgentId }), {
+        agentId: DEFAULT_HOOK_AGENT_ID,
+        source: "default",
+        defaulted: true,
+      }, String(headerAgentId));
     }
   });
 

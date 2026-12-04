@@ -356,6 +356,14 @@ function sessionUpdatedAtComparator(a, b) {
   return String(a.id).localeCompare(String(b.id));
 }
 
+function sessionDashboardComparator(a, b) {
+  const orderTime = entry => entry.agentId === "codebuddy"
+    && Number.isFinite(entry.firstSeenAt) && entry.firstSeenAt > 0
+    ? entry.firstSeenAt : sessionUpdatedAt(entry);
+  const byTime = orderTime(b) - orderTime(a);
+  return byTime || String(a.id).localeCompare(String(b.id));
+}
+
 // Desktop apps can reopen a previous conversation on launch and report only a
 // SessionStart before the user touches it. That row is real — the Dashboard
 // still lists and opens it — but it must not reach the HUD until the first
@@ -485,6 +493,7 @@ function buildSessionSnapshotEntry(id, session, sessionAliases = {}, options = {
   const focusTarget = session && !session.headless && !startupRecovered && state !== "sleeping" && !hiddenByExistingReason
     ? getSessionFocusTarget({ ...(session || {}), id }, {
       osPlatform: options.focusHostPlatform || options.osPlatform,
+      getSessionFocusAvailability: options.getSessionFocusAvailability,
     })
     : { canFocus: false, type: null, url: null };
   const source = deriveSourceInfo(session && session.host);
@@ -519,6 +528,8 @@ function buildSessionSnapshotEntry(id, session, sessionAliases = {}, options = {
     displayFolder: sessionDisplayFolder(id, session),
     cwd: (session && session.cwd) || "",
     updatedAt: sessionUpdatedAt(session),
+    ...(agentId === "codebuddy" && Number.isFinite(session.firstSeenAt) && session.firstSeenAt > 0
+      ? { firstSeenAt: session.firstSeenAt } : {}),
     // Quota/context freshness (statusline metadata POSTs, which do not bump
     // updatedAt). Excluded from sessionSnapshotSignature, like updatedAt.
     metadataUpdatedAt: (session && Number.isFinite(session.metadataUpdatedAt)) ? session.metadataUpdatedAt : null,
@@ -657,13 +668,19 @@ function buildSessionSnapshot(sessions, options = {}) {
     }));
   }
 
-  const dashboardEntries = entries.slice().sort(sessionUpdatedAtComparator);
+  const activityEntries = entries.slice().sort(sessionUpdatedAtComparator);
+  const dashboardEntries = entries.slice().sort(sessionDashboardComparator);
   const menuEntries = entries.slice().sort((a, b) => sessionMenuComparator(a, b, options.statePriority));
   const orderedIds = dashboardEntries.map((entry) => entry.id);
   const menuOrderedIds = menuEntries.map((entry) => entry.id);
   const hudEntries = dashboardEntries.filter((entry) =>
     !entry.headless && entry.state !== "sleeping" && !entry.hiddenFromHud && !entry.hudHiddenByPreference
   );
+  // The summary's "last session" still follows live activity even though
+  // CodeBuddy list positions stay fixed while those tasks alternate tools.
+  const lastHudSession = activityEntries.find(entry =>
+    !entry.headless && entry.state !== "sleeping" && !entry.hiddenFromHud && !entry.hudHiddenByPreference
+  ) || null;
 
   const groupMap = new Map();
   for (const entry of dashboardEntries) {
@@ -684,15 +701,15 @@ function buildSessionSnapshot(sessions, options = {}) {
     groups.push({ host, ids: g.ids, displayHost: g.displayHost });
   }
 
-  const lastSession = dashboardEntries[0] || null;
+  const lastSession = activityEntries[0] || null;
   return {
     sessions: entries,
     groups,
     orderedIds,
     menuOrderedIds,
     hudTotalNonIdle: hudEntries.length,
-    hudLastSessionId: hudEntries.length ? hudEntries[0].id : null,
-    hudLastTitle: hudEntries.length ? hudEntries[0].displayTitle : null,
+    hudLastSessionId: lastHudSession ? lastHudSession.id : null,
+    hudLastTitle: lastHudSession ? lastHudSession.displayTitle : null,
     lastSessionId: lastSession ? lastSession.id : null,
     lastTitle: lastSession ? lastSession.displayTitle : null,
     // Session-independent per-source account quota (src/state-account-quota.js).
@@ -807,6 +824,7 @@ function sessionSnapshotSignature(snapshot) {
       sourcePid: entry.sourcePid,
       wtHwnd: entry.wtHwnd,
       canFocus: entry.canFocus,
+      focusUnavailableReason: entry.focusUnavailableReason,
       canOpenInTerminal: entry.canOpenInTerminal,
       focusTarget: entry.focusTarget,
       headless: entry.headless,

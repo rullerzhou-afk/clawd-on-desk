@@ -75,6 +75,107 @@ describe("PR #1386 follow-up: CodeBuddy IDE session metadata", () => {
   beforeEach(() => { api = require("../src/state")(makeCtx()); });
   afterEach(() => api.cleanup());
 
+  it("broadcasts frontend availability changes without updating activity, order or pending approvals", async () => {
+    const { createSessionFocusRuntime } = require("../src/session-focus-runtime");
+    let runtime, app = null;
+    const broadcasts = [];
+    const pendingPermissions = [{ sessionId: "unrelated", agentId: "claude-code", tool: "Bash" }];
+    const localApi = require("../src/state")(makeCtx({ processKill: () => true, pendingPermissions,
+      getSessionFocusAvailability: entry => runtime?.getAvailability(entry) || null,
+      broadcastSessionSnapshot: snapshot => broadcasts.push(snapshot) }));
+    runtime = createSessionFocusRuntime({ getSessions: () => localApi.sessions, osPlatform: "darwin",
+      findRunningCodeBuddyApp: async () => app,
+      inspectTerminals: async entries => new Map(entries.map(entry => [entry.id, { canFocus: true }])),
+      onChange: () => localApi.emitSessionSnapshot() });
+    try {
+      localApi.updateSession("cb-remote", "working", "PostToolUse", { agentId: "codebuddy",
+        codebuddyClient: "CodeBuddyIDE", host: "CVM", profileId: "cvm", rawSessionId: "remote-conversation" });
+      localApi.updateSession("cb-local", "working", "PostToolUse", { agentId: "codebuddy", sourcePid: 200 });
+      const before = JSON.stringify([...localApi.sessions]);
+      const order = localApi.buildSessionSnapshot().orderedIds;
+      await runtime.refresh();
+      assert.equal(broadcasts.at(-1).sessions.find(entry => entry.id === "cb-remote").canFocus, false);
+      app = { bundlePath: "/Applications/CodeBuddy CN.app", urlScheme: "codebuddycn" };
+      await runtime.refresh();
+      assert.equal(broadcasts.at(-1).sessions.find(entry => entry.id === "cb-remote").canFocus, true);
+      app = null;
+      await runtime.refresh();
+      assert.equal(broadcasts.at(-1).sessions.find(entry => entry.id === "cb-remote").canFocus, false);
+      assert.deepEqual(broadcasts.at(-1).orderedIds, order);
+      assert.equal(JSON.stringify([...localApi.sessions]), before);
+      assert.deepEqual(pendingPermissions, [{ sessionId: "unrelated", agentId: "claude-code", tool: "Bash" }]);
+    } finally { runtime.dispose(); localApi.cleanup(); }
+  });
+
+  it("keeps CodeBuddy list positions fixed across alternating tool and completion events", () => {
+    const baseTime = Date.now();
+    let now = baseTime;
+    const clock = mock.method(Date, "now", () => now);
+    try {
+      const opts = { agentId: "codebuddy", host: "CVM", profileId: "cvm", firstSeenAt: 1 };
+      api.updateSession("cb-old", "thinking", "UserPromptSubmit", { ...opts, sessionTitle: "older task" });
+      now += 1000;
+      api.updateSession("cb-new", "thinking", "UserPromptSubmit", { ...opts, sessionTitle: "newer task" });
+      assert.equal(api.sessions.get("cb-old").firstSeenAt, baseTime, "caller cannot set ordering time");
+      assert.deepEqual(api.buildSessionSnapshot().orderedIds, ["cb-new", "cb-old"]);
+      for (const [state, event] of [["working", "PreToolUse"], ["working", "PostToolUse"],
+        ["attention", "Stop"], ["notification", "Notification"], ["idle", "SessionStart"]]) {
+        now += 1000;
+        api.updateSession("cb-old", state, event, opts);
+        assert.equal(api.sessions.get("cb-old").firstSeenAt, baseTime);
+        assert.equal(api.sessions.get("cb-old").updatedAt, now);
+        assert.deepEqual(api.buildSessionSnapshot().orderedIds, ["cb-new", "cb-old"]);
+      }
+      now += 1000;
+      api.updateSession("cb-new", "working", "PostToolUse", opts);
+      assert.deepEqual(api.buildSessionSnapshot().orderedIds, ["cb-new", "cb-old"]);
+      now += 1000;
+      api.updateSession("cb-new", "sleeping", "SessionEnd", opts);
+      now += 1000;
+      api.updateSession("cb-new", "idle", "SessionStart", opts);
+      assert.equal(api.sessions.get("cb-new").firstSeenAt, now, "retired rows can be observed anew");
+    } finally { clock.mock.restore(); }
+  });
+
+  it("repairs a legacy command-wrapper title without renaming a normal first prompt or native title", () => {
+    const opts = { agentId: "codebuddy", host: "CVM", profileId: "cvm", codebuddyClient: "CLI" };
+    for (const oldTitle of ["<command-name>/model</command-name>", "<local-command-stdout>model changed</local-command-stdout>"]) {
+      api.updateSession("cb-legacy", "thinking", "UserPromptSubmit", opts);
+      const row = api.sessions.get("cb-legacy");
+      row.sessionTitle = oldTitle;
+      row.sessionTitleFromPrompt = true;
+      const firstSeenAt = row.firstSeenAt;
+      api.updateSession("cb-legacy", "working", "PostToolUse", { ...opts,
+        sessionTitle: "who you are?", sessionTitleFromPrompt: true,
+      });
+      assert.equal(api.sessions.get("cb-legacy").sessionTitle, "who you are?");
+      assert.equal(api.sessions.get("cb-legacy").firstSeenAt, firstSeenAt);
+      api.updateSession("cb-legacy", "sleeping", "SessionEnd", opts);
+    }
+    for (const fromPrompt of [true, false]) {
+      api.updateSession("cb-normal", "thinking", "UserPromptSubmit", { ...opts,
+        sessionTitle: "keep this title", sessionTitleFromPrompt: fromPrompt,
+      });
+      api.updateSession("cb-normal", "working", "PostToolUse", { ...opts,
+        sessionTitle: "another question", sessionTitleFromPrompt: true,
+      });
+      assert.equal(api.sessions.get("cb-normal").sessionTitle, "keep this title");
+      api.updateSession("cb-normal", "sleeping", "SessionEnd", opts);
+    }
+  });
+
+  it("does not accept command-wrapper prompt titles from an older CodeBuddy hook", () => {
+    const opts = { agentId: "codebuddy", codebuddyClient: "CLI" };
+    api.updateSession("cb-command", "thinking", "UserPromptSubmit", { ...opts,
+      sessionTitle: "<command-name>/model</command-name>", sessionTitleFromPrompt: true,
+    });
+    assert.equal(api.sessions.get("cb-command").sessionTitle, null);
+    api.updateSession("cb-command", "thinking", "UserPromptSubmit", { ...opts,
+      sessionTitle: "who you are?", sessionTitleFromPrompt: true,
+    });
+    assert.equal(api.sessions.get("cb-command").sessionTitle, "who you are?");
+  });
+
   it("PR #1386 follow-up: keeps the first prompt title and the IDE client across later events", () => {
     api.updateSession("codebuddy:s1", "thinking", "UserPromptSubmit", {
       agentId: "codebuddy", sourcePid: 12089, cwd: "/tmp/project",

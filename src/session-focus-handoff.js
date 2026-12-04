@@ -4,6 +4,7 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { discoverDshDesktopSync } = require("../hooks/dsh-install");
 const { CODEBUDDY_URL_SCHEME_RE } = require("./process-app-focus");
+const { CODEBUDDY_CONVERSATION_ID_RE, isRemoteCodeBuddyIdeSession } = require("./session-focus");
 
 const DSH_DESKTOP_EXE_NAME = "DeepSeek Harness.exe";
 // A GUI launch cannot be proven, but the promise must not hang: a child that
@@ -288,8 +289,6 @@ function collectCodeBuddyPids(focusEntry, platform) {
   return pids;
 }
 
-const CODEBUDDY_CONVERSATION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
-
 // The hook only says "this is an IDE session". The app, its distribution and
 // its route support are verified here, at click time, from the live process.
 // A verified build asks CodeBuddy to open that conversation; otherwise activate
@@ -304,10 +303,12 @@ function focusCodeBuddyIdeTarget({
   focusLog = () => {},
   focusTerminalSession = () => false,
   findApp = () => Promise.resolve(null),
+  findRunningApp = () => Promise.resolve(null),
   openApp = null,
   platform = process.platform,
 } = {}) {
   const id = String(sessionId || (focusEntry && focusEntry.id) || "");
+  const remote = !!(focusEntry && (focusEntry.host || (focusEntry.profileId && focusEntry.profileId !== "local")));
   const context = `source=${requestSource} sid=${id}`;
   // Focus logging writes to a file in production. A diagnostic write failure
   // must never throw out of the click path or change which branch runs.
@@ -319,6 +320,11 @@ function focusCodeBuddyIdeTarget({
     }
   };
   log(`focus request ${context} agent=${(focusEntry && focusEntry.agentId) || "-"} target=codebuddy-ide`);
+
+  if (remote && (!isRemoteCodeBuddyIdeSession(focusEntry) || !["darwin", "win32"].includes(platform))) {
+    log(`focus result branch=none reason=codebuddy-remote-session-unsupported ${context}`);
+    return Promise.resolve();
+  }
 
   const runTerminalFallback = () => Promise.resolve()
     .then(() => focusTerminalSession(focusEntry, id, requestSource))
@@ -333,6 +339,12 @@ function focusCodeBuddyIdeTarget({
 
   const fallBackToTerminal = (reason, err) => {
     const detail = err ? ` error=${sanitizeFocusError(err)}` : "";
+    // Remote process metadata cannot identify a desktop terminal, even if a
+    // stale caller supplies it. Failed remote links remain navigation no-ops.
+    if (remote) {
+      log(`focus result branch=none reason=${reason} ${context}${detail}`);
+      return Promise.resolve();
+    }
     log(`focus result branch=codebuddy-terminal-fallback reason=${reason} ${context}${detail}`);
     return runTerminalFallback();
   };
@@ -351,8 +363,9 @@ function focusCodeBuddyIdeTarget({
     .catch((err) => fallBackToTerminal("codebuddy-app-activation-failed", err)));
 
   return Promise.resolve()
-    .then(() => findApp(collectCodeBuddyPids(focusEntry, platform)))
+    .then(() => remote ? findRunningApp() : findApp(collectCodeBuddyPids(focusEntry, platform)))
     .then((app) => {
+      if (app && app.ambiguous === true) return fallBackToTerminal("codebuddy-app-ambiguous");
       const bundlePath = app && typeof app.bundlePath === "string" ? app.bundlePath : "";
       if (!bundlePath) return fallBackToTerminal("codebuddy-app-not-found");
 
@@ -367,7 +380,9 @@ function focusCodeBuddyIdeTarget({
         && CODEBUDDY_CONVERSATION_ID_RE.test(rawSessionId)
         && shell
         && typeof shell.openExternal === "function";
-      if (!canOpenConversation) return activateApp(bundlePath);
+      if (!canOpenConversation) {
+        return remote ? fallBackToTerminal("codebuddy-conversation-route-unavailable") : activateApp(bundlePath);
+      }
 
       const url = `${scheme}://codebuddy-ide/conversation/open?id=${rawSessionId}`;
       return Promise.resolve()
@@ -377,7 +392,7 @@ function focusCodeBuddyIdeTarget({
         })
         .catch((err) => {
           log(`focus result branch=codebuddy-conversation reason=open-failed ${context} error=${sanitizeFocusError(err)}`);
-          return activateApp(bundlePath);
+          return remote ? fallBackToTerminal("codebuddy-conversation-open-failed") : activateApp(bundlePath);
         });
     })
     .catch((err) => fallBackToTerminal("codebuddy-app-not-found", err));
