@@ -263,7 +263,7 @@ describe("CodeBuddy remote installer", () => {
     assert.equal(fs.readFileSync(settingsPath, "utf8"), original);
   });
 
-  it("does not create ~/.codebuddy on a host without CodeBuddy", (t) => {
+  it("does not create ~/.codebuddy on a host without CodeBuddy", () => {
     // The installer resolves the real home directory when no settingsPath is
     // given, so run it in a child whose HOME is an empty temporary directory.
     const home = makeHome();
@@ -280,8 +280,13 @@ describe("CodeBuddy remote installer", () => {
     for (const key of Object.keys(env)) if (key.startsWith("CLAWD_")) delete env[key];
     Object.assign(env, { CLAWD_REMOTE: "1", CLAWD_SSH_REMOTE: "1", CLAWD_REMOTE_IDENTITY_PATH: path.join(hooksDir, "clawd-remote.json") });
     const result = spawnSync(process.execPath, [path.join(hooksDir, "codebuddy-install.js"), "--remote"], { env, encoding: "utf8" });
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /not found/);
+    if (process.platform === "win32") {
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /not supported on Windows remote hosts/);
+    } else {
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /not found/);
+    }
     assert.equal(fs.existsSync(path.join(home, ".codebuddy")), false);
   });
 

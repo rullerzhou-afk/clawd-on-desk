@@ -61,7 +61,9 @@ const ADAPTERS = [
   { name: "gemini-hook.js", payload: { hook_event_name: "SessionStart", cwd: "D:/repo" }, stdout: null },
   { name: "kimi-hook.js", payload: { hook_event_name: "PreToolUse", session_id: "s-681", cwd: "D:/repo" }, stdout: "" },
   { name: "kiro-hook.js", payload: { hook_event_name: "preToolUse", cwd: "D:/repo" }, stdout: "" },
-  { name: "codebuddy-hook.js", payload: { hook_event_name: "PreToolUse", cwd: "D:/repo" }, stdout: "{}\n" },
+  // CodeBuddy requires a real session id; otherwise the event is ignored
+  // before the resolver and the online vacuity guard cannot exercise it.
+  { name: "codebuddy-hook.js", payload: { hook_event_name: "PreToolUse", session_id: "s-681", cwd: "D:/repo" }, stdout: "{}\n" },
   { name: "antigravity-hook.js", payload: { hook_event_name: "PreToolUse", cwd: "D:/repo" }, stdout: null },
   { name: "qoder-hook.js", payload: { hook_event_name: "PreToolUse", session_id: "s-681", cwd: "D:/repo" }, stdout: null },
   { name: "qoderwork-hook.js", payload: { hook_event_name: "PreToolUse", session_id: "s-681", cwd: "D:/repo" }, stdout: null },
