@@ -127,8 +127,14 @@ function registerPetInteractionIpc(options = {}) {
     disposers.push(() => ipcMain.removeListener(channel, listener));
   }
 
+  function handle(channel, handler) {
+    ipcMain.handle(channel, handler);
+    disposers.push(() => ipcMain.removeHandler(channel));
+  }
+
   on("show-context-menu", showContextMenu);
-  on("drag-move", () => {
+  // invoke, not send: the reply is the hit renderer's backpressure signal.
+  handle("drag-move", () => {
     moveWindowForDrag();
     // Positions during the drag measure the throw on release.
     recordGravityDragSample();

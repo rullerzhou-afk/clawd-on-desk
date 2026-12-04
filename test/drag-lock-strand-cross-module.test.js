@@ -114,6 +114,8 @@ class FakeIpcMain {
   removeListener(channel, listener) {
     if (this.listeners.get(channel) === listener) this.listeners.delete(channel);
   }
+  handle(channel, handler) { this.listeners.set(channel, handler); }
+  removeHandler(channel) { this.listeners.delete(channel); }
   send(channel, ...args) {
     const listener = this.listeners.get(channel);
     assert.strictEqual(typeof listener, "function", `missing IPC listener ${channel}`);
@@ -185,7 +187,7 @@ function createMainSide(overrides = {}) {
   });
 
   // Bridge the renderer's outbound calls into the real IPC layer, exactly like
-  // preload-hit.js does over ipcRenderer.send.
+  // preload-hit.js does over ipcRenderer.send / invoke.
   const originalPush = renderer.apiCalls.push.bind(renderer.apiCalls);
   renderer.apiCalls.push = (...entries) => {
     for (const [name, arg] of entries) {
