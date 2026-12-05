@@ -176,7 +176,10 @@
       const top = node("div", "session-top");
       top.append(node("span", "session-title", row.title || row.id), node("span", "badge", row.pendingPermissionIds.length ? "Needs action"
         : row.pendingAttention ? "Needs input" : row.requiresCompletionAck ? "Completion unread" : row.badge || row.effectiveState));
-      const meta = [row.agentName || row.agentId, row.source.displayLabel || "Local", row.folder, row.model,
+      const harnessLabel = row.agentId === "codebuddy" && row.codebuddyClient
+        ? row.codebuddyClient === "CLI" ? "CodeBuddy CLI" : row.codebuddyClient === "CodeBuddyIDE" ? "CodeBuddy IDE" : "CodeBuddy · " + row.codebuddyClient
+        : row.agentName || row.agentId;
+      const meta = [harnessLabel, row.effectiveState || row.state, row.source.displayLabel || "Local", row.folder, row.model,
         row.contextUsage?.percent !== undefined ? `Context ${row.contextUsage.percent}%` : null,
         row.activeSubagentCount > 0 ? `${row.activeSubagentCount} active subagents` : null, row.lastEvent?.name].filter(Boolean).join(" · ");
       const open = node("button", "secondary", row.focus.type === "terminal" ? "Open terminal" : "Open session");

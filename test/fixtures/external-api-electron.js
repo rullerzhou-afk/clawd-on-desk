@@ -67,6 +67,8 @@ async function main() {
     harness?.permission.externalApi.handleSessionAutomationChanges(changes); state.emitSessionSnapshot({ force: true });
   } });
   harness = await createPermissionIngressHarness({ render: entry => automationCoordinator?.getRecordForEntry(entry)?.mode === "auto-tools", ctxOverrides: { sessions: state.sessions,
+    STATE_SVGS: state.STATE_SVGS,
+    setState: (...args) => state.setState(...args),
     getBubblePolicy: () => ({ enabled: desktopPermissionsEnabled, autoCloseMs: 0 }),
     updateSession: (...args) => state.updateSession(...args),
     maybeStartRemoteApproval: entry => harness.permission.maybeStartRemoteApproval(entry),
@@ -382,6 +384,24 @@ async function main() {
     (async () => {
       const route = new URL(req.url, "http://localhost");
       if (route.pathname === "/exercise") return exercise();
+      if (route.pathname === "/exercise-state-distribution") {
+        for (const key of ["externalApiEnabled", "externalApiFocusEnabled"]) await settings.applyUpdate(key, true);
+        await waitUntil(() => api.getStatus().status === "running", "API did not start");
+        const issued = api.createClient({ name: "State distribution QA", scopes: ["state", "focus"] });
+        assert.equal(issued.status, "ok");
+        fs.writeFileSync(clientTokenPath, JSON.stringify({ token: copiedToken }), { mode: 0o600 });
+        await connectBoard(board, copiedToken);
+        const cli = "qa-state-codebuddy-cli", ide = "qa-state-codebuddy-ide";
+        state.updateSession(cli, "thinking", "UserPromptSubmit", { agentId: "codebuddy", codebuddyClient: "CLI", sessionTitle: "CodeBuddy CLI state", platform: "darwin" });
+        state.updateSession(ide, "working", "PreToolUse", { agentId: "codebuddy", codebuddyClient: "CodeBuddyIDE", sessionTitle: "CodeBuddy IDE state", sourcePid: process.pid });
+        await waitPage(board, "document.querySelector('[data-session-id=qa-state-codebuddy-cli] .meta')?.textContent.includes('CodeBuddy CLI · thinking')", "CLI carrier/state not displayed");
+        await waitPage(board, "document.querySelector('[data-session-id=qa-state-codebuddy-ide] .meta')?.textContent.includes('CodeBuddy IDE · working')", "IDE carrier/state not displayed");
+        await capture(board, "codebuddy-state-390", 390, 844);
+        await capture(board, "codebuddy-state-900", 900, 760);
+        const report = { codebuddyCliLabel: true, codebuddyIdeLabel: true, normalizedStateDisplayed: true, stateAndFocusOnly: true };
+        fs.writeFileSync(path.join(runDir, "state-distribution-ui.json"), JSON.stringify(report, null, 2));
+        return report;
+      }
       if (route.pathname === "/exercise-interactions") return exerciseInteractions();
       if (route.pathname === "/exercise-pet-settings") return exercisePetSettings();
       if (route.pathname === "/meta") return { pid: process.pid, apiPort, hookPort: harness.port,

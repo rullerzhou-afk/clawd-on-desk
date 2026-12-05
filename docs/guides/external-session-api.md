@@ -86,6 +86,7 @@ do not uniquely identify sessions across hosts and profiles.
 | `id / agentId / agentName` | Canonical session and harness identity |
 | `title / folder` | Dashboard title and folder basename |
 | `state / effectiveState / badge / headless` | Shared runtime and presentation state |
+| `platform / codebuddyClient` | Reported platform and CodeBuddy CLI/IDE carrier; absent facts remain `null` |
 | `source` | Local/SSH/WSL type, labels and profile ID |
 | `model / provider / contextUsage` | Known metadata; missing data remains `null` |
 | `activeSubagentCount / pendingAttention` | Shared count/input marker; unsupported or unknown is `null` |
@@ -99,6 +100,38 @@ do not uniquely identify sessions across hosts and profiles.
 Harness records contain `id / name / state / sessionIds / pendingCount`. The
 shared priority resolver excludes headless sessions; authorized pending interaction
 presents notification for the harness. This does not change the desktop state.
+
+### Harness state coverage
+
+State distribution accepts every harness already present in the shared Dashboard
+snapshot, including CodeBuddy CLI and IDE 5.x. It does not add hooks, collect
+missing metadata, reinterpret raw events or extend a harness's interaction policy.
+For CodeBuddy, `codebuddyClient` preserves the observed `CLI` or `CodeBuddyIDE`
+marker; the example labels those rows separately. Local, SSH and WSL sessions keep
+their existing canonical IDs and source/profile labels.
+
+The CodeBuddy adapter already reports SessionStart, UserPromptSubmit, PreToolUse,
+PostToolUse, Stop, Notification and PreCompact through command hooks, and ordinary
+PermissionRequest through its existing HTTP route. The API forwards the resulting
+snapshot and its last eight accepted events. One-shot visuals can leave the stored
+session idle: after Stop, for example, `state: idle`, `badge: done` and
+`lastEvent.name: Stop` are distinct facts. The API preserves them. A received
+SessionEnd removes the session; a missing upstream end event retains the existing
+process/timeout cleanup behavior.
+
+| Harness group | State distribution | Validation for this interface |
+| --- | --- | --- |
+| CodeBuddy CLI | Existing states, titles, client marker, sources and lifecycle snapshots | Real macOS CLI with a deterministic local provider: start, prompt, tool/result and completion; end/removal and reconnect through protocol fixtures |
+| CodeBuddy IDE 5.x | Same projection, with `codebuddyClient: CodeBuddyIDE` | Native-shaped events and actual Electron example rendering; fresh IDE end-to-end not tested |
+| CodeBuddy Remote SSH / WSL | Existing source/profile identity and normalized state | Protocol fixtures; live remote harness not tested in this PR, deployment remains #1454 |
+| Claude Code | Existing states and metadata | Real CLI with a deterministic local provider in the earlier interface smoke, plus protocol fixtures |
+| Codex, DeepSeek Harness, Copilot, Gemini, Antigravity, Cursor, Kiro CLI/IDE/Crew, Kimi, Qwen, ZCode, CodeWhale, OpenCode, MiMo, Pi, OMP, OpenClaw, Hermes, Qoder, Reasonix, QoderWork, QwenWork, WorkBuddy, TraeCode, Grok Build and MiniMax | Existing Dashboard states, with only known metadata | Projection contracts for all registered harnesses; real harnesses not tested for this interface |
+
+The projection contract checks every registered harness and its declared states.
+This verifies state transport, not native event availability or new control
+support. Unsupported question/plan/trust actions remain unavailable; CodeBuddy
+questions and plans continue in its native UI. Model/context metadata not already
+in a session stays `null`, and no transcript reader or background polling is added.
 
 Records in `permissions` have `requestId / sessionId / agentId / toolName`,
 a best-effort-redacted `summary`, folder basename, creation time, route-owned
@@ -443,6 +476,9 @@ Its loopback-only fixture controller has `/exercise` for baseline clients/UI and
 `/exercise-interactions` for answers, draft preservation, plan feedback and
 two-step grant/revocation. Trust UI testing uses a clearly labeled synthetic
 official Codex payload through the real route/coordinator.
+`/exercise-state-distribution` creates a state/focus-only client and verifies
+CodeBuddy CLI/IDE labels and stored states in the real example at narrow and wide
+sizes; it does not run the IDE or enable additional interaction types.
 
 `scripts/manual/external-api-native-claude.js` uses the actual Claude Code CLI
 against a deterministic loopback Anthropic provider, with a new private CLI

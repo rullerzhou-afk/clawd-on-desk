@@ -58,6 +58,8 @@ function projectExternalSessions(snapshot = {}, permissions = [], policy = {}, s
       requiresCompletionAck: row.requiresCompletionAck === true,
       planProgress: row.agentId === "codex" ? normalizePlanProgress(row.planProgress) : null,
       headless: row.headless === true,
+      platform: text(row.platform, 40),
+      codebuddyClient: row.agentId === "codebuddy" ? text(row.codebuddyClient, 64) : null,
       source: {
         type: text(row.sourceType, 40) || "local",
         label: text(row.sourceLabel),
