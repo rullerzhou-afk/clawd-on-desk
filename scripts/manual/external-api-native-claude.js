@@ -28,8 +28,10 @@ async function main() {
   const info = JSON.parse(fs.readFileSync(path.join(fixtureDir, "fixture-info.json"), "utf8"));
   const runDir = fs.mkdtempSync(path.join(fixtureDir, "native-claude-"));
   const token = JSON.parse(fs.readFileSync(info.clientTokenPath || info.tokenPath, "utf8")).token;
+  const interactionSmoke = process.env.CLAWD_EXTERNAL_API_INTERACTION_SMOKE === "1";
   const report = { harness: "Claude Code native CLI", provider: "deterministic loopback fixture", realProvider: false,
-    allow: null, deny: null, completion: false, events: [] };
+    allow: null, deny: null, completion: false, events: [], interactionSmoke,
+    questionAnswered: false, planFeedback: false, planAccepted: false, answerObservedByNative: false, feedbackObservedByNative: false };
   const workdir = path.join(runDir, "native-claude-workspace"); fs.mkdirSync(workdir, { recursive: true });
   const proofPaths = [path.join(workdir, "allow-proof.txt"), path.join(workdir, "deny-proof.txt")];
   assert.ok(proofPaths.every(file => !fs.existsSync(file)), "use a fresh directory for native smoke");
@@ -38,6 +40,7 @@ async function main() {
   let nativeSessionId = null;
   let approvals = 0;
   let modelCalls = 0;
+  let planReplies = 0, interactionStage = 0;
   const client = new ExternalSessionClient({ url: `ws://127.0.0.1:${info.apiPort}/api/v1/ws`, token, WebSocket,
     onState(state) {
       if (!state) return;
@@ -47,7 +50,26 @@ async function main() {
         if (first?.sessionId) nativeSessionId = makeSessionKey({ rawSessionId: first.sessionId });
       }
       for (const permission of state.permissions) {
-        if (permission.sessionId !== nativeSessionId || permission.toolName !== "Bash" || submitted.has(permission.requestId)) continue;
+        if (permission.sessionId !== nativeSessionId || submitted.has(permission.requestId)) continue;
+        if (interactionSmoke && permission.kind === "human-question" && permission.actions.includes("answer")) {
+          submitted.add(permission.requestId);
+          const answers = Object.fromEntries(permission.questions.map((question, index) => [question.id,
+            { optionIds: question.multiSelect ? question.options.map(option => option.id) : [question.options[0].id],
+              ...(index === 1 && question.allowOther ? { other: "Native custom answer" } : {}) }]));
+          client.command("permission.answer", { requestId: permission.requestId, answers }).then(result => {
+            report.questionAnswered = result.status === "applied";
+          }).catch(error => { report.error = error.message; });
+          continue;
+        }
+        if (interactionSmoke && permission.kind === "plan-review") {
+          submitted.add(permission.requestId); const feedback = planReplies++ === 0;
+          client.command("permission.reviewPlan", { requestId: permission.requestId, decision: feedback ? "feedback" : "accept",
+            ...(feedback ? { feedback: "Native plan revision verified." } : {}) }).then(result => {
+            if (feedback) report.planFeedback = result.status === "applied"; else report.planAccepted = result.status === "applied";
+          }).catch(error => { report.error = error.message; });
+          continue;
+        }
+        if (permission.toolName !== "Bash") continue;
         submitted.add(permission.requestId);
         const decision = approvals++ === 0 ? "allow" : "deny";
         client.command("permission.decide", { requestId: permission.requestId, decision }).then(result => {
@@ -68,12 +90,26 @@ async function main() {
         .filter(block => block.type === "tool_result").map(block => block.tool_use_id);
       // Native startup/title requests can precede the main turn. Determine
       // phase from that turn's real tool results rather than request count.
-      const phase = resultIds.includes("toolu_native_1") ? 2 : resultIds.includes("toolu_native_0") ? 1 : 0;
-      const offersBash = Array.isArray(input.tools) && input.tools.some(tool => tool.name === "Bash");
-      const command = phase === 0 ? `printf 'external-allow-ok\n' > '${proofPaths[0]}'` : `printf 'must-not-execute\n' > '${proofPaths[1]}'`;
-      const block = offersBash && phase < 2 ? { type: "tool_use", id: `toolu_native_${phase}`, name: "Bash",
-        input: { command, description: phase === 0 ? "Create the isolated Allow proof file" : "Create the isolated Deny proof file" } }
+      for (const id of resultIds) if (/^toolu_interaction_[0-4]$/.test(id)) interactionStage = Math.max(interactionStage, Number(id.at(-1)) + 1);
+      const phase = interactionSmoke ? interactionStage : resultIds.includes("toolu_native_1") ? 2 : resultIds.includes("toolu_native_0") ? 1 : 0;
+      const offersTools = Array.isArray(input.tools) && input.tools.some(tool => ["Bash", "AskUserQuestion", "ExitPlanMode"].includes(tool.name));
+      const serializedMessages = JSON.stringify(input.messages || []);
+      if (interactionSmoke && resultIds.includes("toolu_interaction_0") && serializedMessages.includes("中文") && serializedMessages.includes("Native custom answer")) report.answerObservedByNative = true;
+      if (interactionSmoke && serializedMessages.includes("Native plan revision verified.")) report.feedbackObservedByNative = true;
+      const bashPhase = interactionSmoke ? phase - 3 : phase;
+      const command = bashPhase === 0 ? `printf 'external-allow-ok\n' > '${proofPaths[0]}'` : `printf 'must-not-execute\n' > '${proofPaths[1]}'`;
+      let block = offersTools && (interactionSmoke ? phase >= 3 && phase < 5 : phase < 2) ? { type: "tool_use", id: interactionSmoke ? `toolu_interaction_${phase}` : `toolu_native_${phase}`, name: "Bash",
+        input: { command, description: bashPhase === 0 ? "Create the isolated Allow proof file" : "Create the isolated Deny proof file" } }
         : { type: "text", text: "Native Clawd API smoke complete." };
+      if (interactionSmoke && offersTools && phase === 0) block = { type: "tool_use", id: "toolu_interaction_0", name: "AskUserQuestion",
+        input: { questions: [
+          { header: "Language", question: "Which language should the fixture use?", multiSelect: false,
+            options: [{ label: "中文", description: "Chinese" }, { label: "English", description: "English" }] },
+          { header: "Checks", question: "Which checks should run?", multiSelect: true,
+            options: [{ label: "Unit", description: "Unit tests" }, { label: "UI", description: "UI tests" }] },
+        ] } };
+      if (interactionSmoke && offersTools && (phase === 1 || phase === 2)) block = { type: "tool_use", id: `toolu_interaction_${phase}`, name: "ExitPlanMode",
+        input: { allowedPrompts: [{ tool: "Bash", prompt: "run isolated fixture checks" }], plan: "# Native plan\n\nRun the local Allow and Deny proof commands." } };
       const stopReason = block.type === "tool_use" ? "tool_use" : "end_turn";
       const message = { id: `msg_native_${phase}`, type: "message", role: "assistant", model: "claude-sonnet-4-5-20250929",
         content: [block], stop_reason: stopReason, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 30 } };
@@ -119,7 +155,7 @@ const r=http.request({host:'127.0.0.1',port:${info.hookPort},path:'/state',metho
       enabledMcpjsonServers: [], disabledMcpjsonServers: [], hasTrustDialogAccepted: true } },
   }));
   const args = [binary, "--setting-sources", "", "--settings", configFile, "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
-    "--disable-slash-commands", "--tools", "Bash", "--model", "claude-sonnet-4-5-20250929", "--permission-mode", "manual",
+    "--disable-slash-commands", "--tools", interactionSmoke ? "Bash,AskUserQuestion,ExitPlanMode" : "Bash", "--model", "claude-sonnet-4-5-20250929", "--permission-mode", interactionSmoke ? "plan" : "manual",
     "Execute the two isolated smoke commands supplied by the server, then stop."];
   const env = { ...process.env, ANTHROPIC_BASE_URL: `http://127.0.0.1:${model.address().port}`, ANTHROPIC_API_KEY: "sk-local-fixture-only",
     CLAUDE_CONFIG_DIR: configDir, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1", DISABLE_AUTOUPDATER: "1" };
@@ -166,6 +202,10 @@ sys.exit(p.wait())
       return report.events.some(event => event.event === "Stop");
     }, "native Claude did not complete; inspect terminal evidence", 600000);
     assert.equal(approvals, 2); assert.equal(report.allow?.commandStatus, "applied"); assert.equal(report.deny?.commandStatus, "applied");
+    if (interactionSmoke) {
+      assert.equal(report.questionAnswered, true); assert.equal(report.planFeedback, true); assert.equal(report.planAccepted, true);
+      assert.equal(report.answerObservedByNative, true); assert.equal(report.feedbackObservedByNative, true);
+    }
     assert.equal(fs.readFileSync(proofPaths[0], "utf8"), "external-allow-ok\n"); assert.ok(!fs.existsSync(proofPaths[1]));
     report.allow.fileCreated = true; report.deny.fileAbsent = true; report.completion = true;
     if (process.env.CLAWD_NATIVE_CLAUDE_HOLD === "1") {
@@ -181,6 +221,7 @@ sys.exit(p.wait())
     client.close(); model.closeAllConnections(); await new Promise(resolve => model.close(resolve));
     control.close(); out.end(); fs.writeFileSync(path.join(runDir, "native-claude-smoke.json"), JSON.stringify(report, null, 2));
   }
-  console.log(JSON.stringify({ status: "passed", harness: report.harness, realProvider: false, allow: true, deny: true }));
+  console.log(JSON.stringify({ status: "passed", harness: report.harness, realProvider: false, allow: true, deny: true,
+    interactionSmoke, questionAnswered: report.questionAnswered, planFeedback: report.planFeedback, planAccepted: report.planAccepted }));
 }
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

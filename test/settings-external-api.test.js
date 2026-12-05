@@ -19,7 +19,8 @@ test("External API settings validate and persist separately from Mobile credenti
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const prefsPath = path.join(directory, "prefs.json");
   const controller = createSettingsController({ prefsPath });
-  for (const key of ["externalApiEnabled", "externalApiLanEnabled", "externalApiFocusEnabled", "externalApiApprovalEnabled"]) {
+  for (const key of ["externalApiEnabled", "externalApiLanEnabled", "externalApiFocusEnabled", "externalApiApprovalEnabled",
+    "externalApiAnswerEnabled", "externalApiPlanReviewEnabled", "externalApiSessionTrustEnabled"]) {
     assert.equal(controller.get(key), false);
     assert.equal((await controller.applyUpdate(key, true)).status, "ok");
     assert.equal((await controller.applyUpdate(key, "true")).status, "error");

@@ -51,10 +51,11 @@ async function createPermissionIngressHarness({
   for (const key of ["pendingPermissions", "PASSTHROUGH_TOOLS", "addPendingPermission",
     "removePendingPermission", "resolvePermissionEntry", "sendPermissionResponse", "syncPermissionBubbleContent",
     "wouldAutoAllowPermission", "queueCodexRemoteFallbackForEntry",
-    "syncPermissionShortcuts"]) ctx[key] = permission[key];
+    "syncPermissionShortcuts", "trackExternalInteraction"]) ctx[key] = permission[key];
+  if (typeof ctxOverrides.trackExternalInteraction === "function") ctx.trackExternalInteraction = ctxOverrides.trackExternalInteraction;
   ctx.showPermissionBubble = (entry) => {
     if (showPermissionBubbleThrows) throw new Error("test bubble creation failure");
-    if (render) permission.showPermissionBubble(entry);
+    if (typeof render === "function" ? render(entry) : render) permission.showPermissionBubble(entry);
     shown.push(entry);
   };
   let server;

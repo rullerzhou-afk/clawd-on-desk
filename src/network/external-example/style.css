@@ -7,3 +7,15 @@
 .recent-events summary{cursor:pointer}
 .recent-events ol{list-style:none;margin:8px 0 0;padding:0}
 .recent-events .meta{margin:3px 0;font-variant-numeric:tabular-nums}
+
+.answer-form,.plan-feedback-form{display:block;padding:0;border:0;border-radius:0;background:transparent;margin-top:12px}
+.answer-question{border:1px solid var(--line);border-radius:10px;margin:0 0 12px;padding:12px;min-width:0}
+.answer-question legend{font-size:12px;font-weight:600;padding:0 4px}
+.answer-option{display:flex;align-items:flex-start;gap:8px;margin:10px 0;color:var(--text)}
+.answer-option input{width:auto;flex:none;margin:3px 0;accent-color:var(--accent)}
+.answer-option strong,.answer-option .hint{display:block}.answer-option span{min-width:0;overflow-wrap:anywhere}
+.answer-other{display:block;color:var(--muted);margin:12px 0;font-size:12px}
+textarea{display:block;width:100%;padding:10px;margin:6px 0;border:1px solid var(--line);border-radius:8px;font:inherit;font-size:13px;background:var(--bg);color:var(--text);resize:vertical}
+.plan-text{max-height:300px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:13px;line-height:1.7;border:1px solid var(--line);border-radius:8px;padding:12px}
+.trust-dialog{max-width:460px;width:calc(100% - 28px);border:1px solid var(--line);border-radius:16px;padding:22px;background:var(--panel);color:var(--text)}
+.trust-dialog::backdrop{background:rgba(0,0,0,.45)}.trust-dialog .permission-actions{flex-wrap:wrap}

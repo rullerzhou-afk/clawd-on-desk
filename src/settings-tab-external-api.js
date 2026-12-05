@@ -10,6 +10,10 @@
       const pending = document.createElement("p"); pending.textContent = t("externalApiDesc"); return pending;
     }
     const enabled = state.snapshot.externalApiEnabled === true;
+    const scopeKeys = { state: "externalApiScopeState", focus: "externalApiScopeFocus", approve: "externalApiScopeApprove",
+      answer: "externalApiScopeAnswer", plan: "externalApiScopePlan", trust: "externalApiScopeTrust" };
+    const scopePrefs = { focus: "externalApiFocusEnabled", approve: "externalApiApprovalEnabled",
+      answer: "externalApiAnswerEnabled", plan: "externalApiPlanReviewEnabled", trust: "externalApiSessionTrustEnabled" };
     const header = helpers.buildSwitchRow({ key: "externalApiEnabled", labelKey: "externalApiName", descKey: "externalApiDesc" });
     header.querySelector(".switch")?.addEventListener("click", event => event.stopPropagation());
     const body = document.createElement("div");
@@ -21,6 +25,9 @@
       helpers.buildSwitchRow({ key: "externalApiLanEnabled", labelKey: "externalApiLan", descKey: "externalApiLanDesc", disabled: !enabled }),
       helpers.buildSwitchRow({ key: "externalApiFocusEnabled", labelKey: "externalApiFocus", descKey: "externalApiFocusDesc", disabled: !enabled }),
       helpers.buildSwitchRow({ key: "externalApiApprovalEnabled", labelKey: "externalApiApproval", descKey: "externalApiApprovalDesc", disabled: !enabled }),
+      helpers.buildSwitchRow({ key: "externalApiAnswerEnabled", labelKey: "externalApiAnswer", descKey: "externalApiAnswerDesc", disabled: !enabled }),
+      helpers.buildSwitchRow({ key: "externalApiPlanReviewEnabled", labelKey: "externalApiPlanReview", descKey: "externalApiPlanReviewDesc", disabled: !enabled }),
+      helpers.buildSwitchRow({ key: "externalApiSessionTrustEnabled", labelKey: "externalApiSessionTrust", descKey: "externalApiSessionTrustDesc", disabled: !enabled }),
     ];
     for (const row of rows) helpers.attachDescriptionDisclosure(row);
     body.appendChild(helpers.buildDetailGroup(t("externalApiConnection"), rows));
@@ -42,7 +49,7 @@
     const scopes = document.createElement("fieldset"); scopes.className = "external-api-client-scopes";
     const legend = document.createElement("legend"); legend.textContent = t("externalApiClientScopes"); scopes.appendChild(legend);
     const checks = {};
-    for (const [scope, key] of [["state", "externalApiScopeState"], ["focus", "externalApiScopeFocus"], ["approve", "externalApiScopeApprove"]]) {
+    for (const [scope, key] of Object.entries(scopeKeys)) {
       const label = document.createElement("label"); const input = document.createElement("input"); input.type = "checkbox";
       input.name = scope; input.checked = scope === "state"; input.disabled = scope === "state";
       const text = document.createElement("span"); text.textContent = t(key); label.append(input, text); scopes.appendChild(label); checks[scope] = input;
@@ -61,10 +68,10 @@
     function updateSubmit() {
       helpers.setButtonState(submit, { labelKey: editingClient ? "externalApiClientSave" : "externalApiClientCreate",
         disabled: busy || (!editingClient && clientCount >= maxClients), pending: busy });
-      nameInput.disabled = busy; checks.focus.disabled = busy; checks.approve.disabled = busy; cancel.disabled = busy;
+      nameInput.disabled = busy; for (const scope of Object.keys(scopePrefs)) checks[scope].disabled = busy; cancel.disabled = busy;
     }
     function resetEditor() {
-      editingClient = null; nameInput.value = ""; checks.focus.checked = false; checks.approve.checked = false; cancel.hidden = true; updateSubmit();
+      editingClient = null; nameInput.value = ""; for (const scope of Object.keys(scopePrefs)) checks[scope].checked = false; cancel.hidden = true; updateSubmit();
     }
     cancel.addEventListener("click", resetEditor);
     function errorMessage(result) {
@@ -97,7 +104,7 @@
     }
     form.addEventListener("submit", event => {
       event.preventDefault();
-      const selectedScopes = ["state", ...(checks.focus.checked ? ["focus"] : []), ...(checks.approve.checked ? ["approve"] : [])];
+      const selectedScopes = Object.keys(scopeKeys).filter(scope => scope === "state" || checks[scope].checked);
       const payload = { name: nameInput.value.trim(), scopes: selectedScopes };
       if (editingClient) payload.id = editingClient.id;
       void command(editingClient ? "externalApi.updateClient" : "externalApi.createClient", payload,
@@ -109,9 +116,9 @@
       row.element.dataset.clientId = client.id;
       const info = document.createElement("p"); info.className = "row-desc";
       const scopesText = client.scopes.map(scope => {
-        const label = t({ state: "externalApiScopeState", focus: "externalApiScopeFocus", approve: "externalApiScopeApprove" }[scope]);
+        const label = t(scopeKeys[scope]);
         const effective = state.snapshot.externalApiEnabled && (scope === "state"
-          || (scope === "focus" ? state.snapshot.externalApiFocusEnabled : state.snapshot.externalApiApprovalEnabled));
+          || state.snapshot[scopePrefs[scope]] === true);
         return effective ? label : label + " " + t("externalApiScopeInactive");
       }).join(" · ");
       info.textContent = scopesText + " · " + (client.connections > 0
@@ -124,8 +131,9 @@
       row.controlElement.append(edit, rotate, revoke);
       edit.addEventListener("click", () => {
         if (busy) return;
-        editingClient = client; nameInput.value = displayName(client); checks.focus.checked = client.scopes.includes("focus");
-        checks.approve.checked = client.scopes.includes("approve"); cancel.hidden = false; updateSubmit(); nameInput.focus();
+        editingClient = client; nameInput.value = displayName(client);
+        for (const scope of Object.keys(scopePrefs)) checks[scope].checked = client.scopes.includes(scope);
+        cancel.hidden = false; updateSubmit(); nameInput.focus();
       });
       rotate.addEventListener("click", () => void command("externalApi.rotateClientToken", { id: client.id }, "externalApiClientRotated", rotate));
       revoke.addEventListener("click", async () => {

@@ -15,7 +15,7 @@ const DEFAULT_PORT = 23339;
 const COMMAND_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const LIMITS = Object.freeze({
   authTimeoutMs: 5000, heartbeatMs: 30000, clientTimeoutMs: 90000,
-  maxClients: 10, maxPayload: 4096, maxBufferedBytes: 1024 * 1024,
+  maxClients: 10, maxPayload: 64 * 1024, maxBufferedBytes: 1024 * 1024,
   commandsPerMinute: 60, resultCacheSize: 128,
 });
 const EXAMPLE_ROOT = path.join(__dirname, "external-example");
@@ -33,6 +33,9 @@ function normalizeSettings(settings = {}) {
     externalApiLanEnabled: settings.externalApiLanEnabled === true,
     externalApiFocusEnabled: settings.externalApiEnabled === true && settings.externalApiFocusEnabled === true,
     externalApiApprovalEnabled: settings.externalApiEnabled === true && settings.externalApiApprovalEnabled === true,
+    externalApiAnswerEnabled: settings.externalApiEnabled === true && settings.externalApiAnswerEnabled === true,
+    externalApiPlanReviewEnabled: settings.externalApiEnabled === true && settings.externalApiPlanReviewEnabled === true,
+    externalApiSessionTrustEnabled: settings.externalApiEnabled === true && settings.externalApiSessionTrustEnabled === true,
     externalApiPort: Number.isInteger(settings.externalApiPort) && settings.externalApiPort >= 1
       && settings.externalApiPort <= 65535 ? settings.externalApiPort : DEFAULT_PORT,
   };
@@ -80,10 +83,28 @@ function createExternalSessionApi(options = {}) {
   }
 
   function updateClientCount() {
-    // A read-only watcher cannot keep a remote-only approval waiting.
-    const allowed = policy().externalApiApprovalEnabled;
-    permissionApi?.setConnectedClientCount(Array.from(peers).filter(peer => peer.authenticated
-      && allowed && peer.client.scopes.includes("approve")).length);
+    // Per-request scope availability lives in the permission owner. An answer
+    // client must not retain a tool approval, nor a viewer a pending question.
+    permissionApi?.setConnections(Array.from(peers).filter(peer => peer.authenticated).map(peer => ({
+      connectionId: peer.connectionId, clientId: peer.client.id, scopes: peer.client.scopes,
+    })));
+  }
+
+  function interactionCapabilities() {
+    const current = policy();
+    return { approve: current.externalApiApprovalEnabled, answer: current.externalApiAnswerEnabled,
+      plan: current.externalApiPlanReviewEnabled, trust: current.externalApiSessionTrustEnabled };
+  }
+
+  function syncTrustClients() {
+    let ids = [];
+    try { if (policy().externalApiSessionTrustEnabled) ids = clientStore.list().filter(client => client.scopes.includes("trust")).map(client => client.id); } catch {}
+    permissionApi?.syncTrustClients(ids);
+  }
+
+  function peerProjection(peer, snapshot, permissions) {
+    return { ...projectExternalSessions(snapshot, permissions, policy(), peer.client.scopes,
+      permissionApi?.snapshotGrants(peer.client.id) || []), client: peer.client };
   }
 
   function revalidatePeer(peer) {
@@ -138,7 +159,7 @@ function createExternalSessionApi(options = {}) {
       const permissions = permissionApi?.snapshot() || [];
       for (const peer of peers) {
         if (!revalidatePeer(peer)) continue;
-        const next = { ...projectExternalSessions(source, permissions, policy(), peer.client.scopes), client: peer.client };
+        const next = peerProjection(peer, source, permissions);
         if (!peer.view) continue; // Initial snapshot has not been sent yet.
         const delta = diffExternalSnapshots(peer.view, next);
         peer.view = next;
@@ -163,6 +184,7 @@ function createExternalSessionApi(options = {}) {
     // Dashboard read must not retain revoked sockets or phantom reviewers.
     for (const peer of peers) revalidatePeer(peer);
     updateClientCount();
+    syncTrustClients();
     refreshView();
   });
 
@@ -171,7 +193,7 @@ function createExternalSessionApi(options = {}) {
       status, errorCode, port: actualPort, host: boundHost, clients: clientCount(),
       lanAddresses: boundHost === "0.0.0.0" ? lanAddresses() : [],
       wsPath: WS_PATH, examplePath: "/api/v1/example/",
-      capabilities: { focus: policy().externalApiFocusEnabled, approve: policy().externalApiApprovalEnabled },
+      capabilities: { focus: policy().externalApiFocusEnabled, ...interactionCapabilities() },
     };
   }
 
@@ -211,6 +233,17 @@ function createExternalSessionApi(options = {}) {
         && message.args.requestId.length > 0 && message.args.requestId.length <= 64
         && ["allow", "deny"].includes(message.args.decision) ? null : "invalid";
     }
+    const args = message.args;
+    const requestId = args && typeof args.requestId === "string" && args.requestId.length > 0 && args.requestId.length <= 64;
+    if (message.name === "permission.answer") return requestId && exactKeys(args, ["requestId", "answers"]) ? null : "invalid";
+    if (message.name === "permission.reviewPlan") return requestId
+      && ((args.decision === "accept" && exactKeys(args, ["requestId", "decision"]))
+        || (args.decision === "feedback" && typeof args.feedback === "string" && exactKeys(args, ["requestId", "decision", "feedback"]))) ? null : "invalid";
+    if (message.name === "permission.beginSessionTrust") return requestId && exactKeys(args, ["requestId"]) ? null : "invalid";
+    if (message.name === "permission.confirmSessionTrust") return requestId && exactKeys(args, ["requestId", "confirmationId"])
+      && typeof args.confirmationId === "string" && args.confirmationId.length <= 64 ? null : "invalid";
+    if (message.name === "permission.revokeSessionTrust") return exactKeys(args, ["grantId"])
+      && typeof args.grantId === "string" && args.grantId.length > 0 && args.grantId.length <= 64 ? null : "invalid";
     return "unsupported";
   }
 
@@ -219,9 +252,25 @@ function createExternalSessionApi(options = {}) {
     if (rejected) return { status: rejected };
     const livePolicy = policy();
     if (!revalidatePeer(peer) || !livePolicy.externalApiEnabled) return { status: "forbidden" };
+    const context = { connectionId: peer.connectionId, clientId: peer.client.id };
     if (message.name === "permission.decide") {
       if (!livePolicy.externalApiApprovalEnabled || !peer.client.scopes.includes("approve") || !permissionApi) return { status: "forbidden" };
-      return permissionApi.decide(message.args.requestId, message.args.decision);
+      return permissionApi.submit(message.args.requestId, message.args.decision, null, context);
+    }
+    const commandScope = { "permission.answer": "answer", "permission.reviewPlan": "plan",
+      "permission.beginSessionTrust": "trust", "permission.confirmSessionTrust": "trust", "permission.revokeSessionTrust": "trust" }[message.name];
+    if (commandScope) {
+      if (!interactionCapabilities()[commandScope] || !peer.client.scopes.includes(commandScope) || !permissionApi) return { status: "forbidden" };
+      const args = message.args;
+      if (message.name === "permission.answer") return permissionApi.submit(args.requestId, "answer", args.answers, context);
+      if (message.name === "permission.reviewPlan") return permissionApi.submit(args.requestId,
+        args.decision === "accept" ? "plan-accept" : "plan-feedback", args.feedback, context);
+      if (message.name === "permission.beginSessionTrust") return permissionApi.beginSessionTrust(args.requestId, context, {
+        title: options.translate?.("sessionAutomationConfirmTitle") || "Trust this session for ordinary tools?",
+        detail: options.translate?.("sessionAutomationConfirmDetail") || "Allow the current request and enable Auto tools for this live session. Future eligible tool requests may run without asking. Questions, plan review and safety holds retain their own rules. You can revoke this session grant here or in Dashboard; it also ends with the session or Clawd restart.",
+      });
+      if (message.name === "permission.confirmSessionTrust") return permissionApi.confirmSessionTrust(args.requestId, args.confirmationId, context);
+      return permissionApi.revokeSessionTrust(args.grantId, context);
     }
     if (!livePolicy.externalApiFocusEnabled || !peer.client.scopes.includes("focus")) return { status: "forbidden" };
     const snapshot = getSessionSnapshot();
@@ -257,7 +306,7 @@ function createExternalSessionApi(options = {}) {
       peer.credentialHash = principal.credentialHash;
       peer.authenticated = true;
       try {
-        peer.view = { ...projectExternalSessions(getSessionSnapshot(), permissionApi?.snapshot() || [], policy(), peer.client.scopes), client: peer.client };
+        peer.view = peerProjection(peer, getSessionSnapshot(), permissionApi?.snapshot() || []);
       } catch { closePeer(peer, 1011, "Snapshot unavailable"); return; }
       if (!send(peer, "ready", { client: peer.client, capabilities: peer.view.capabilities })) return;
       if (!send(peer, "snapshot", peer.view)) return;
@@ -286,6 +335,7 @@ function createExternalSessionApi(options = {}) {
   function accept(ws) {
     const peer = { ws, authenticated: false, revision: accessRevision, lastPong: Date.now(),
       client: null, credentialHash: null, seq: 0, view: null,
+      connectionId: crypto.randomUUID(),
       results: new Map(), rateStart: Date.now(), rateCount: 0 };
     peers.add(peer);
     peer.authTimer = setTimeout(() => closePeer(peer, 1008, "Authentication timed out"), limits.authTimeoutMs);
@@ -375,7 +425,8 @@ function createExternalSessionApi(options = {}) {
   function reconcile(settings) {
     desired = normalizeSettings(settings);
     const requested = desired;
-    permissionApi?.setEnabled(requested.externalApiApprovalEnabled);
+    permissionApi?.setCapabilities(interactionCapabilities());
+    syncTrustClients();
     updateClientCount();
     if (!requested.externalApiEnabled || (server && (
       boundHost !== (requested.externalApiLanEnabled ? "0.0.0.0" : "127.0.0.1")
@@ -411,7 +462,7 @@ function createExternalSessionApi(options = {}) {
       return credentialResult(() => clientStore.revoke(payload));
     },
     async cleanup() {
-      disposed = true; unsubscribe?.(); unsubscribeClients?.(); permissionApi?.setEnabled(false);
+      disposed = true; unsubscribe?.(); unsubscribeClients?.(); permissionApi?.setCapabilities({});
       await reconcile({ externalApiEnabled: false });
     },
   });

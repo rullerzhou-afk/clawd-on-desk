@@ -2290,6 +2290,9 @@ const _permCtx = {
     ),
   canOfferSessionTrust: (entry) =>
     !!(sessionAutomationCoordinator && sessionAutomationCoordinator.canOfferSessionTrust(entry)),
+  getExternalSessionTrustRecord: (entry) => sessionAutomationCoordinator?.getRecordForEntry(entry) || null,
+  grantExternalSessionTrust: (entry, proof) => sessionAutomationCoordinator?.applyExternallyConfirmedEntryTrust(entry, proof) || { status: "unavailable" },
+  revokeExternalSessionTrust: (grantId) => sessionAutomationCoordinator?.revokeRemoteGrant({ grantId }) || { status: "unavailable" },
   translate: (key) => translate(key),
   canOfferRemoteSessionTrust: (entry, remote) => {
     const client = remote && remote.client;
@@ -2849,6 +2852,7 @@ async function showSessionAutomationWarning(entry) {
 
 sessionAutomationStore = createSessionAutomationStore({
   onChange: (changes) => {
+    try { _perm.externalApi.handleSessionAutomationChanges(changes); } catch {}
     try { _state.emitSessionSnapshot({ force: true }); } catch {}
     for (const client of [telegramNativeRunner, feishuApprovalClient]) {
       if (client && typeof client.handleSessionAutomationChanges === "function") {
@@ -3387,6 +3391,7 @@ const _serverCtx = {
   // read live so every queued hook task sees the current list.
   getClaudeConfigDirs: _getClaudeConfigDirEntries,
   isAgentPermissionsEnabled: (agentId) => _runtimeAgentGate.isAgentPermissionsEnabled(agentId),
+  trackExternalInteraction: (entry) => _perm.trackExternalInteraction(entry),
   notifyCodexRemoteFallback: (payload) => (
     _codexRemoteFallbackNotice ? _codexRemoteFallbackNotice.notify(payload) : false
   ),
@@ -3492,6 +3497,7 @@ function ensureExternalSessionApi() {
       ],
     }),
     copyToken: (token) => clipboard.writeText(token),
+    translate: (key) => translate(key),
     getSettings: () => _settingsController.getSnapshot(),
     getSessionSnapshot: () => _state.buildSessionSnapshot(),
     permissionApi: _perm.externalApi,

@@ -7,6 +7,8 @@
   let selectedId = null;
   let data = null;
   const expandedSessions = new Set();
+  const drafts = new Map();
+  let pendingTrust = null;
   byId("endpoint").value = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/v1/ws`;
 
   function node(tag, className, text) {
@@ -17,13 +19,127 @@
   }
 
   function feedback(text) { byId("feedback").textContent = text; }
-  async function command(name, args) {
+  async function command(name, args, quiet = false) {
     try {
       const result = await client.command(name, args);
-      const messages = { dispatched: "Jump dispatched to the host.", applied: "Decision sent.", resolved: "This request has already ended.",
+      const messages = { dispatched: "Jump dispatched to the host.", applied: "Decision sent.", submitted: "Answer submitted; waiting for the native harness to confirm it.",
+        already_active: "This session is already trusted. Manage the existing grant in Dashboard.",
+        invalid: "Complete every answer or feedback field using the displayed choices.",
+        invalid_confirmation: "This confirmation expired or no longer belongs to this connection. Start again.",
+        stale: "The session automation setting changed. Review it again before confirming.", resolved: "This request has already ended.",
         forbidden: "This client needs the capability and its global switch enabled in Clawd Settings.", unavailable: "This action is currently unavailable.", not_found: "The session is no longer live." };
-      feedback(messages[result.status] || result.status);
-    } catch (error) { feedback(error.message); }
+      if (!quiet) feedback(messages[result.status] || result.status);
+      return result;
+    } catch (error) { feedback(error.message); return null; }
+  }
+
+  function dismissTrust() {
+    if (!pendingTrust) return;
+    clearTimeout(pendingTrust.timer); pendingTrust.dialog.close(); pendingTrust.dialog.remove(); pendingTrust = null;
+  }
+  async function startTrust(request) {
+    const currentClient = client;
+    const result = await command("permission.beginSessionTrust", { requestId: request.requestId }, true);
+    if (!result || result.status !== "confirmation_required" || client !== currentClient) {
+      if (result) feedback(result.status); return;
+    }
+    if (!data?.permissions.some(record => record.requestId === request.requestId && record.actions.includes("session-trust"))) return;
+    dismissTrust();
+    const dialog = node("dialog", "trust-dialog"); dialog.id = "trust-confirmation";
+    dialog.append(node("h2", "", result.confirmation.title), node("p", "request-summary", result.confirmation.detail));
+    const actions = node("div", "permission-actions");
+    const cancel = node("button", "secondary", "Cancel"); cancel.type = "button";
+    const confirm = node("button", "", "Allow and trust this session"); confirm.type = "button";
+    actions.append(cancel, confirm); dialog.appendChild(actions); document.body.appendChild(dialog);
+    const confirmation = { requestId: request.requestId, confirmationId: result.confirmation.id, dialog, confirming: false };
+    pendingTrust = confirmation;
+    cancel.addEventListener("click", dismissTrust); dialog.addEventListener("cancel", event => { event.preventDefault(); dismissTrust(); });
+    confirm.addEventListener("click", async () => {
+      if (pendingTrust !== confirmation || client !== currentClient) return;
+      confirmation.confirming = true; confirm.disabled = true;
+      await command("permission.confirmSessionTrust", { requestId: request.requestId, confirmationId: result.confirmation.id });
+      dismissTrust();
+    });
+    confirmation.timer = setTimeout(() => { if (pendingTrust === confirmation) { dismissTrust(); feedback("Session trust confirmation expired."); } },
+      Math.max(0, result.confirmation.expiresAt - Date.now()));
+    dialog.showModal(); cancel.focus();
+  }
+
+  function renderQuestion(request, card, draft) {
+    const form = node("form", "answer-form");
+    for (const question of request.questions) {
+      const fieldset = node("fieldset", "answer-question");
+      fieldset.appendChild(node("legend", "", question.header || "Question"));
+      fieldset.appendChild(node("p", "request-summary", question.question));
+      if (question.truncated || question.options.some(option => option.truncated)) fieldset.appendChild(node("p", "hint", "Some text was shortened. Check the original question in your harness before answering."));
+      const answer = draft.answers[question.id] ||= { optionIds: [], other: "" };
+      for (const option of question.options) {
+        const label = node("label", "answer-option");
+        const input = node("input"); input.type = question.multiSelect ? "checkbox" : "radio";
+        input.dataset.controlId = "option_" + question.id + "_" + option.id;
+        input.name = request.requestId + "_" + question.id; input.value = option.id; input.checked = answer.optionIds.includes(option.id);
+        const caption = node("span"); caption.append(node("strong", "", option.label), node("span", "hint", option.description));
+        label.append(input, caption); fieldset.appendChild(label);
+        input.addEventListener("change", () => {
+          answer.optionIds = question.multiSelect
+            ? input.checked ? [...answer.optionIds.filter(id => id !== option.id), option.id] : answer.optionIds.filter(id => id !== option.id)
+            : [option.id];
+          if (!question.multiSelect) { answer.other = ""; const other = fieldset.querySelector("textarea"); if (other) other.value = ""; }
+        });
+      }
+      if (question.allowOther) {
+        const label = node("label", "answer-other", question.options.length ? "Other answer" : "Your answer");
+        const input = node("textarea"); input.maxLength = 4000; input.rows = 2; input.value = answer.other;
+        input.dataset.controlId = "other_" + question.id;
+        label.appendChild(input); fieldset.appendChild(label);
+        input.addEventListener("input", () => {
+          answer.other = input.value;
+          if (!question.multiSelect && answer.other.trim()) { answer.optionIds = []; for (const radio of fieldset.querySelectorAll('input[type="radio"]')) radio.checked = false; }
+        });
+      }
+      form.appendChild(fieldset);
+    }
+    const submit = node("button", "", "Submit answers"); submit.type = "submit";
+    submit.dataset.controlId = "answer_submit";
+    form.appendChild(submit);
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const answers = {};
+      for (const question of request.questions) {
+        const answer = draft.answers[question.id];
+        if (!answer || (!answer.optionIds.length && !answer.other.trim())) { feedback("Answer every question before submitting."); return; }
+        answers[question.id] = { optionIds: [...answer.optionIds], ...(answer.other.trim() ? { other: answer.other } : {}) };
+      }
+      submit.disabled = true; await command("permission.answer", { requestId: request.requestId, answers }); render();
+    });
+    card.appendChild(form);
+  }
+
+  function renderPlan(request, card, draft) {
+    card.appendChild(node("pre", "plan-text", request.plan.text || "This payload has no plan text. Review the plan in your harness before approving."));
+    if (request.plan.truncated) card.appendChild(node("p", "hint", "This plan preview was shortened. Review the complete plan in your harness before approving."));
+    const actions = node("div", "permission-actions");
+    if (request.actions.includes("plan-accept")) {
+      const accept = node("button", "", "Approve plan"); accept.type = "button";
+      accept.dataset.controlId = "plan_accept";
+      accept.addEventListener("click", async () => { accept.disabled = true; await command("permission.reviewPlan", { requestId: request.requestId, decision: "accept" }); render(); });
+      actions.appendChild(accept);
+    }
+    card.appendChild(actions);
+    if (request.actions.includes("plan-feedback")) {
+      const form = node("form", "plan-feedback-form");
+      const label = node("label", "answer-other", "What should change?");
+      const input = node("textarea"); input.rows = 3; input.maxLength = 4000; input.required = true; input.value = draft.feedback;
+      input.dataset.controlId = "plan_feedback";
+      input.addEventListener("input", () => { draft.feedback = input.value; }); label.appendChild(input); form.appendChild(label);
+      const submit = node("button", "secondary", "Request plan changes"); submit.type = "submit"; form.appendChild(submit);
+      submit.dataset.controlId = "plan_submit";
+      form.addEventListener("submit", async event => {
+        event.preventDefault(); if (!input.value.trim()) { feedback("Describe the plan changes before submitting."); return; }
+        submit.disabled = true; await command("permission.reviewPlan", { requestId: request.requestId, decision: "feedback", feedback: input.value }); render();
+      });
+      card.appendChild(form);
+    }
   }
 
   function orderedSessions() {
@@ -32,10 +148,21 @@
   }
 
   function render() {
+    const active = document.activeElement;
+    const activeRequest = active?.closest("[data-request-id]");
+    const focusState = activeRequest && active.dataset.controlId ? {
+      requestId: activeRequest.dataset.requestId, controlId: active.dataset.controlId,
+      start: active.selectionStart, end: active.selectionEnd, direction: active.selectionDirection,
+      scrollTop: active.scrollTop,
+    } : null;
     const sessions = orderedSessions();
     if (!sessions.some(row => row.id === selectedId)) selectedId = sessions[0]?.id || null;
     for (const id of expandedSessions) if (!sessions.some(row => row.id === id)) expandedSessions.delete(id);
-    const allowed = ["Read sessions", ...(data?.capabilities.focus ? ["Open sessions"] : []), ...(data?.capabilities.approve ? ["Approve tools"] : [])];
+    const visibleIds = new Set((data?.permissions || []).map(request => request.requestId));
+    for (const id of drafts.keys()) if (!visibleIds.has(id)) drafts.delete(id);
+    if (pendingTrust && (!visibleIds.has(pendingTrust.requestId) || !data?.capabilities.trust)) dismissTrust();
+    const allowed = ["Read sessions", ...(data?.capabilities.focus ? ["Open sessions"] : []), ...(data?.capabilities.approve ? ["Approve tools"] : []),
+      ...(data?.capabilities.answer ? ["Answer questions"] : []), ...(data?.capabilities.plan ? ["Review plans"] : []), ...(data?.capabilities.trust ? ["Trust sessions"] : [])];
     byId("client-info").textContent = data?.client ? `Connected as ${data.client.name} · ${allowed.join(" · ")}` : "";
     byId("harnesses").replaceChildren(...(data?.harnesses || []).map(harness => node("span", "harness", `${harness.name || harness.id} · ${harness.state} · ${harness.sessionIds.length}`)));
     const sessionNodes = sessions.map(row => {
@@ -47,7 +174,7 @@
         for (const element of byId("sessions").children) element.classList.toggle("selected", element.dataset.sessionId === selectedId);
       });
       const top = node("div", "session-top");
-      top.append(node("span", "session-title", row.title || row.id), node("span", "badge", row.pendingPermissionIds.length ? "Needs approval"
+      top.append(node("span", "session-title", row.title || row.id), node("span", "badge", row.pendingPermissionIds.length ? "Needs action"
         : row.pendingAttention ? "Needs input" : row.requiresCompletionAck ? "Completion unread" : row.badge || row.effectiveState));
       const meta = [row.agentName || row.agentId, row.source.displayLabel || "Local", row.folder, row.model,
         row.contextUsage?.percent !== undefined ? `Context ${row.contextUsage.percent}%` : null,
@@ -81,10 +208,15 @@
     byId("sessions").replaceChildren(...(sessionNodes.length ? sessionNodes : [node("p", "empty", data ? "No live sessions." : "Connect to see live sessions.")]));
     const permissionNodes = (data?.permissions || []).map(request => {
       const card = node("article", "permission");
+      card.dataset.requestId = request.requestId;
       card.append(node("div", "session-title", `${request.agentId} · ${request.toolName}`), node("p", "meta", request.folder), node("p", "request-summary", request.summary));
       for (const notice of request.notices || []) card.appendChild(node("p", "meta", notice));
+      const draft = drafts.get(request.requestId) || { answers: {}, feedback: "" }; drafts.set(request.requestId, draft);
+      if (request.actions.includes("answer")) { renderQuestion(request, card, draft); return card; }
+      if (request.kind === "plan-review") { renderPlan(request, card, draft); return card; }
       const actions = node("div", "permission-actions");
       for (const decision of ["allow", "deny"]) {
+        if (!request.actions.includes(decision)) continue;
         const button = node("button", decision === "deny" ? "secondary" : "", decision === "allow" ? "Allow once" : "Deny");
         button.type = "button"; button.disabled = data?.capabilities.approve !== true || !request.actions.includes(decision);
         button.addEventListener("click", async () => {
@@ -94,9 +226,33 @@
         });
         actions.appendChild(button);
       }
+      if (request.actions.includes("session-trust")) {
+        const trust = node("button", "secondary", "Trust this session…"); trust.type = "button";
+        trust.addEventListener("click", () => startTrust(request)); actions.appendChild(trust);
+      }
       card.appendChild(actions); return card;
     });
-    byId("permissions").replaceChildren(...(permissionNodes.length ? permissionNodes : [node("p", "empty", data?.capabilities.approve ? "No requests." : "This client has no active approval access.")]));
+    byId("permissions").replaceChildren(...(permissionNodes.length ? permissionNodes : [node("p", "empty",
+      ["approve", "answer", "plan", "trust"].some(scope => data?.capabilities[scope]) ? "No requests." : "This client has no active interaction access.")]));
+    const grantNodes = (data?.sessionGrants || []).map(grant => {
+      const card = node("article", "permission"); card.dataset.grantId = grant.id;
+      card.append(node("div", "session-title", grant.title || grant.sessionId), node("p", "meta", "Auto tools · " + grant.agentId));
+      const revoke = node("button", "secondary", "Stop trusting this session"); revoke.type = "button";
+      revoke.addEventListener("click", async () => { revoke.disabled = true; await command("permission.revokeSessionTrust", { grantId: grant.id }); render(); });
+      card.appendChild(revoke); return card;
+    });
+    byId("session-grants").replaceChildren(...(grantNodes.length ? grantNodes : [node("p", "empty", "No active session grants from this client.")]));
+    if (focusState) {
+      const request = Array.from(byId("permissions").children).find(card => card.dataset.requestId === focusState.requestId);
+      const control = request && Array.from(request.querySelectorAll("[data-control-id]")).find(element => element.dataset.controlId === focusState.controlId);
+      if (control && !control.disabled) {
+        control.focus({ preventScroll: true });
+        if (typeof focusState.start === "number" && typeof control.setSelectionRange === "function") {
+          control.setSelectionRange(focusState.start, focusState.end, focusState.direction);
+        }
+        control.scrollTop = focusState.scrollTop;
+      }
+    }
   }
 
   byId("connection").addEventListener("submit", event => {

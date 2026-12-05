@@ -4,6 +4,7 @@ const { normalizeTitle } = require("../state-session-snapshot");
 const { resolveDisplayStateFromSessions } = require("../state-priority");
 const { normalizePlanProgress } = require("../../hooks/codex-plan-progress");
 const { RECENT_EVENT_LIMIT } = require("../state-session-events");
+const { filterExternalInteraction } = require("../external-interaction-wire");
 
 function text(value, maximum = 120) {
   if (typeof value !== "string") return null;
@@ -23,13 +24,16 @@ function contextUsage(value) {
 
 // This is an allowlist projection, never a spread/serialization of the shared
 // Dashboard snapshot (which also carries paths, output and automation grants).
-function projectExternalSessions(snapshot = {}, permissions = [], policy = {}, scopes = ["state", "focus", "approve"]) {
+function projectExternalSessions(snapshot = {}, permissions = [], policy = {}, scopes = ["state", "focus", "approve"], sessionGrants = []) {
   const capabilities = {
     state: true,
     focus: policy.externalApiFocusEnabled === true && scopes.includes("focus"),
     approve: policy.externalApiApprovalEnabled === true && scopes.includes("approve"),
+    answer: policy.externalApiAnswerEnabled === true && scopes.includes("answer"),
+    plan: policy.externalApiPlanReviewEnabled === true && scopes.includes("plan"),
+    trust: policy.externalApiSessionTrustEnabled === true && scopes.includes("trust"),
   };
-  const permissionList = capabilities.approve ? permissions : [];
+  const permissionList = permissions.map(record => filterExternalInteraction(record, capabilities)).filter(Boolean);
   const pendingBySession = new Map();
   for (const record of permissionList) {
     const ids = pendingBySession.get(record.sessionId) || [];
@@ -102,7 +106,8 @@ function projectExternalSessions(snapshot = {}, permissions = [], policy = {}, s
   const ids = new Set(sessions.map(row => row.id));
   const orderedIds = Array.isArray(snapshot.orderedIds)
     ? snapshot.orderedIds.filter(id => ids.has(id)) : Array.from(ids);
-  return { capabilities, sessions, harnesses, permissions: permissionList, orderedIds };
+  return { capabilities, sessions, harnesses, permissions: permissionList,
+    sessionGrants: capabilities.trust ? sessionGrants : [], orderedIds };
 }
 
 function diffExternalSnapshots(previous, next) {
@@ -111,11 +116,11 @@ function diffExternalSnapshots(previous, next) {
   let changed = JSON.stringify(previous.capabilities) !== JSON.stringify(next.capabilities)
     || JSON.stringify(previous.client) !== JSON.stringify(next.client)
     || JSON.stringify(previous.orderedIds) !== JSON.stringify(next.orderedIds);
-  for (const kind of ["sessions", "harnesses", "permissions"]) {
+  for (const kind of ["sessions", "harnesses", "permissions", "sessionGrants"]) {
     const key = kind === "permissions" ? "requestId" : "id";
-    const before = new Map(previous[kind].map(record => [record[key], JSON.stringify(record)]));
-    const afterIds = new Set(next[kind].map(record => record[key]));
-    upsert[kind] = next[kind].filter(record => before.get(record[key]) !== JSON.stringify(record));
+    const before = new Map((previous[kind] || []).map(record => [record[key], JSON.stringify(record)]));
+    const afterIds = new Set((next[kind] || []).map(record => record[key]));
+    upsert[kind] = (next[kind] || []).filter(record => before.get(record[key]) !== JSON.stringify(record));
     removed[kind] = Array.from(before.keys()).filter(id => !afterIds.has(id));
     if (upsert[kind].length || removed[kind].length) changed = true;
   }

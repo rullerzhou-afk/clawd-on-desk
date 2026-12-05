@@ -333,6 +333,18 @@ function createSessionAutomationCoordinator(options = {}) {
     );
   }
 
+  // Main-process sibling seam: an external transport has already displayed
+  // and consumed a request/connection-bound confirmation. It cannot change
+  // the policy or write the store itself. Preserve the original CAS and sweep.
+  function applyExternallyConfirmedEntryTrust(entry, { expectedGrantId, isAuthorized } = {}) {
+    const identity = trustedIdentityFromEntry(entry);
+    if (!identity || typeof isAuthorized !== "function" || isAuthorized() !== true
+      || !canOfferSessionTrust(entry)) return Object.freeze({ status: "unavailable" });
+    const current = store.get(identity);
+    if ((current ? current.grantId : null) !== expectedGrantId) return Object.freeze({ status: "stale" });
+    return applyEntryGrant(entry, identity, expectedGrantId, false);
+  }
+
   async function requestRemoteSessionTrust(entry, remote = {}) {
     const identity = trustedIdentityFromEntry(entry);
     const client = remote.client;
@@ -614,6 +626,7 @@ function createSessionAutomationCoordinator(options = {}) {
     canOfferSessionTrust,
     resolveIfAllowed,
     requestEntryTrust,
+    applyExternallyConfirmedEntryTrust,
     requestRemoteSessionTrust,
     cancelSessionTrustCandidate,
     sweep,

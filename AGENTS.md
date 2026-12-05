@@ -232,8 +232,11 @@ Copilot CLI 同步走 `<COPILOT_HOME 或 ~/.copilot>/hooks/hooks.json`，marker-
 - 本地 HTTP 只监听 `127.0.0.1`：runtime 端口 → 23333–23337 → 服务端私有动态端口提示 → 系统分配端口；EACCES / EADDRINUSE 有界回退。`address().port` 是实际端口，动态端口必须成功写入 `~/.clawd/runtime.json` 才发布/同步。`local-server-port.json` 只作重启提示、退出保留；initServer 默认不读写它，仅 main.js 注入。客户端接受合法 runtime 端口，扫描仍只限五个 legacy 端口；Remote SSH identity/profile 固定端口约束不变。
 - 范围外本地 HTTP 审批使用精确 `/permission/clawd-on-desk` 所有权标记（不是认证）；任意范围外普通 `/permission` 不归 Clawd 所有。远端 ingress 不接受此本地路径。独立 Linux home 的 WSL 无法发现 Windows 动态端口，Pair 提前明确报错；Windows Node interop 使用 Windows runtime 不受此发现限制。
 - Mobile Preview 是独立的 LAN listener，候选范围为 `0.0.0.0:23334-23338`；它不写 `runtime.json`，不得把该范围误写成 hook / custom-agent HTTP ingress 范围
-- External API 是独立 listener（默认关闭、回环 `23339`）；每个具名客户端有独立 token 和 state/focus/approve 授权，实际能力与全局开关取交集。userData 的 v2 凭据文件只存 hash；仅创建/重发时由主进程复制 token，状态、客户端列表、设置广播和日志均不含 token/hash。旧共享 token 只迁入一次成为可撤销客户端，不得在重启时重新授权。状态投影共享 Dashboard snapshot 白名单（含八条近期事件、子代理/待输入和 count-only planProgress）；控制只接受 canonical session ID / owner request ID，Mobile 凭据不能用于此接口。
-- 不同客户端的投影与 seq 必须独立：只读客户端不应收到审批摘要/request ID，也不能因隐藏更新出现序号缺口。remote-only 的 reviewer 数只统计当前拥有有效 approve 权限的已认证连接；只读连接不能延迟回退。必须覆盖“多个审批客户端 → 单独撤销一人 → 另一人仍能决定”和“最后一人降级只读 → 原生 no-decision”两种真实 HTTP/WS 场景。
+- External API 是独立 listener（默认关闭、回环 `23339`）；具名客户端的 state/focus/approve/answer/plan/trust 授权与各自全局开关取交集，新交互默认关闭，旧 token 不自动获得 answer/plan/trust。v2 凭据只存 hash，创建/重发时由主进程复制 token；状态、客户端列表、设置广播和日志不含 token/hash。状态按 Dashboard 白名单投影，控制只接受 canonical session ID / owner request ID；Mobile 凭据不能用于此接口。
+- 不同客户端的投影与 seq 必须独立：无对应交互权限的客户端不收到正文/request ID，隐藏更新不能造成序号缺口。remote-only 是否仍有 reviewer 按当前请求 action 所需 scope 判定；只有 answer 的客户端不能保活普通审批，只有 approve 的客户端不能保活答题。必须覆盖“单独撤销一人 → 另一人仍能决定”及“最后一个兼容 reviewer 退出 → no-decision，旁观连接仍在线”。
+- External API 的 question/plan/trust 必须由 route-owned interaction.capabilities 和既有 adapter/source gate 授权。选项按 index 映射回原始标签；含控制字符/双向格式标记或无效 Unicode 的标签在外部投影会变形、甚至与另一选项同名，必须阻止外部答题而保留原生通道。wire question key 包括 `__proto__` 时，普通赋值会丢失答案；答案映射要用自有数据属性，回归必须检查真实 HTTP allow 的 updatedInput 中每个原始键都存在。
+- 计划正文只能来自具名 plan 字段，不能把含路径/权限的通用本地 detail 当网络预览。plan route 原本不进入 Telegram/飞书 remote approval，新增外部观察需在自动化之后走独立 seam；观察失败不得消费或中断桌面请求。验证同时覆盖完整原始 updatedInput、反馈 deny/message、截断提示和不支持来源的 native fallback。
+- 会话信任必须两步确认，绑定当前 request、client、connection 和旧 grantId，过期/断连/权限撤回/旧版本冲突都不得建 grant；提交复用 coordinator 的 CAS/sweep，不自行扩充 automation eligibility。仅公开当前客户端创建的 grant 的外部 ID；撤销用显式 Off，注册客户端撤销或 trust 权限撤回只收紧它创建的 grant，不能清掉其他来源的授权。必须验证取消不放行、已有同等授权不夺取所有权及生命周期撤销。
 - External API 的晚订阅必须把新客户端的 waiter 加入原请求的 remote settlement 集合；仅补发卡片不足以维持 remote-only 请求。验证顺序为“其他通道先持有请求 → 外部客户端晚连 → 其他通道无决定结束 → 外部决定成功”；未登记 waiter 会造成卡片刚出现就被原生回退撤下，不能只用新请求/同时连接测试代替。
 - 自定义 HTTP Agent 的 sender 必须读取 `~/.clawd/runtime.json`，不能把 23333 写死；注册不等于已连接。custom v1 只支持 `/state`，不支持 `/permission`
 - CodeBuddy PermissionRequest hook 的所有权只认本机 managed URL 或 marker `clawd-on-desk.permission.v1`；纯 `name:"clawd"` 不能触发改写/删除。裸 CLI 和 WSL 默认 preserve，Settings/startup/repair 必须显式传 local/custom permission target
@@ -274,6 +277,7 @@ Copilot CLI 同步走 `<COPILOT_HOME 或 ~/.copilot>/hooks/hooks.json`，marker-
 - 涉及 Claude Code hook payload 的改动（尤其 `/permission`、`permission_suggestions`、`updatedPermissions`、elicitation 输入）至少用一次真实 Claude Code 验证；`curl` 自编 payload 不够
 - 验证 remote-only 审批时必须通过实际 `getBubblePolicy("permission").enabled=false` 关闭桌面通道，并断言 pending entry 的 `remoteOnly===true`；给测试 context 添加同名 `arePermissionBubblesEnabled` 方法不会改变路由的私有 helper，不能作为该分支的覆盖证据。
 - 透明窗口、托盘、真实拖拽、跨平台前台聚焦等 Electron 行为仍以手动验证为主
+- Electron fixture 的等待表达式应返回 Boolean/标量；executeJavaScript 返回 DOM element 会因 IPC 无法克隆报错，不是目标 UI 失败。外部答题/反馈表单还要通过无关 snapshot 更新验证输入值、焦点和 selection range 均保持，且请求撤下或权限撤回后清理草稿；静态截图不能替代这些交互检查。
 
 ## High-Risk Gotchas
 

@@ -18,6 +18,8 @@ const { createExternalApiClientStore } = require("../../src/network/external-api
 const { createSettingsController } = require("../../src/settings-controller");
 const { registerSettingsIpc } = require("../../src/settings-ipc");
 const createSettingsEffectRouter = require("../../src/settings-effect-router");
+const { createSessionAutomationStore } = require("../../src/session-automation-store");
+const { createSessionAutomationCoordinator } = require("../../src/session-automation-coordinator");
 
 async function main() {
   const runDir = process.env.CLAWD_EXTERNAL_API_QA_DIR;
@@ -30,7 +32,8 @@ async function main() {
   const tokenPath = path.join(profile, "external-api-token.json");
   fs.writeFileSync(tokenPath, JSON.stringify({ version: 1, kind: "clawd.external-session-api", token: "e".repeat(64) }), { mode: 0o600 });
   const store = createExternalApiClientStore({ filePath: tokenPath, legacyScopes: () => ["state"] });
-  let api, copiedToken;
+  let api, copiedToken, automationStore, automationCoordinator;
+  let desktopPermissionsEnabled = false;
   const clientTokenPath = path.join(runDir, "private-client-token.json");
   const settings = createSettingsController({ prefsPath: path.join(profile, "clawd-prefs.json"),
     injectedDeps: { createExternalApiClient: payload => api.createClient(payload), updateExternalApiClient: payload => api.updateClient(payload),
@@ -46,6 +49,9 @@ async function main() {
     focusHostPlatform: process.platform, getCursorScreenPoint: () => ({ x: 0, y: 0 }),
     t: require("../../src/i18n").createTranslator(() => settings.get("lang")),
     broadcastSessionSnapshot: () => api?.onSnapshot(getSnapshot()),
+    getSessionAutomationRecords: () => automationStore?.list() || [],
+    getPermissionAutomationMode: () => "off",
+    onSessionAutomationLifecycleEnd: payload => automationCoordinator?.onSessionLifecycleEnd(payload),
   };
   const state = require("../../src/state")(stateCtx);
   function getSnapshot() {
@@ -57,12 +63,29 @@ async function main() {
     }
     return snapshot;
   }
-  harness = await createPermissionIngressHarness({ ctxOverrides: { sessions: state.sessions,
-    getBubblePolicy: () => ({ enabled: false, autoCloseMs: 0 }),
+  automationStore = createSessionAutomationStore({ onChange: changes => {
+    harness?.permission.externalApi.handleSessionAutomationChanges(changes); state.emitSessionSnapshot({ force: true });
+  } });
+  harness = await createPermissionIngressHarness({ render: entry => automationCoordinator?.getRecordForEntry(entry)?.mode === "auto-tools", ctxOverrides: { sessions: state.sessions,
+    getBubblePolicy: () => ({ enabled: desktopPermissionsEnabled, autoCloseMs: 0 }),
     updateSession: (...args) => state.updateSession(...args),
     maybeStartRemoteApproval: entry => harness.permission.maybeStartRemoteApproval(entry),
+    getEffectivePermissionAutomationMode: (entry, config) => automationCoordinator?.getEffectiveMode(entry, config) || "off",
+    hasSessionAutomationOverride: entry => !!automationCoordinator?.getRecordForEntry(entry),
+    canOfferSessionTrust: entry => automationCoordinator?.canOfferSessionTrust(entry) || false,
+    getExternalSessionTrustRecord: entry => automationCoordinator?.getRecordForEntry(entry) || null,
+    grantExternalSessionTrust: (entry, proof) => automationCoordinator.applyExternallyConfirmedEntryTrust(entry, proof),
+    revokeExternalSessionTrust: grantId => automationCoordinator.revokeRemoteGrant({ grantId }),
   } });
+  automationCoordinator = createSessionAutomationCoordinator({ store: automationStore, getSession: id => state.sessions.get(id),
+    listPending: () => harness.permission.pendingPermissions, getGlobalMode: () => "off",
+    canAutoResolvePendingPermission: harness.permission.canAutoResolvePendingPermission,
+    resolvePermissionEntry: harness.permission.resolvePermissionEntry,
+    beginConfirmation: harness.permission.beginSessionTrustConfirmation,
+    endConfirmation: harness.permission.endSessionTrustConfirmation, restoreBubble() {},
+  });
   stateCtx.pendingPermissions = harness.permission.pendingPermissions;
+  stateCtx.resolvePermissionEntry = harness.permission.resolvePermissionEntry;
   const focusLogs = [];
   const focusLog = message => { focusLogs.push(message); if (focusLogs.length > 100) focusLogs.shift(); };
   const focus = require("../../src/focus")({ focusLog });
@@ -124,15 +147,16 @@ async function main() {
   }
   async function waitPage(win, code, message) {
     const deadline = Date.now() + 5000;
-    while (!(await run(win, code))) {
+    while (!(await run(win, "Boolean(" + code + ")"))) {
       if (Date.now() > deadline) throw new Error(message);
       await new Promise(resolve => setTimeout(resolve, 25));
     }
   }
-  async function addClient(name, focusGranted, approvalGranted) {
+  async function addClient(name, focusGranted, approvalGranted, extraScopes = []) {
     await run(settingsWindow, "document.querySelector('.external-api-client-form input[name=clientName]').value = " + JSON.stringify(name) + "; void 0;");
     if (focusGranted) await click(settingsWindow, "document.querySelector('.external-api-client-form input[name=focus]')");
     if (approvalGranted) await click(settingsWindow, "document.querySelector('.external-api-client-form input[name=approve]')");
+    for (const scope of extraScopes) await click(settingsWindow, "document.querySelector('.external-api-client-form input[name=" + scope + "]')");
     await click(settingsWindow, "document.querySelector('.external-api-client-form button[type=submit]')");
     await waitUntil(() => store.list().some(client => client.name === name), "client creation missing");
     await waitPage(settingsWindow, "document.querySelector('.external-api-client-form input[name=clientName]').value === ''", "client editor did not reset");
@@ -145,13 +169,14 @@ async function main() {
     await click(win, "document.getElementById('connect')");
     await waitPage(win, "document.getElementById('status').textContent === 'Connected'", "browser did not authenticate");
   }
-  async function editClient(client, name, focusGranted, approvalGranted, cancel = false) {
+  async function editClient(client, name, focusGranted, approvalGranted, cancel = false, extraScopes = []) {
     const selector = "document.querySelector('[data-client-id=" + JSON.stringify(client.id) + "]')";
     await waitPage(settingsWindow, selector, "client row missing");
     await click(settingsWindow, selector + ".querySelectorAll('button')[0]");
     await waitPage(settingsWindow, "getComputedStyle(document.querySelector('.external-api-client-form-actions button:not([type=submit])')).display !== 'none'", "cancel button hidden while editing");
     await run(settingsWindow, "document.querySelector('.external-api-client-form input[name=clientName]').value = " + JSON.stringify(name) + "; void 0;");
-    for (const [scope, granted] of [["focus", focusGranted], ["approve", approvalGranted]]) {
+    for (const [scope, granted] of [["focus", focusGranted], ["approve", approvalGranted],
+      ...["answer", "plan", "trust"].map(scope => [scope, extraScopes.includes(scope)])]) {
       const target = "document.querySelector('.external-api-client-form input[name=" + scope + "]')";
       if ((await run(settingsWindow, target + ".checked")) !== granted) await click(settingsWindow, target);
     }
@@ -162,7 +187,7 @@ async function main() {
     if (!cancel) {
       const saved = store.list().find(record => record.id === client.id);
       assert.equal(saved.name, name);
-      assert.deepEqual(saved.scopes, ["state", ...(focusGranted ? ["focus"] : []), ...(approvalGranted ? ["approve"] : [])]);
+      assert.deepEqual(saved.scopes, ["state", ...(focusGranted ? ["focus"] : []), ...(approvalGranted ? ["approve"] : []), ...extraScopes]);
     }
   }
   let exerciseRunning = false;
@@ -250,10 +275,100 @@ async function main() {
     return result;
   }
 
+  async function exerciseInteractions() {
+    const controlClient = store.list().find(client => client.name === "Desktop controls");
+    assert.ok(controlClient, "run /exercise first");
+    const token = JSON.parse(fs.readFileSync(clientTokenPath, "utf8")).token;
+    await settings.applyUpdate("lang", "en");
+    await waitPage(settingsWindow, "document.querySelector('.external-api-clients')?.textContent.includes('Authorized clients')", "English Settings not ready");
+    for (const key of ["externalApiAnswerEnabled", "externalApiPlanReviewEnabled", "externalApiSessionTrustEnabled"]) await switchSetting(key, true);
+    // The old token is unchanged. New scopes only follow an explicit edit.
+    await editClient(controlClient, "Desktop controls", true, true, false, ["answer", "plan", "trust"]);
+    await waitPage(board, "document.getElementById('client-info').textContent.includes('Answer questions')", "new scopes not active");
+    assert.ok(store.authenticate(token));
+    const observer = await addClient("Interaction observer", false, false);
+    await connectBoard(readonlyBoard, observer.token);
+    const input = { questions: [
+      { header: "Language", question: "Which language should the UI use?", multiSelect: false,
+        options: [{ label: "中文", description: "Chinese" }, { label: "English", description: "English" }] },
+      { header: "Checks", question: "Which checks should run?", multiSelect: true,
+        options: [{ label: "Unit", description: "Logic checks" }, { label: "UI", description: "Browser checks" }] },
+    ] };
+    const pending = postPermission(harness.port, { agent_id: "claude-code", session_id: "qa-question", tool_name: "AskUserQuestion", tool_input: input });
+    await waitPage(board, "document.querySelector('.answer-form')", "question form missing");
+    await click(board, "document.querySelector('.answer-question input[type=radio][value=\"0\"]')");
+    await click(board, "document.querySelector('.answer-question input[type=checkbox][value=\"0\"]')");
+    await click(board, "document.querySelector('.answer-question input[type=checkbox][value=\"1\"]')");
+    await run(board, "(() => { const field=document.querySelectorAll('.answer-question textarea')[1];field.value='Smoke';field.dispatchEvent(new Event('input',{bubbles:true}));field.focus();field.setSelectionRange(2,4); })();");
+    // An unrelated live snapshot must not erase a partly written answer.
+    state.updateSessionMetadata("qa-codex", { expectedAgentId: "codex", model: "qa-render-model" });
+    await waitPage(board, "document.querySelector('[data-session-id=qa-codex]')?.textContent.includes('qa-render-model')", "metadata update missing");
+    assert.equal(await run(board, "document.querySelector('.answer-question input[type=radio][value=\"0\"]').checked"), true);
+    assert.equal(await run(board, "document.querySelectorAll('.answer-question textarea')[1].value"), "Smoke");
+    assert.equal(await run(board, "document.activeElement === document.querySelectorAll('.answer-question textarea')[1]"), true);
+    assert.deepEqual(await run(board, "({start:document.activeElement.selectionStart,end:document.activeElement.selectionEnd})"), { start: 2, end: 4 });
+    assert.equal(await run(readonlyBoard, "document.querySelector('.answer-form') === null"), true);
+    await run(board, "document.querySelector('.answer-form').scrollIntoView({block:'start'});void 0;");
+    await capture(board, "question-form", 900, 1200);
+    await click(board, "document.querySelector('.answer-form button[type=submit]')");
+    const answered = JSON.parse((await pending.response).body).hookSpecificOutput.decision;
+    assert.equal(answered.updatedInput.answers[input.questions[0].question], "中文");
+    assert.equal(answered.updatedInput.answers[input.questions[1].question], "Unit, UI, Smoke");
+    const planInput = { plan: "# External API plan\n\n1. Preserve validated source identities.\n2. Add typed answers and plan feedback.\n3. Require two confirmations before session trust.", privatePath: "/private/qa-plan.md" };
+    const plan = postPermission(harness.port, { agent_id: "claude-code", session_id: "qa-plan", tool_name: "ExitPlanMode", tool_input: planInput });
+    await waitPage(board, "document.querySelector('.plan-feedback-form')", "plan controls missing");
+    assert.equal(await run(readonlyBoard, "document.querySelector('.plan-text') === null"), true);
+    await run(board, "document.querySelector('.plan-text').scrollIntoView({block:'start'});void 0;");
+    await capture(board, "plan-review", 900, 1200);
+    await click(board, "Array.from(document.querySelectorAll('#permissions button')).find(button => button.textContent === 'Approve plan')");
+    assert.deepEqual(JSON.parse((await plan.response).body).hookSpecificOutput.decision.updatedInput, planInput);
+    const revision = postPermission(harness.port, { agent_id: "claude-code", session_id: "qa-plan-revision", tool_name: "ExitPlanMode", tool_input: planInput });
+    await waitPage(board, "document.querySelector('.plan-feedback-form')", "revision form missing");
+    await run(board, "(() => { const field=document.querySelector('.plan-feedback-form textarea');field.value='Add rollback verification.';field.dispatchEvent(new Event('input',{bubbles:true})); })();");
+    await click(board, "document.querySelector('.plan-feedback-form button[type=submit]')");
+    assert.equal(JSON.parse((await revision.response).body).hookSpecificOutput.decision.message, "Add rollback verification.");
+    desktopPermissionsEnabled = true;
+    const trustedSid = "codex:019e115a-4df2-7ed0-b90e-8e6345aca777";
+    const toolPayload = { agent_id: "codex", session_id: trustedSid, tool_name: "Bash", hook_source: "codex-official",
+      codex_source: "cli", codex_originator: "codex-tui", agent_pid: process.pid,
+      tool_input: { command: "echo typed fixture", description: "Run the isolated trust check" } };
+    const trust = postPermission(harness.port, toolPayload);
+    await waitPage(board, "Array.from(document.querySelectorAll('#permissions button')).some(button => button.textContent === 'Trust this session…')", "trust action missing");
+    await click(board, "Array.from(document.querySelectorAll('#permissions button')).find(button => button.textContent === 'Trust this session…')");
+    await waitPage(board, "document.querySelector('#trust-confirmation')?.open", "trust confirmation missing");
+    assert.equal(trust.settled, false); assert.equal(automationStore.list().length, 0);
+    await capture(board, "session-trust-confirmation", 900, 1000);
+    await click(board, "Array.from(document.querySelectorAll('#trust-confirmation button')).find(button => button.textContent === 'Cancel')");
+    assert.equal(trust.settled, false); assert.equal(automationStore.list().length, 0);
+    await click(board, "Array.from(document.querySelectorAll('#permissions button')).find(button => button.textContent === 'Trust this session…')");
+    await waitPage(board, "document.querySelector('#trust-confirmation')?.open", "second trust confirmation missing");
+    await click(board, "Array.from(document.querySelectorAll('#trust-confirmation button')).find(button => button.textContent === 'Allow and trust this session')");
+    assert.equal(JSON.parse((await trust.response).body).hookSpecificOutput.decision.behavior, "allow");
+    await waitPage(board, "document.querySelector('#session-grants button')", "owned grant not visible");
+    const automatic = postPermission(harness.port, toolPayload);
+    assert.equal(JSON.parse((await automatic.response).body).hookSpecificOutput.decision.behavior, "allow");
+    await run(board, "document.querySelector('#session-grants').scrollIntoView({block:'start'});void 0;");
+    await capture(board, "session-trust-active", 900, 1200);
+    await click(board, "document.querySelector('#session-grants button')");
+    await waitPage(board, "document.querySelector('#session-grants button') === null", "grant still visible after revoke");
+    assert.equal(automationStore.list()[0].mode, "off");
+    await settings.applyUpdate("lang", "zh");
+    await waitPage(settingsWindow, "document.querySelector('.external-api-clients')?.textContent.includes('信任会话')", "Chinese interaction controls missing");
+    await capture(settingsWindow, "settings-interactions-zh", 1060, 1400);
+    const result = { questionAnswers: true, answerDraftSurvivesUpdate: true, answerFocusSurvivesUpdate: true, planAcceptanceUsesOriginal: true, planFeedback: true,
+      readonlyCannotReadInteractionContent: true, explicitNewScopes: true, trustRequiresConfirmation: true, trustCancelDoesNotGrant: true,
+      sessionTrustGrant: true, subsequentToolAutoAllowed: true, sessionTrustRevoked: true,
+      trustSource: "synthetic official Codex payload through production route/coordinator",
+      screenshots: ["question-form.png", "plan-review.png", "session-trust-confirmation.png", "session-trust-active.png", "settings-interactions-zh.png"] };
+    fs.writeFileSync(path.join(runDir, "electron-interactions-smoke.json"), JSON.stringify(result, null, 2));
+    return result;
+  }
+
   const control = http.createServer((req, res) => {
     (async () => {
       const route = new URL(req.url, "http://localhost");
       if (route.pathname === "/exercise") return exercise();
+      if (route.pathname === "/exercise-interactions") return exerciseInteractions();
       if (route.pathname === "/meta") return { pid: process.pid, apiPort, hookPort: harness.port,
         settings: api.getStatus(), sessions: state.buildSessionSnapshot().sessions.map(row => ({ id: row.id, agentId: row.agentId, title: row.displayTitle, focus: row.canFocus })),
         permissionCount: harness.permission.pendingPermissions.length, focusLogs };

@@ -70,7 +70,8 @@ async function connect(t, fixture, token = fixture.token, socketOptions = {}) {
 
 test("defaults leave External API and both control capabilities disabled", () => {
   assert.deepEqual(normalizeSettings(), { externalApiEnabled: false, externalApiLanEnabled: false,
-    externalApiFocusEnabled: false, externalApiApprovalEnabled: false, externalApiPort: 23339 });
+    externalApiFocusEnabled: false, externalApiApprovalEnabled: false, externalApiAnswerEnabled: false,
+    externalApiPlanReviewEnabled: false, externalApiSessionTrustEnabled: false, externalApiPort: 23339 });
 });
 
 test("allowlist projection preserves unknown values and excludes private Dashboard fields", () => {
@@ -102,13 +103,14 @@ test("clients receive only their granted capabilities and no approval data throu
   let approvingConnections = 0;
   const fixture = await setup(t, { settings: { externalApiApprovalEnabled: true }, dependencies: { permissionApi: {
     snapshot: () => permissions, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); },
-    setEnabled() {}, setConnectedClientCount: count => { approvingConnections = count; }, markDelivered() {},
-    decide: () => ({ status: "applied" }),
+    setCapabilities() {}, setConnections: connections => { approvingConnections = connections.filter(connection => connection.scopes.includes("approve")).length; }, markDelivered() {},
+    syncTrustClients() {}, snapshotGrants: () => [],
+    submit: () => ({ status: "applied" }),
   } } });
   const readonly = fixture.store.create({ name: "Read-only screen" });
   const reader = await connect(t, fixture, readonly.token);
   assert.equal(approvingConnections, 0);
-  assert.deepEqual(reader.messages[1].capabilities, { state: true, focus: false, approve: false });
+  assert.deepEqual(reader.messages[1].capabilities, { state: true, focus: false, approve: false, answer: false, plan: false, trust: false });
   assert.equal(reader.messages[1].client.id, readonly.client.id);
   assert.deepEqual(reader.messages[1].permissions, []);
   assert.equal((await reader.command("session.focus", { sessionId: session().id })).status, "forbidden");
@@ -172,7 +174,7 @@ test("credential withdrawal closes the target socket even if the Dashboard snaps
   assert.equal(fixture.api.getStatus().clients, 1);
   unreadable = false;
   fixture.api.onSnapshot();
-  assert.deepEqual(b.messages[1].capabilities, { state: true, focus: false, approve: false });
+  assert.deepEqual(b.messages[1].capabilities, { state: true, focus: false, approve: false, answer: false, plan: false, trust: false });
 });
 
 test("authentication is first-message only and sends no data for bad credentials", async t => {
@@ -264,7 +266,7 @@ test("authentication timeout and oversized messages cannot retain a data connect
   const idle = new WebSocket(fixture.url); await once(idle, "open");
   assert.equal((await once(idle, "close"))[0], 1008);
   const large = new WebSocket(fixture.url); large.on("error", () => {}); await once(large, "open");
-  const closed = once(large, "close"); large.send("x".repeat(5000));
+  const closed = once(large, "close"); large.send("x".repeat(65 * 1024));
   assert.equal((await closed)[0], 1009);
 });
 

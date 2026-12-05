@@ -106,6 +106,10 @@ function handleQuestionPost(req, res, { ctx, remoteProfile }) {
     ctx.addPendingPermission(entry, "question-added");
     try { ctx.showPermissionBubble(entry); }
     catch { ctx.resolvePermissionEntry(entry, "no-decision", "Question bubble unavailable"); }
+    if (ctx.pendingPermissions.includes(entry)) {
+      try { ctx.trackExternalInteraction?.(entry); }
+      catch { ctx.permLog("external question observation unavailable; desktop request remains pending"); }
+    }
   });
   req.on("error", fallback);
 }
