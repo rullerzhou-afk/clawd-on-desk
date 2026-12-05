@@ -20,7 +20,7 @@ test("External API settings validate and persist separately from Mobile credenti
   const prefsPath = path.join(directory, "prefs.json");
   const controller = createSettingsController({ prefsPath });
   for (const key of ["externalApiEnabled", "externalApiLanEnabled", "externalApiFocusEnabled", "externalApiApprovalEnabled",
-    "externalApiAnswerEnabled", "externalApiPlanReviewEnabled", "externalApiSessionTrustEnabled"]) {
+    "externalApiAnswerEnabled", "externalApiPlanReviewEnabled", "externalApiSessionTrustEnabled", "externalApiPetEnabled"]) {
     assert.equal(controller.get(key), false);
     assert.equal((await controller.applyUpdate(key, true)).status, "ok");
     assert.equal((await controller.applyUpdate(key, "true")).status, "error");

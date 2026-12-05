@@ -372,6 +372,7 @@ const SCHEMA = {
   externalApiAnswerEnabled: { type: "boolean", default: false },
   externalApiPlanReviewEnabled: { type: "boolean", default: false },
   externalApiSessionTrustEnabled: { type: "boolean", default: false },
+  externalApiPetEnabled: { type: "boolean", default: false },
   externalApiPort: {
     type: "number", default: 23339,
     validate: (value) => Number.isInteger(value) && value >= 1 && value <= 65535,

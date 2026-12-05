@@ -1,0 +1,39 @@
+:root { color-scheme: light dark; --bg: #f5f5f7; --surface: #fff; --ink: #1d1d1f; --muted: #626269; --line: #dedee3; --accent: #3657d6; }
+@media (prefers-color-scheme: dark) { :root { --bg: #151619; --surface: #24262b; --ink: #f5f5f7; --muted: #b1b2ba; --line: #41434b; --accent: #9badff; } }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; width: 100%; min-height: 100dvh; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; color: var(--ink); background: var(--bg); font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+button, a, input { font: inherit; }
+button, .controls a { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 16px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 12px; text-decoration: none; cursor: pointer; white-space: nowrap; }
+button:disabled { opacity: .45; cursor: default; }
+button.primary { color: #fff; border-color: #3657d6; background: #3657d6; }
+button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: max(8px, env(safe-area-inset-top)) 16px 8px; }
+.topbar strong { display: block; font-size: 17px; font-weight: 600; }
+#state-label { display: block; font-size: 12px; color: var(--muted); }
+.screen { position: relative; display: grid; place-items: center; min-height: 0; padding: 12px; overflow: hidden; }
+#pet-stage { position: relative; width: min(100%, 680px); aspect-ratio: 1; }
+.pet-image { display: block; position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; image-rendering: pixelated; }
+#empty { position: absolute; padding: 16px; color: var(--muted); text-align: center; max-width: 360px; }
+.toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px max(12px, env(safe-area-inset-bottom)); font-size: 12px; }
+#status { color: var(--muted); max-width: 240px; }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+dialog { width: min(440px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); padding: 24px; border: 1px solid var(--line); border-radius: 20px; background: var(--surface); color: var(--ink); overflow: auto; }
+dialog::backdrop { background: #0007; }
+h1 { font-size: 24px; line-height: 1.2; font-weight: 600; margin: 0 0 12px; }
+.hint { font-size: 13px; color: var(--muted); margin: 0 0 24px; }
+label { display: block; font-size: 13px; margin-top: 16px; margin-bottom: 8px; }
+input { width: 100%; min-height: 44px; padding: 10px 12px; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; }
+#connect-error { font-size: 13px; color: #c73b32; min-height: 18px; margin: 12px 0; }
+.form-actions { display: flex; gap: 8px; justify-content: flex-end; }
+#disconnect { margin-top: 16px; width: 100%; }
+@media (max-width: 400px) { .toolbar { flex-direction: column; align-items: stretch; } .controls { justify-content: center; } #status { max-width: none; text-align: center; } }
+@media (max-height: 340px), (max-width: 300px) {
+  body { grid-template-rows: minmax(0, 1fr); }
+  .topbar, .toolbar { display: none; }
+  .screen { grid-row: 1; padding: 8px; }
+  .controls-visible .topbar, .controls-visible .toolbar { display: flex; position: fixed; inset-inline: 0; z-index: 2; background: var(--surface); padding: 4px 8px; }
+  .controls-visible .topbar { top: 0; } .controls-visible .toolbar { bottom: 0; }
+  .topbar strong { font-size: 13px; } #state-label, #board { display: none; }
+  #status { font-size: 11px; } .controls { gap: 4px; } .controls button { padding: 4px 8px; }
+}

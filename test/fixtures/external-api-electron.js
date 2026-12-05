@@ -176,7 +176,7 @@ async function main() {
     await waitPage(settingsWindow, "getComputedStyle(document.querySelector('.external-api-client-form-actions button:not([type=submit])')).display !== 'none'", "cancel button hidden while editing");
     await run(settingsWindow, "document.querySelector('.external-api-client-form input[name=clientName]').value = " + JSON.stringify(name) + "; void 0;");
     for (const [scope, granted] of [["focus", focusGranted], ["approve", approvalGranted],
-      ...["answer", "plan", "trust"].map(scope => [scope, extraScopes.includes(scope)])]) {
+      ...["answer", "plan", "trust", "pet"].map(scope => [scope, extraScopes.includes(scope)])]) {
       const target = "document.querySelector('.external-api-client-form input[name=" + scope + "]')";
       if ((await run(settingsWindow, target + ".checked")) !== granted) await click(settingsWindow, target);
     }
@@ -191,6 +191,20 @@ async function main() {
     }
   }
   let exerciseRunning = false;
+  async function exercisePetSettings() {
+    await settings.applyUpdate("lang", "zh");
+    if (settings.get("externalApiEnabled") !== true) await switchSetting("externalApiEnabled", true);
+    if (settings.get("externalApiPetEnabled") !== true) await switchSetting("externalApiPetEnabled", true);
+    const issued = await addClient("Small screen pet", false, false, ["pet"]);
+    assert.deepEqual(issued.client.scopes, ["state", "pet"]);
+    await run(settingsWindow, "ClawdSettingsCore.runtime.permissionsSubtab = 'lan'; ClawdSettingsCore.ops.selectTab('permissions', {persist:false}); true;");
+    await waitPage(settingsWindow, "document.querySelector('.external-api-client-form input[name=pet]')", "pet scope checkbox missing");
+    await capture(settingsWindow, "settings-pet-zh");
+    assert.ok(await run(settingsWindow, "document.querySelector('.external-api-channel-card').textContent.includes('显示桌宠')"));
+    await editClient(issued.client, "Small screen pet", false, false, false, []);
+    assert.deepEqual(store.list().find(client => client.id === issued.client.id).scopes, ["state"]);
+    return { petSwitch: true, independentPetScope: true, scopeWithdrawal: true, actualSettingsRenderer: true, screenshot: "settings-pet-zh.png" };
+  }
   async function exercise() {
     if (exerciseRunning) throw new Error("Exercise already started"); exerciseRunning = true;
     await capture(settingsWindow, "settings-off");
@@ -369,6 +383,7 @@ async function main() {
       const route = new URL(req.url, "http://localhost");
       if (route.pathname === "/exercise") return exercise();
       if (route.pathname === "/exercise-interactions") return exerciseInteractions();
+      if (route.pathname === "/exercise-pet-settings") return exercisePetSettings();
       if (route.pathname === "/meta") return { pid: process.pid, apiPort, hookPort: harness.port,
         settings: api.getStatus(), sessions: state.buildSessionSnapshot().sessions.map(row => ({ id: row.id, agentId: row.agentId, title: row.displayTitle, focus: row.canFocus })),
         permissionCount: harness.permission.pendingPermissions.length, focusLogs };

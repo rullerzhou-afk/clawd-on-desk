@@ -14,7 +14,7 @@
   }
 
   class ExternalSessionClient {
-    constructor({ url, token, WebSocket: Socket = root.WebSocket, reconnect = true, onState = () => {}, onStatus = () => {} }) {
+    constructor({ url, token, WebSocket: Socket = root.WebSocket, reconnect = true, onState = () => {}, onStatus = () => {}, onPet = () => {} }) {
       this.url = normalizeEndpoint(url);
       if (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) throw new Error("A 64-character API token is required");
       this.token = token;
@@ -22,6 +22,8 @@
       this.reconnect = reconnect;
       this.onState = onState;
       this.onStatus = onStatus;
+      this.onPet = onPet;
+      this.petRevision = 0;
       this.data = null;
       this.ws = null;
       this.instanceId = null;
@@ -32,8 +34,11 @@
     }
 
     connect() {
-      if (this.ws) return;
       this.stopped = false;
+      // Returning from a page-cache suspension can request reconnect before
+      // the old socket's close event arrives. Preserve that intent so close
+      // schedules the normal fresh authentication instead of leaving it idle.
+      if (this.ws) return;
       clearTimeout(this.retryTimer);
       this.onStatus("connecting");
       const ws = new this.Socket(this.url);
@@ -50,6 +55,7 @@
       ws.addEventListener("close", event => {
         if (this.ws !== ws) return;
         this.ws = null; this.instanceId = null; this.data = null;
+        this.petRevision = 0; this.onPet(null);
         this.rejectPending(); this.onState(null);
         this.onStatus(event.code === 1008 ? "access_changed" : "disconnected");
         if (!this.stopped && this.reconnect && event.code !== 1008) {
@@ -81,6 +87,11 @@
         const operation = this.pending.get(message.id);
         if (operation) { clearTimeout(operation.timer); this.pending.delete(message.id); operation.resolve(message); }
         return;
+      }
+      if (message.type === "pet") {
+        if (!this.data || !Number.isSafeInteger(message.revision) || message.revision !== this.petRevision + 1
+          || !["loading", "ready", "unavailable", "forbidden"].includes(message.status)) throw new Error("Invalid pet update");
+        this.petRevision = message.revision; this.onPet(message); return;
       }
       if (message.type !== "update" || !this.data || message.seq !== this.data.seq + 1) throw new Error("Sequence gap");
       const next = { ...this.data, seq: message.seq, client: message.client || null, capabilities: message.capabilities, orderedIds: message.orderedIds };
@@ -115,7 +126,7 @@
     }
 
     resync() {
-      this.data = null; this.rejectPending(); this.onState(null); this.onStatus("resyncing");
+      this.data = null; this.rejectPending(); this.onState(null); this.onPet(null); this.onStatus("resyncing");
       this.ws?.close(4000, "Snapshot required");
     }
 

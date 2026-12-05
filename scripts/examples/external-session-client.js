@@ -22,11 +22,12 @@ async function main(argv) {
     } else args.push(argv[index]);
   }
   const [mode = "watch", target, decision] = args;
-  if (!["watch", "focus", "decide", "answer", "review-plan", "trust-session", "revoke-trust"].includes(mode) || (mode !== "watch" && !target)
+  const watching = mode === "watch" || mode === "watch-pet";
+  if (!["watch", "watch-pet", "focus", "decide", "answer", "review-plan", "trust-session", "revoke-trust"].includes(mode) || (!watching && !target)
     || (mode === "decide" && !["allow", "deny"].includes(decision))
     || (mode === "answer" && !answersFile) || (mode === "review-plan" && !["accept", "feedback"].includes(decision))
     || (mode === "review-plan" && decision === "feedback" && !feedbackFile)) {
-    throw new Error("Usage: external-session-client.js [--url URL] [--token-file FILE] watch | focus SESSION_ID | decide REQUEST_ID allow|deny | answer REQUEST_ID --answers-file FILE | review-plan REQUEST_ID accept|feedback [--feedback-file FILE] | trust-session REQUEST_ID [--confirm-session-trust] | revoke-trust GRANT_ID");
+    throw new Error("Usage: external-session-client.js [--url URL] [--token-file FILE] watch | watch-pet | focus SESSION_ID | decide REQUEST_ID allow|deny | answer REQUEST_ID --answers-file FILE | review-plan REQUEST_ID accept|feedback [--feedback-file FILE] | trust-session REQUEST_ID [--confirm-session-trust] | revoke-trust GRANT_ID");
   }
   let answers;
   if (answersFile) { try { answers = JSON.parse(fs.readFileSync(answersFile, "utf8")); } catch { throw new Error("Answers file must contain valid indexed-answer JSON"); } }
@@ -44,15 +45,22 @@ async function main(argv) {
     return client.command("permission.confirmSessionTrust", { requestId: target, confirmationId: result.confirmation.id });
   }
   let didCommand = false;
-  const client = new ExternalSessionClient({ url, token, WebSocket, reconnect: mode === "watch",
+  const client = new ExternalSessionClient({ url, token, WebSocket, reconnect: watching,
+    onPet(message) { if (mode === "watch-pet" && message) console.log(JSON.stringify(message)); },
     onStatus(status) {
       if (status === "access_changed") { console.error("Access changed: use the current External API token."); process.exitCode = 1; }
     },
     onState(state) {
-      if (!state) return;
+      if (!state) { if (watching) didCommand = false; return; }
       if (mode === "watch") { console.log(JSON.stringify(state)); return; }
       if (didCommand) return;
       didCommand = true;
+      if (mode === "watch-pet") {
+        client.command("pet.subscribe", {}).then(result => {
+          if (result.status !== "subscribed") { console.error("Pet sharing is disabled or this client lacks Show pet permission."); process.exitCode = 1; client.close(); }
+        }).catch(error => { console.error(error.message); client.close(); });
+        return;
+      }
       act().then(result => {
         console.log(JSON.stringify(result));
         if (!["dispatched", "applied", "submitted", "already_active", "confirmation_required"].includes(result.status)) process.exitCode = 1;

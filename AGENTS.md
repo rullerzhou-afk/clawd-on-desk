@@ -232,7 +232,8 @@ Copilot CLI 同步走 `<COPILOT_HOME 或 ~/.copilot>/hooks/hooks.json`，marker-
 - 本地 HTTP 只监听 `127.0.0.1`：runtime 端口 → 23333–23337 → 服务端私有动态端口提示 → 系统分配端口；EACCES / EADDRINUSE 有界回退。`address().port` 是实际端口，动态端口必须成功写入 `~/.clawd/runtime.json` 才发布/同步。`local-server-port.json` 只作重启提示、退出保留；initServer 默认不读写它，仅 main.js 注入。客户端接受合法 runtime 端口，扫描仍只限五个 legacy 端口；Remote SSH identity/profile 固定端口约束不变。
 - 范围外本地 HTTP 审批使用精确 `/permission/clawd-on-desk` 所有权标记（不是认证）；任意范围外普通 `/permission` 不归 Clawd 所有。远端 ingress 不接受此本地路径。独立 Linux home 的 WSL 无法发现 Windows 动态端口，Pair 提前明确报错；Windows Node interop 使用 Windows runtime 不受此发现限制。
 - Mobile Preview 是独立的 LAN listener，候选范围为 `0.0.0.0:23334-23338`；它不写 `runtime.json`，不得把该范围误写成 hook / custom-agent HTTP ingress 范围
-- External API 是独立 listener（默认关闭、回环 `23339`）；具名客户端的 state/focus/approve/answer/plan/trust 授权与各自全局开关取交集，新交互默认关闭，旧 token 不自动获得 answer/plan/trust。v2 凭据只存 hash，创建/重发时由主进程复制 token；状态、客户端列表、设置广播和日志不含 token/hash。状态按 Dashboard 白名单投影，控制只接受 canonical session ID / owner request ID；Mobile 凭据不能用于此接口。
+- External API 是独立 listener（默认关闭、回环 `23339`）；具名客户端的 state/focus/approve/answer/plan/trust/pet 授权与各自全局开关取交集，新能力默认关闭，旧 token 不自动获得 answer/plan/trust/pet。v2 凭据只存 hash，创建/重发时由主进程复制 token；状态、客户端列表、设置广播和日志不含 token/hash。状态按 Dashboard 白名单投影，控制只接受 canonical session ID / owner request ID；Mobile 凭据不能用于此接口。
+- 小屏桌宠是独立按需消费端：只订阅 displayed-visual owner 的已确认 visual，不重算 state/tier、不建主机渲染窗口、不串流截图。仅看板、开关关闭或无人订阅时不得读取主题、扫描/哈希素材、启动 worker 或帧定时器。最后一个订阅退出必须撤监听、终止准备 worker、清空主机 LRU。素材通过 Bearer header + 现存授权订阅读取，权限校验必须先于 ETag/304；theme epoch 变化立即失效旧素材。外部 SVG 与 built-in SVG 都消毒后在小屏 img 中运行，只内联白名单 PNG/WebP 依赖，不分发原始脚本、文件路径或目录。详细协议/边界见 `docs/guides/external-session-api.md`。
 - 不同客户端的投影与 seq 必须独立：无对应交互权限的客户端不收到正文/request ID，隐藏更新不能造成序号缺口。remote-only 是否仍有 reviewer 按当前请求 action 所需 scope 判定；只有 answer 的客户端不能保活普通审批，只有 approve 的客户端不能保活答题。必须覆盖“单独撤销一人 → 另一人仍能决定”及“最后一个兼容 reviewer 退出 → no-decision，旁观连接仍在线”。
 - External API 的 question/plan/trust 必须由 route-owned interaction.capabilities 和既有 adapter/source gate 授权。选项按 index 映射回原始标签；含控制字符/双向格式标记或无效 Unicode 的标签在外部投影会变形、甚至与另一选项同名，必须阻止外部答题而保留原生通道。wire question key 包括 `__proto__` 时，普通赋值会丢失答案；答案映射要用自有数据属性，回归必须检查真实 HTTP allow 的 updatedInput 中每个原始键都存在。
 - 计划正文只能来自具名 plan 字段，不能把含路径/权限的通用本地 detail 当网络预览。plan route 原本不进入 Telegram/飞书 remote approval，新增外部观察需在自动化之后走独立 seam；观察失败不得消费或中断桌面请求。验证同时覆盖完整原始 updatedInput、反馈 deny/message、截断提示和不支持来源的 native fallback。
@@ -278,6 +279,7 @@ Copilot CLI 同步走 `<COPILOT_HOME 或 ~/.copilot>/hooks/hooks.json`，marker-
 - 验证 remote-only 审批时必须通过实际 `getBubblePolicy("permission").enabled=false` 关闭桌面通道，并断言 pending entry 的 `remoteOnly===true`；给测试 context 添加同名 `arePermissionBubblesEnabled` 方法不会改变路由的私有 helper，不能作为该分支的覆盖证据。
 - 透明窗口、托盘、真实拖拽、跨平台前台聚焦等 Electron 行为仍以手动验证为主
 - Electron fixture 的等待表达式应返回 Boolean/标量；executeJavaScript 返回 DOM element 会因 IPC 无法克隆报错，不是目标 UI 失败。外部答题/反馈表单还要通过无关 snapshot 更新验证输入值、焦点和 selection range 均保持，且请求撤下或权限撤回后清理草稿；静态截图不能替代这些交互检查。
+- 小屏图片 naturalWidth/complete 必须在本次 player 状态为 ready、且对应目标 theme/asset 已装入时检查；旧 img.complete=true 可以让截图误收加载占位。宽屏/小屏必须核对变换后完整图像的 bbox 在 viewport 内，单设 max-height 不会按 aspect ratio 同步缩小宽度，放大与锚点/offset 还会造成额外裁切。真实 APNG/SVG/strip 播放用间隔帧像素差证明，暂停用稳定帧+已退订+零主机缓存证明；关闭/仅看板/播放三态要记录渲染进程数量和准备计数，不把短时 CPU 采样当全平台功耗保证。
 
 ## High-Risk Gotchas
 

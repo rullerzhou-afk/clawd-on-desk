@@ -11,9 +11,9 @@
     }
     const enabled = state.snapshot.externalApiEnabled === true;
     const scopeKeys = { state: "externalApiScopeState", focus: "externalApiScopeFocus", approve: "externalApiScopeApprove",
-      answer: "externalApiScopeAnswer", plan: "externalApiScopePlan", trust: "externalApiScopeTrust" };
+      answer: "externalApiScopeAnswer", plan: "externalApiScopePlan", trust: "externalApiScopeTrust", pet: "externalApiScopePet" };
     const scopePrefs = { focus: "externalApiFocusEnabled", approve: "externalApiApprovalEnabled",
-      answer: "externalApiAnswerEnabled", plan: "externalApiPlanReviewEnabled", trust: "externalApiSessionTrustEnabled" };
+      answer: "externalApiAnswerEnabled", plan: "externalApiPlanReviewEnabled", trust: "externalApiSessionTrustEnabled", pet: "externalApiPetEnabled" };
     const header = helpers.buildSwitchRow({ key: "externalApiEnabled", labelKey: "externalApiName", descKey: "externalApiDesc" });
     header.querySelector(".switch")?.addEventListener("click", event => event.stopPropagation());
     const body = document.createElement("div");
@@ -28,13 +28,15 @@
       helpers.buildSwitchRow({ key: "externalApiAnswerEnabled", labelKey: "externalApiAnswer", descKey: "externalApiAnswerDesc", disabled: !enabled }),
       helpers.buildSwitchRow({ key: "externalApiPlanReviewEnabled", labelKey: "externalApiPlanReview", descKey: "externalApiPlanReviewDesc", disabled: !enabled }),
       helpers.buildSwitchRow({ key: "externalApiSessionTrustEnabled", labelKey: "externalApiSessionTrust", descKey: "externalApiSessionTrustDesc", disabled: !enabled }),
+      helpers.buildSwitchRow({ key: "externalApiPetEnabled", labelKey: "externalApiPet", descKey: "externalApiPetDesc", disabled: !enabled }),
     ];
     for (const row of rows) helpers.attachDescriptionDisclosure(row);
     body.appendChild(helpers.buildDetailGroup(t("externalApiConnection"), rows));
     const endpointRow = helpers.buildSettingRow({ labelKey: "externalApiEndpoint" });
     const endpoint = document.createElement("code"); endpoint.className = "mobile-conn-value"; endpointRow.textElement.appendChild(endpoint);
     const example = helpers.buildButton({ labelKey: "externalApiOpenExample", size: "compact", disabled: true });
-    endpointRow.controlElement.appendChild(example); body.appendChild(endpointRow.element);
+    const pet = helpers.buildButton({ labelKey: "externalApiOpenPet", size: "compact", disabled: true });
+    endpointRow.controlElement.append(example, pet); body.appendChild(endpointRow.element);
 
     const clientSection = document.createElement("section"); clientSection.className = "external-api-clients";
     const heading = document.createElement("h3"); heading.textContent = t("externalApiClients");
@@ -62,7 +64,7 @@
     const tokenHint = document.createElement("p"); tokenHint.className = "channel-foot-hint"; tokenHint.textContent = t("externalApiClientTokenDesc");
     clientSection.appendChild(tokenHint);
 
-    let active = true, timer, exampleUrl = null, editingClient = null, busy = false;
+    let active = true, timer, exampleUrl = null, petUrl = null, editingClient = null, busy = false;
     let clientRevision = 0, lastClientSignature = null, clientCount = 0, maxClients = 20;
     function displayName(client) { return client.origin === "legacy" && client.name === "Legacy shared client" ? t("externalApiLegacyClientName") : client.name; }
     function updateSubmit() {
@@ -174,11 +176,14 @@
         status.textContent = t(key); endpoint.textContent = "—"; exampleUrl = null;
       }
       example.disabled = !exampleUrl;
+      petUrl = exampleUrl ? new URL("../pet/", exampleUrl).href : null;
+      pet.disabled = !petUrl || !state.snapshot.externalApiPetEnabled;
       await refreshClients(); if (active) timer = setTimeout(poll, 2000);
     }
     void poll();
     helpers.registerMountedDisposable({ dispose() { active = false; clientRevision += 1; clearTimeout(timer); } });
     example.addEventListener("click", () => { if (exampleUrl) helpers.openExternalSafe(exampleUrl); });
+    pet.addEventListener("click", () => { if (petUrl) helpers.openExternalSafe(petUrl); });
     return helpers.buildCollapsibleGroup({ id: "external-api", headerContent: header, defaultCollapsed: false,
       className: "remote-approval-channel-card external-api-channel-card", children: [body] });
   }

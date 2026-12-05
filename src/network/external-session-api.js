@@ -11,12 +11,15 @@ const { projectExternalSessions, diffExternalSnapshots } = require("./external-s
 
 const PROTOCOL_VERSION = 1;
 const WS_PATH = "/api/v1/ws";
+const PET_PATH = "/api/v1/pet/";
+const PET_ASSET_PATH = /^\/api\/v1\/pet\/assets\/([a-f0-9]{64})$/;
 const DEFAULT_PORT = 23339;
 const COMMAND_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const LIMITS = Object.freeze({
   authTimeoutMs: 5000, heartbeatMs: 30000, clientTimeoutMs: 90000,
   maxClients: 10, maxPayload: 64 * 1024, maxBufferedBytes: 1024 * 1024,
   commandsPerMinute: 60, resultCacheSize: 128,
+  maxAssetResponses: 8, maxAssetResponsesPerClient: 2,
 });
 const EXAMPLE_ROOT = path.join(__dirname, "external-example");
 const STATIC_FILES = new Map([
@@ -25,6 +28,12 @@ const STATIC_FILES = new Map([
   ["/api/v1/example/app.js", ["app.js", "text/javascript; charset=utf-8"]],
   ["/api/v1/example/style.css", ["style.css", "text/css; charset=utf-8"]],
   ["/api/v1/example/client.js", ["../external-session-client.js", "text/javascript; charset=utf-8"]],
+  [PET_PATH, ["../external-pet/index.html", "text/html; charset=utf-8"]],
+  [PET_PATH + "index.html", ["../external-pet/index.html", "text/html; charset=utf-8"]],
+  [PET_PATH + "app.js", ["../external-pet/app.js", "text/javascript; charset=utf-8"]],
+  [PET_PATH + "player.js", ["../external-pet/player.js", "text/javascript; charset=utf-8"]],
+  [PET_PATH + "style.css", ["../external-pet/style.css", "text/css; charset=utf-8"]],
+  [PET_PATH + "client.js", ["../external-session-client.js", "text/javascript; charset=utf-8"]],
 ]);
 
 function normalizeSettings(settings = {}) {
@@ -36,6 +45,7 @@ function normalizeSettings(settings = {}) {
     externalApiAnswerEnabled: settings.externalApiEnabled === true && settings.externalApiAnswerEnabled === true,
     externalApiPlanReviewEnabled: settings.externalApiEnabled === true && settings.externalApiPlanReviewEnabled === true,
     externalApiSessionTrustEnabled: settings.externalApiEnabled === true && settings.externalApiSessionTrustEnabled === true,
+    externalApiPetEnabled: settings.externalApiEnabled === true && settings.externalApiPetEnabled === true,
     externalApiPort: Number.isInteger(settings.externalApiPort) && settings.externalApiPort >= 1
       && settings.externalApiPort <= 65535 ? settings.externalApiPort : DEFAULT_PORT,
   };
@@ -72,6 +82,40 @@ function createExternalSessionApi(options = {}) {
   let refreshAgain = false;
   let lifecycle = Promise.resolve();
   let disposed = false;
+  let petChannel = null;
+  const assetResponses = new Map();
+
+  function hasPetSubscription(principal) {
+    return !!principal && principal.client.scopes.includes("pet") && Array.from(peers).some(peer => peer.petSubscribed
+      && peer.client?.id === principal.client.id && peer.credentialHash === principal.credentialHash
+      && revalidatePeer(peer) && canWatchPet(peer));
+  }
+
+  function canWatchPet(peer) {
+    return peer.authenticated && policy().externalApiPetEnabled && peer.client.scopes.includes("pet");
+  }
+  function sendPet(peer, value) {
+    if (!peer.petSubscribed || !canWatchPet(peer)) return;
+    peer.petRevision++;
+    // A separate revision keeps animation changes out of Dashboard sequencing
+    // and leaves old clients unchanged unless they explicitly subscribe.
+    send(peer, "pet", { revision: peer.petRevision, ...value });
+  }
+  function syncPetSubscriptions() {
+    for (const peer of peers) if (peer.petSubscribed && !canWatchPet(peer)) {
+      peer.petSubscribed = false;
+      if (peer.authenticated) send(peer, "pet", { revision: ++peer.petRevision, status: "forbidden", pet: null });
+    }
+    const watching = Array.from(peers).some(peer => peer.petSubscribed && canWatchPet(peer));
+    for (const [response, principal] of assetResponses) if (!hasPetSubscription(principal)) response.destroy();
+    if (!watching) { petChannel?.deactivate(); return; }
+    if (!petChannel) {
+      const { createExternalPetChannel } = require("./external-pet-channel");
+      petChannel = createExternalPetChannel({ getSource: options.getPetSource, subscribeSource: options.subscribePetSource,
+        onPublish: value => { for (const peer of peers) sendPet(peer, value); } });
+    }
+    petChannel.activate();
+  }
 
   function policy() {
     try { return normalizeSettings(options.getSettings ? options.getSettings() : desired); }
@@ -120,6 +164,8 @@ function createExternalSessionApi(options = {}) {
 
   function closePeer(peer, code, reason) {
     peer.authenticated = false;
+    peer.petSubscribed = false;
+    syncPetSubscriptions();
     clearTimeout(peer.authTimer);
     updateClientCount();
     try { peer.ws.close(code, reason); } catch { peer.ws.terminate(); }
@@ -152,6 +198,7 @@ function createExternalSessionApi(options = {}) {
 
   function refreshView(snapshot) {
     if (status === "off" && !desired.externalApiEnabled) return;
+    if (!Array.from(peers).some(peer => peer.authenticated)) return;
     if (refreshing) { refreshAgain = true; return; }
     refreshing = true;
     try {
@@ -185,6 +232,7 @@ function createExternalSessionApi(options = {}) {
     for (const peer of peers) revalidatePeer(peer);
     updateClientCount();
     syncTrustClients();
+    syncPetSubscriptions();
     refreshView();
   });
 
@@ -193,7 +241,9 @@ function createExternalSessionApi(options = {}) {
       status, errorCode, port: actualPort, host: boundHost, clients: clientCount(),
       lanAddresses: boundHost === "0.0.0.0" ? lanAddresses() : [],
       wsPath: WS_PATH, examplePath: "/api/v1/example/",
-      capabilities: { focus: policy().externalApiFocusEnabled, ...interactionCapabilities() },
+      petPath: PET_PATH, petSubscribers: Array.from(peers).filter(peer => peer.petSubscribed && canWatchPet(peer)).length,
+      pet: petChannel?.getStatus() || { active: false, cacheBytes: 0, cacheEntries: 0, preparing: false, workerStarts: 0, bundlesBuilt: 0 },
+      capabilities: { focus: policy().externalApiFocusEnabled, ...interactionCapabilities(), pet: policy().externalApiPetEnabled },
     };
   }
 
@@ -224,6 +274,7 @@ function createExternalSessionApi(options = {}) {
       || message.version !== PROTOCOL_VERSION || message.type !== "command"
       || !COMMAND_ID_RE.test(message.id) || typeof message.id !== "string") return "invalid";
     if (message.instanceId !== instanceId) return "stale_instance";
+    if (message.name === "pet.subscribe" || message.name === "pet.unsubscribe") return exactKeys(message.args, []) ? null : "invalid";
     if (message.name === "session.focus") {
       return exactKeys(message.args, ["sessionId"]) && typeof message.args.sessionId === "string"
         && message.args.sessionId.length > 0 ? null : "invalid";
@@ -252,6 +303,18 @@ function createExternalSessionApi(options = {}) {
     if (rejected) return { status: rejected };
     const livePolicy = policy();
     if (!revalidatePeer(peer) || !livePolicy.externalApiEnabled) return { status: "forbidden" };
+    if (message.name === "pet.unsubscribe") {
+      peer.petSubscribed = false; syncPetSubscriptions();
+      return { status: "unsubscribed" };
+    }
+    if (message.name === "pet.subscribe") {
+      if (!canWatchPet(peer) || typeof options.getPetSource !== "function" || typeof options.subscribePetSource !== "function") return { status: "forbidden" };
+      if (!peer.petSubscribed) {
+        peer.petSubscribed = true; syncPetSubscriptions();
+        sendPet(peer, petChannel.snapshot());
+      }
+      return { status: "subscribed" };
+    }
     const context = { connectionId: peer.connectionId, clientId: peer.client.id };
     if (message.name === "permission.decide") {
       if (!livePolicy.externalApiApprovalEnabled || !peer.client.scopes.includes("approve") || !permissionApi) return { status: "forbidden" };
@@ -336,6 +399,7 @@ function createExternalSessionApi(options = {}) {
     const peer = { ws, authenticated: false, revision: accessRevision, lastPong: Date.now(),
       client: null, credentialHash: null, seq: 0, view: null,
       connectionId: crypto.randomUUID(),
+      petSubscribed: false, petRevision: 0,
       results: new Map(), rateStart: Date.now(), rateCount: 0 };
     peers.add(peer);
     peer.authTimer = setTimeout(() => closePeer(peer, 1008, "Authentication timed out"), limits.authTimeoutMs);
@@ -343,12 +407,48 @@ function createExternalSessionApi(options = {}) {
     ws.on("message", (bytes, binary) => onMessage(peer, bytes, binary));
     ws.on("pong", () => { peer.lastPong = Date.now(); });
     ws.on("error", () => closePeer(peer, 1011, "Connection failed"));
-    ws.on("close", () => { clearTimeout(peer.authTimer); peers.delete(peer); updateClientCount(); });
+    ws.on("close", () => { clearTimeout(peer.authTimer); peers.delete(peer); updateClientCount(); syncPetSubscriptions(); });
   }
 
   function serveExample(req, res) {
     let url;
     try { url = new URL(req.url, "http://localhost"); } catch { res.writeHead(400); res.end(); return; }
+    const assetId = !url.search && PET_ASSET_PATH.exec(url.pathname)?.[1];
+    const assetHeaders = { "Access-Control-Allow-Origin": "*", "Access-Control-Expose-Headers": "ETag, Content-Length",
+      "Vary": "Authorization", "Cache-Control": "private, no-cache" };
+    if (assetId && req.method === "OPTIONS") {
+      // Bearer-only CORS for browser-based device bridges. No cookies or
+      // ambient credentials, and preflight never reads or prepares an asset.
+      res.writeHead(204, { ...assetHeaders, "Cache-Control": "no-store", "Access-Control-Allow-Methods": "GET, HEAD",
+        "Access-Control-Allow-Headers": "Authorization, If-None-Match", "Access-Control-Max-Age": "300" });
+      res.end(); return;
+    }
+    if (assetId && ["GET", "HEAD"].includes(req.method)) {
+      const token = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization || "")?.[1];
+      let principal;
+      try { if (token) principal = clientStore.authenticate(token); } catch {}
+      if (!principal) { res.writeHead(401, { ...assetHeaders, "Cache-Control": "no-store" }); res.end(); return; }
+      if (!hasPetSubscription(principal)) { res.writeHead(403, { ...assetHeaders, "Cache-Control": "no-store" }); res.end(); return; }
+      const asset = petChannel?.getAsset(assetId);
+      if (!asset) { res.writeHead(404, { ...assetHeaders, "Cache-Control": "no-store" }); res.end(); return; }
+      const etag = '"' + asset.id + '"';
+      const headers = { ...assetHeaders, "Content-Type": asset.mime, "ETag": etag,
+        "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox", };
+      if (req.headers["if-none-match"] === etag) { res.writeHead(304, headers); res.end(); return; }
+      if (req.method !== "HEAD" && (assetResponses.size >= limits.maxAssetResponses
+        || Array.from(assetResponses.values()).filter(value => value.client.id === principal.client.id).length >= limits.maxAssetResponsesPerClient)) {
+        res.writeHead(429, { ...assetHeaders, "Cache-Control": "no-store", "Retry-After": "1" }); res.end(); return;
+      }
+      if (req.method !== "HEAD") {
+        assetResponses.set(res, principal);
+        const deadline = setTimeout(() => res.destroy(), 20000); deadline.unref?.();
+        const finish = () => { clearTimeout(deadline); assetResponses.delete(res); };
+        res.once("finish", finish); res.once("close", finish);
+      }
+      res.writeHead(200, { ...headers, "Content-Length": asset.bytes.length });
+      res.end(req.method === "HEAD" ? undefined : asset.bytes); return;
+    }
     const item = url.search ? null : STATIC_FILES.get(url.pathname);
     if (!item || !["GET", "HEAD"].includes(req.method)) { res.writeHead(404); res.end(); return; }
     fs.readFile(path.join(EXAMPLE_ROOT, item[0]), (error, data) => {
@@ -356,7 +456,7 @@ function createExternalSessionApi(options = {}) {
       res.writeHead(200, {
         "Content-Type": item[1], "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
-        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src ws: wss:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src blob: data:; connect-src 'self' ws: wss:; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'",
       });
       res.end(req.method === "HEAD" ? undefined : data);
     });
@@ -427,6 +527,7 @@ function createExternalSessionApi(options = {}) {
     const requested = desired;
     permissionApi?.setCapabilities(interactionCapabilities());
     syncTrustClients();
+    syncPetSubscriptions();
     updateClientCount();
     if (!requested.externalApiEnabled || (server && (
       boundHost !== (requested.externalApiLanEnabled ? "0.0.0.0" : "127.0.0.1")

@@ -3501,6 +3501,13 @@ function ensureExternalSessionApi() {
     getSettings: () => _settingsController.getSnapshot(),
     getSessionSnapshot: () => _state.buildSessionSnapshot(),
     permissionApi: _perm.externalApi,
+    getPetSource: () => {
+      const theme = getActiveTheme();
+      const visual = displayedVisualProjection?.getSnapshot().committed;
+      if (!theme || !visual || visual.themeId !== theme._id || !collectRequiredAssetFiles(theme).includes(visual.file)) return null;
+      return { theme, visual, resolveAssetPath: file => themeRuntime.getAssetPath(file) };
+    },
+    subscribePetSource: listener => displayedVisualProjection.subscribe(listener),
     focusSession: focusDashboardSession,
     isAgentEnabled: (agentId) => _runtimeAgentGate.isAgentEnabled(agentId),
   });

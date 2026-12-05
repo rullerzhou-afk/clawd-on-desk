@@ -672,6 +672,7 @@ const updateRegistry = {
   externalApiAnswerEnabled: { validate: requireBoolean("externalApiAnswerEnabled"), lockKey: "externalApi" },
   externalApiPlanReviewEnabled: { validate: requireBoolean("externalApiPlanReviewEnabled"), lockKey: "externalApi" },
   externalApiSessionTrustEnabled: { validate: requireBoolean("externalApiSessionTrustEnabled"), lockKey: "externalApi" },
+  externalApiPetEnabled: { validate: requireBoolean("externalApiPetEnabled"), lockKey: "externalApi" },
   externalApiPort: { validate: requireIntegerInRange("externalApiPort", 1, 65535), lockKey: "externalApi" },
 
   // ── System-backed prefs (object-form: validate + effect pre-commit gate) ──

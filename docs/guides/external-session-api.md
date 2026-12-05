@@ -3,7 +3,8 @@
 The External API shares Clawd's live Dashboard model with scripts and small
 screens. Its listener and client credentials are independent of Mobile Preview.
 It supports session navigation, ordinary approvals, supported question answers,
-plan review and confirmed session trust through existing runtime owners.
+plan review, confirmed session trust and an optional small-screen pet player
+through existing runtime owners.
 
 ## Setup and client authorization
 
@@ -23,6 +24,7 @@ New clients default to `state` (read-only). Other grants are independent:
 | `answer` | Allow answering questions | Read and answer supported questions |
 | `plan` | Allow plan review | Read supported plan previews, approve or send feedback |
 | `trust` | Allow session trust | Confirm and revoke eligible Auto tools session grants |
+| `pet` | Allow pet sharing | Subscribe to the current pet visual and download its validated image |
 
 Effective capabilities are the intersection of the saved client grants and the
 global switches. Existing tokens keep their prior grants; enabling a new global
@@ -223,11 +225,133 @@ Transient socket disconnect or token regeneration leaves a live grant with its
 logical client. An equivalent pre-existing grant returns `already_active` and is
 not claimed as new ownership by another client; manage it in Dashboard.
 
+## Small-screen pet player
+
+Enable **Allow pet sharing**, grant a named client **Show pet** (`pet`),
+then choose **Open pet screen** in Settings, or visit `/api/v1/pet/` on the
+External API listener. The page accepts the same WebSocket address and a client
+token. It clears the token field after connecting and keeps the credential in
+memory; it does not put credentials into URLs or browser storage. The session
+board remains a separate page and never loads the animation player or assets.
+
+The player follows the current active theme, appearance and variant, including
+the file selected by existing state/tier/override arbitration. It subscribes to
+the desktop owner's **confirmed visual** events: it does not make another
+state decision, count sessions again or control desktop rendering. Basic GIF,
+APNG, WebP, PNG/JPEG and sanitized SVG/CSS/SMIL visuals are supported. SVG wrappers
+have their validated PNG/WebP dependencies inlined into one self-contained image.
+
+The host does not create a BrowserWindow, render frames, record the desktop or
+stream video for this feature. With the global switch off, no animation source is
+subscribed and no image is prepared. A permitted client must explicitly subscribe;
+simply connecting or reading the session board prepares nothing. The final
+unsubscribe/disconnect releases the source listener, temporary worker and image
+cache. Multiple screens share the same prepared image, while each screen's browser
+decodes and plays it locally.
+
+The first version shares the base pet visual. Desktop pointer tracking, sound,
+runtime scripted SVG effects, accessory overlays and desktop window position are
+not replicated. Built-in SVG scripts are sanitized for the web player too;
+`scriptedEffectsOmitted` identifies a visual that loses those effects. A newly
+connected screen starts the current clip from its beginning; frame-perfect phase
+synchronization across screens is not promised. The existing desktop transitions
+remain authoritative, so a slow or unavailable screen cannot hold a desktop state
+or replay an old request. Edit/reload a theme to publish changed file bytes;
+there is no periodic theme-directory scan.
+
+On small screens the controls are hidden after connecting; tap the pet area to
+show them. **Pause** freezes one client-side frame and unsubscribes. A hidden
+page removes its image and unsubscribes; visibility restoration subscribes to the
+current visual again. Reduced-motion preference uses a still image. These paths
+have no frame-capture loop. Physical device sleep notifications depend on the
+device browser exposing the visibility/page lifecycle.
+
+### Subscription and updates
+
+After normal authentication and the first snapshot, send:
+
+~~~json
+{"version":1,"type":"command","instanceId":"CURRENT_INSTANCE","id":"pet_start","name":"pet.subscribe","args":{}}
+{"version":1,"type":"command","instanceId":"CURRENT_INSTANCE","id":"pet_stop","name":"pet.unsubscribe","args":{}}
+~~~
+
+Results are `subscribed / unsubscribed / forbidden`. Subscription requires both
+the `pet` scope and global switch; it cannot grant another capability. Resource
+preparation is asynchronous. The listener sends `type:"pet"` envelopes with an
+independent consecutive `revision` and `status: loading / ready / unavailable /
+forbidden`. Their `seq` is the current session sequence, **not an additional
+session update**. Missing pet updates require a fresh subscription/connection,
+not replay of control commands. The shipped client exposes `onPet(message)`
+separately from `onState(state)`.
+
+A ready envelope includes:
+
+~~~json
+{
+  "type":"pet", "revision":2, "status":"ready",
+  "pet": {
+    "theme":{"id":"calico","name":"Calico","version":"1.0.0","variant":"default","appearance":"light","revision":"THEME_EPOCH"},
+    "visual": {
+      "state":"working","logicalState":"working","source":"state","generation":12,"changedAt":123456789,
+      "viewBox":{"x":0,"y":0,"width":266,"height":200},
+      "asset":{"id":"CONTENT_SHA256","mime":"image/png","bytes":819515},
+      "scale":1.2,"offset":{"x":-3,"y":-5},"anchor":{"x":133,"y":170},"scriptedEffectsOmitted":false
+    }
+  }
+}
+~~~
+
+`changedAt` is the time the host published this visual descriptor. The theme
+revision changes on activation/reload; asset IDs hash the actual served bytes.
+Repeated identical work events reuse the current clip. Explicit one-shot
+restarts use a new visual generation and fresh client image URL while retaining
+cached file bytes.
+
+The Node example can watch descriptors without rendering anything:
+
+~~~sh
+node scripts/examples/external-session-client.js --token-file private-client.json watch-pet
+~~~
+
+### Resource authorization and bounded caches
+
+Fetch `GET /api/v1/pet/assets/<content-sha256>` with
+`Authorization: Bearer <client-token>`, while that logical client has an active
+authorized subscription. URLs contain no token, theme paths or filesystem names.
+Only images already prepared for a confirmed active-theme visual are addressable.
+The listener checks authorization before cache validation, including `304`
+responses; turning off sharing, withdrawing the scope or revoking the client
+stops new downloads. Theme changes invalidate the old theme's addressable images.
+The resource route supports bearer-only CORS for device browser bridges, without
+cookie credentials; a preflight never prepares an image.
+
+Images use private, revalidated ETags. The supplied player keeps a memory-only
+LRU of at most 12 blobs / 24 MiB, and uses new blob URLs to restart animation
+timelines without another download. It retains one displayed decoder and one
+bounded pending image; changing authorization clears images and blobs. Already
+downloaded data cannot be recalled from an independent client. There is no
+Service Worker or persistent asset cache in this version.
+
+The shared host LRU is at most 24 images / 32 MiB and is emptied when the last
+screen unsubscribes. The single preparation worker reads only the requested file
+and its referenced raster dependencies, sanitizes SVGs and computes hashes off
+the main thread, then exits. Each input image is limited to 12 MiB, SVG source to
+1 MiB, combined served image to 16 MiB and raster dependencies to twelve. Raster
+dimensions are bounded to 16 million pixels, animation metadata to 512 frames
+and 32 million full-frame pixels. Oversized/missing/unsupported visuals report
+unavailable instead of allocating a decoder or falling back to an arbitrary
+file. A failing unchanged visual is not re-prepared on every tool event.
+
+Downloads are bounded to eight concurrent responses / two per logical client,
+with a twenty-second response deadline. Resource and preparation failures affect
+the small-screen player only; they never change session or permission outcomes.
+
 ## Results, concurrency and fallback
 
 Result statuses are `dispatched / applied / submitted / resolved / forbidden /
 not_found / unavailable / stale_instance / invalid / unsupported /
-confirmation_required / invalid_confirmation / already_active / stale / busy`.
+confirmation_required / invalid_confirmation / already_active / stale / busy /
+subscribed / unsubscribed`.
 Each connection caches its last 128 command IDs. Identical messages receive the
 same result; reusing an ID for different input is invalid. **Never replay a command
 automatically after timeout/disconnect.** Its outcome may be unknown.

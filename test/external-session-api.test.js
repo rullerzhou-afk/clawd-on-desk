@@ -71,7 +71,7 @@ async function connect(t, fixture, token = fixture.token, socketOptions = {}) {
 test("defaults leave External API and both control capabilities disabled", () => {
   assert.deepEqual(normalizeSettings(), { externalApiEnabled: false, externalApiLanEnabled: false,
     externalApiFocusEnabled: false, externalApiApprovalEnabled: false, externalApiAnswerEnabled: false,
-    externalApiPlanReviewEnabled: false, externalApiSessionTrustEnabled: false, externalApiPort: 23339 });
+    externalApiPlanReviewEnabled: false, externalApiSessionTrustEnabled: false, externalApiPetEnabled: false, externalApiPort: 23339 });
 });
 
 test("allowlist projection preserves unknown values and excludes private Dashboard fields", () => {
@@ -110,7 +110,7 @@ test("clients receive only their granted capabilities and no approval data throu
   const readonly = fixture.store.create({ name: "Read-only screen" });
   const reader = await connect(t, fixture, readonly.token);
   assert.equal(approvingConnections, 0);
-  assert.deepEqual(reader.messages[1].capabilities, { state: true, focus: false, approve: false, answer: false, plan: false, trust: false });
+  assert.deepEqual(reader.messages[1].capabilities, { state: true, focus: false, approve: false, answer: false, plan: false, trust: false, pet: false });
   assert.equal(reader.messages[1].client.id, readonly.client.id);
   assert.deepEqual(reader.messages[1].permissions, []);
   assert.equal((await reader.command("session.focus", { sessionId: session().id })).status, "forbidden");
@@ -174,7 +174,7 @@ test("credential withdrawal closes the target socket even if the Dashboard snaps
   assert.equal(fixture.api.getStatus().clients, 1);
   unreadable = false;
   fixture.api.onSnapshot();
-  assert.deepEqual(b.messages[1].capabilities, { state: true, focus: false, approve: false, answer: false, plan: false, trust: false });
+  assert.deepEqual(b.messages[1].capabilities, { state: true, focus: false, approve: false, answer: false, plan: false, trust: false, pet: false });
 });
 
 test("authentication is first-message only and sends no data for bad credentials", async t => {

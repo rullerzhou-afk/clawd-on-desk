@@ -32,6 +32,7 @@ function projectExternalSessions(snapshot = {}, permissions = [], policy = {}, s
     answer: policy.externalApiAnswerEnabled === true && scopes.includes("answer"),
     plan: policy.externalApiPlanReviewEnabled === true && scopes.includes("plan"),
     trust: policy.externalApiSessionTrustEnabled === true && scopes.includes("trust"),
+    pet: policy.externalApiPetEnabled === true && scopes.includes("pet"),
   };
   const permissionList = permissions.map(record => filterExternalInteraction(record, capabilities)).filter(Boolean);
   const pendingBySession = new Map();

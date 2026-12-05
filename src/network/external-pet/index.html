@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Clawd · Small screen</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="client.js" defer></script>
+  <script src="player.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div><strong id="theme-name">Clawd</strong><span id="state-label"></span></div>
+    <button id="settings" type="button" data-text="connection">Connection</button>
+  </header>
+  <main class="screen">
+    <div id="pet-stage" aria-label="Clawd pet"></div>
+    <p id="empty" data-text="connectHint">Connect your screen to Clawd.</p>
+  </main>
+  <footer class="toolbar">
+    <span id="status" role="status" data-text="disconnected">Not connected</span>
+    <div class="controls">
+      <button id="pause" type="button" disabled data-text="pause">Pause</button>
+      <button id="fullscreen" type="button" data-text="fullscreen">Full screen</button>
+      <a href="../example/" id="board" data-text="board">Sessions</a>
+    </div>
+  </footer>
+  <dialog id="connection">
+    <form id="connect-form">
+      <h1 data-text="title">Your desk pet, on this screen.</h1>
+      <p class="hint" data-text="setupHint">Use a client token with Show pet permission from Clawd Settings.</p>
+      <label for="endpoint" data-text="endpoint">Clawd address</label>
+      <input id="endpoint" type="url" required spellcheck="false" autocomplete="off" autocapitalize="off">
+      <label for="token" data-text="token">Client token</label>
+      <input id="token" type="password" required minlength="64" maxlength="64" spellcheck="false" autocomplete="off" autocapitalize="off">
+      <p id="connect-error" role="alert"></p>
+      <div class="form-actions">
+        <button id="cancel" type="button" data-text="cancel">Cancel</button>
+        <button id="connect" type="submit" class="primary" data-text="connect">Connect</button>
+      </div>
+      <button id="disconnect" type="button" hidden data-text="disconnect">Disconnect</button>
+    </form>
+  </dialog>
+</body>
+</html>
