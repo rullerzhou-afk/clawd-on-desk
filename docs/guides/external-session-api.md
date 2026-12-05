@@ -324,6 +324,11 @@ responses; turning off sharing, withdrawing the scope or revoking the client
 stops new downloads. Theme changes invalidate the old theme's addressable images.
 The resource route supports bearer-only CORS for device browser bridges, without
 cookie credentials; a preflight never prepares an image.
+The supplied pet page permits image GETs to the HTTP(S) origin corresponding to
+the WebSocket endpoint selected by the user. Its CSP permits that resource
+transport as well as WebSocket; the session board retains its own connection
+policy. Redirects and URL credentials remain rejected, and the image request uses
+only a Bearer header. Browser mixed-content restrictions still apply.
 
 Images use private, revalidated ETags. The supplied player keeps a memory-only
 LRU of at most 12 blobs / 24 MiB, and uses new blob URLs to restart animation
@@ -331,6 +336,15 @@ timelines without another download. It retains one displayed decoder and one
 bounded pending image; changing authorization clears images and blobs. Already
 downloaded data cannot be recalled from an independent client. There is no
 Service Worker or persistent asset cache in this version.
+
+Temporary connection failures, HTTP 408/429/5xx and image-request timeouts retry
+the same idempotent GET at most three times, with a five-second deadline per
+attempt covering both headers and body. The normal retry delays are 300 and
+900 milliseconds; a numeric Retry-After hint is capped at two seconds. Permanent
+401/403/404 responses and invalid image content are not retried. A new visual,
+pause, hidden page, disconnect or authorization withdrawal cancels pending
+downloads/backoff. No timer exists when no image is being fetched or retried,
+and no subscription, approval, answer or trust command is replayed by this logic.
 
 The shared host LRU is at most 24 images / 32 MiB and is emptied when the last
 screen unsubscribes. The single preparation worker reads only the requested file
@@ -388,7 +402,10 @@ without a decision, so the native harness can ask again.
   question/plan text, is plaintext. Use trusted local networks. TLS/Internet relay
   remain outside this interface; it is not intended for direct Internet exposure.
 - Ten sockets including unauthenticated sockets; incoming messages at most 64 KiB
-  for bounded answers/feedback; sixty commands per minute per client.
+  for bounded answers/feedback and at most sixteen nested object/array levels.
+  The depth check is iterative and precedes authentication/fingerprinting;
+  malformed or over-deep JSON closes only its source connection. Sixty commands
+  per minute per client.
 - Ping every thirty seconds; close after ninety seconds without pong. An outbound
   message/queued buffer over 1 MiB closes that client with 1013 rather than blocking
   the desktop or truncating a snapshot. Confirmation capacity is bounded.

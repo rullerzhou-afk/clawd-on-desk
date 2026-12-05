@@ -9,7 +9,7 @@ const http = require("node:http");
 const { once } = require("node:events");
 const { spawn } = require("node:child_process");
 const { WebSocket } = require("ws");
-const { createExternalSessionApi, normalizeSettings } = require("../src/network/external-session-api");
+const { createExternalSessionApi, normalizeSettings, LIMITS } = require("../src/network/external-session-api");
 const { createExternalApiClientStore } = require("../src/network/external-api-token-store");
 const { projectExternalSessions } = require("../src/network/external-session-projection");
 const { ExternalSessionClient } = require("../src/network/external-session-client");
@@ -188,6 +188,47 @@ test("authentication is first-message only and sends no data for bad credentials
   assert.equal(messages.length, 0);
 });
 
+test("deep JSON from a read-only peer is rejected without interrupting other clients or the listener", async t => {
+  const fixture = await setup(t);
+  const readonly = fixture.store.create({ name: "Depth probe", scopes: ["state"] });
+  const probe = await connect(t, fixture, readonly.token), other = await connect(t, fixture);
+  const raw = '{"version":1,"type":"command","instanceId":' + JSON.stringify(probe.messages[0].instanceId)
+    + ',"id":"nested","name":"unknown","args":{"value":' + "[".repeat(10000) + "0" + "]".repeat(10000) + "}}";
+  assert.ok(Buffer.byteLength(raw) < LIMITS.maxPayload);
+  const closed = once(probe.ws, "close"); probe.ws.send(raw);
+  const [code, reason] = await closed;
+  assert.equal(code, 1008); assert.match(reason.toString(), /nesting limit/);
+  assert.equal(fixture.api.getStatus().status, "running");
+  assert.equal((await other.command("session.focus", { sessionId: session().id })).status, "dispatched");
+  const fresh = await connect(t, fixture, readonly.token);
+  assert.equal(fresh.messages[1].type, "snapshot");
+});
+
+test("JSON depth is bounded before authentication and brackets in strings do not count as nesting", async t => {
+  const fixture = await setup(t);
+  const peer = new WebSocket(fixture.url); const messages = [];
+  peer.on("message", message => messages.push(message)); t.after(() => peer.terminate());
+  await once(peer, "open"); const closed = once(peer, "close");
+  peer.send('{"version":1,"type":"authenticate","token":' + "[".repeat(30) + "0" + "]".repeat(30) + "}");
+  assert.equal((await closed)[0], 1008); assert.equal(messages.length, 0);
+  const client = await connect(t, fixture);
+  assert.equal((await client.command("unknown", { value: "[".repeat(10000) })).status, "unsupported");
+  const bounded = { value: {} }; let cursor = bounded.value;
+  for (let i = 0; i < LIMITS.maxJsonDepth - 3; i++) { cursor.child = {}; cursor = cursor.child; }
+  assert.equal((await client.command("unknown", bounded)).status, "unsupported");
+});
+
+test("fingerprint serialization failure is contained even if an injected depth policy is relaxed", async t => {
+  const fixture = await setup(t, { dependencies: { limits: { maxJsonDepth: 20000 } } });
+  const probe = await connect(t, fixture), other = await connect(t, fixture);
+  const raw = '{"version":1,"type":"command","instanceId":' + JSON.stringify(probe.messages[0].instanceId)
+    + ',"id":"nested","name":"unknown","args":' + "[".repeat(10000) + "0" + "]".repeat(10000) + "}";
+  const closed = once(probe.ws, "close"); probe.ws.send(raw);
+  const [code, reason] = await closed;
+  assert.equal(code, 1008); assert.match(reason.toString(), /Invalid command JSON/);
+  assert.equal((await other.command("session.focus", { sessionId: session().id })).status, "dispatched");
+});
+
 test("ready and full snapshot precede sequential metadata and removal deltas", async t => {
   const fixture = await setup(t);
   const peer = await connect(t, fixture);
@@ -309,6 +350,18 @@ test("only the explicit example assets are served, without tokens or private fil
     assert.ok(!(await response.text()).includes(fixture.token));
   }
   assert.equal((await fetch(`${base}/api/v1/example/../../external-api-token.json`)).status, 404);
+});
+
+test("the pet page permits its selected HTTP(S) asset origin while the session board retains its CSP", async t => {
+  const fixture = await setup(t);
+  const base = fixture.url.replace("ws:", "http:").replace("/api/v1/ws", "");
+  const pet = await fetch(base + "/api/v1/pet/"), board = await fetch(base + "/api/v1/example/");
+  const directive = response => response.headers.get("content-security-policy").split(";").find(value => value.trim().startsWith("connect-src"));
+  assert.match(directive(pet), /\bhttp:/); assert.match(directive(pet), /\bhttps:/);
+  assert.equal(directive(board).trim(), "connect-src 'self' ws: wss:");
+  const html = await pet.text(); assert.ok(html.includes('src="asset-client.js"'));
+  const script = await fetch(base + "/api/v1/pet/asset-client.js");
+  assert.equal(script.status, 200); assert.ok((await script.text()).includes("fetchPetAsset"));
 });
 
 test("LAN scope is explicitly enabled and withdrawing it closes the old connection", async t => {

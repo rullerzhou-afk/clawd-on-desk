@@ -26,22 +26,19 @@
   endpoint.value = location.origin + "/api/v1/ws";
   let client = null, subscribed = false, reconciling = false, reconcileAgain = false, paused = false, connected = false, latest = null;
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-  const { PetPlayer, MAX_ASSET_BYTES } = globalThis.ClawdPetPlayer;
+  const { PetPlayer } = globalThis.ClawdPetPlayer;
+  const { fetchPetAsset } = globalThis.ClawdPetAssetClient;
   const player = new PetPlayer({ element: byId("pet-stage"), onStatus(value) {
     empty.hidden = value === "ready";
     if (!paused) status.textContent = t(value === "ready" ? "connected" : value);
     if (value !== "ready") empty.textContent = t(value);
   }, async getAsset(asset, signal) {
     const current = client;
-    if (!current?.data?.capabilities.pet || !subscribed || document.hidden) throw new Error("Pet access ended");
-    const url = new URL(current.url); url.protocol = url.protocol === "wss:" ? "https:" : "http:";
-    url.pathname = "/api/v1/pet/assets/" + asset.id;
     // The URL contains only a content hash. Credentials are memory-only headers,
     // never query parameters, storage entries or part of a downloadable SVG.
-    const response = await fetch(url, { headers: { Authorization: "Bearer " + current.token }, signal,
-      credentials: "omit", cache: "no-cache", redirect: "error" });
-    if (!response.ok || Number(response.headers.get("content-length")) > MAX_ASSET_BYTES) throw new Error("Image unavailable");
-    return response.blob();
+    return fetchPetAsset({ endpoint: current.url, token: current.token, asset, signal,
+      canFetch: () => client === current && current.data?.capabilities.pet === true
+        && subscribed && !paused && !document.hidden });
   } });
 
   async function reconcile() {

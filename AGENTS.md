@@ -234,6 +234,7 @@ Copilot CLI 同步走 `<COPILOT_HOME 或 ~/.copilot>/hooks/hooks.json`，marker-
 - Mobile Preview 是独立的 LAN listener，候选范围为 `0.0.0.0:23334-23338`；它不写 `runtime.json`，不得把该范围误写成 hook / custom-agent HTTP ingress 范围
 - External API 是独立 listener（默认关闭、回环 `23339`）；具名客户端的 state/focus/approve/answer/plan/trust/pet 授权与各自全局开关取交集，新能力默认关闭，旧 token 不自动获得 answer/plan/trust/pet。v2 凭据只存 hash，创建/重发时由主进程复制 token；状态、客户端列表、设置广播和日志不含 token/hash。状态按 Dashboard 白名单投影，控制只接受 canonical session ID / owner request ID；Mobile 凭据不能用于此接口。
 - 小屏桌宠是独立按需消费端：只订阅 displayed-visual owner 的已确认 visual，不重算 state/tier、不建主机渲染窗口、不串流截图。仅看板、开关关闭或无人订阅时不得读取主题、扫描/哈希素材、启动 worker 或帧定时器。最后一个订阅退出必须撤监听、终止准备 worker、清空主机 LRU。素材通过 Bearer header + 现存授权订阅读取，权限校验必须先于 ETag/304；theme epoch 变化立即失效旧素材。外部 SVG 与 built-in SVG 都消毒后在小屏 img 中运行，只内联白名单 PNG/WebP 依赖，不分发原始脚本、文件路径或目录。详细协议/边界见 `docs/guides/external-session-api.md`。
+- 外部 WS 的字节上限不能代替 JSON 嵌套上限：JSON.parse 能接受约 20 KiB 的深层数组，但紧接着的 JSON.stringify 指纹会抛出未捕获 RangeError。所有消息在认证/指纹之前以非递归遍历限制 object/array 深度，指纹仍需局部异常保护；回归必须从只读客户端发送深层合法 JSON，并确认其他连接和主进程继续工作。
 - 不同客户端的投影与 seq 必须独立：无对应交互权限的客户端不收到正文/request ID，隐藏更新不能造成序号缺口。remote-only 是否仍有 reviewer 按当前请求 action 所需 scope 判定；只有 answer 的客户端不能保活普通审批，只有 approve 的客户端不能保活答题。必须覆盖“单独撤销一人 → 另一人仍能决定”及“最后一个兼容 reviewer 退出 → no-decision，旁观连接仍在线”。
 - External API 的 question/plan/trust 必须由 route-owned interaction.capabilities 和既有 adapter/source gate 授权。选项按 index 映射回原始标签；含控制字符/双向格式标记或无效 Unicode 的标签在外部投影会变形、甚至与另一选项同名，必须阻止外部答题而保留原生通道。wire question key 包括 `__proto__` 时，普通赋值会丢失答案；答案映射要用自有数据属性，回归必须检查真实 HTTP allow 的 updatedInput 中每个原始键都存在。
 - 计划正文只能来自具名 plan 字段，不能把含路径/权限的通用本地 detail 当网络预览。plan route 原本不进入 Telegram/飞书 remote approval，新增外部观察需在自动化之后走独立 seam；观察失败不得消费或中断桌面请求。验证同时覆盖完整原始 updatedInput、反馈 deny/message、截断提示和不支持来源的 native fallback。
@@ -280,6 +281,7 @@ Copilot CLI 同步走 `<COPILOT_HOME 或 ~/.copilot>/hooks/hooks.json`，marker-
 - 透明窗口、托盘、真实拖拽、跨平台前台聚焦等 Electron 行为仍以手动验证为主
 - Electron fixture 的等待表达式应返回 Boolean/标量；executeJavaScript 返回 DOM element 会因 IPC 无法克隆报错，不是目标 UI 失败。外部答题/反馈表单还要通过无关 snapshot 更新验证输入值、焦点和 selection range 均保持，且请求撤下或权限撤回后清理草稿；静态截图不能替代这些交互检查。
 - 小屏图片 naturalWidth/complete 必须在本次 player 状态为 ready、且对应目标 theme/asset 已装入时检查；旧 img.complete=true 可以让截图误收加载占位。宽屏/小屏必须核对变换后完整图像的 bbox 在 viewport 内，单设 max-height 不会按 aspect ratio 同步缩小宽度，放大与锚点/offset 还会造成额外裁切。真实 APNG/SVG/strip 播放用间隔帧像素差证明，暂停用稳定帧+已退订+零主机缓存证明；关闭/仅看板/播放三态要记录渲染进程数量和准备计数，不把短时 CPU 采样当全平台功耗保证。
+- 小屏地址输入、Bearer CORS 和页面 connect-src 必须同时覆盖选定 WS 对应的 HTTP(S) 素材 origin；“已认证/已订阅”不能证明跨 origin 图片可显示，回归用两个真实 listener + 浏览器实际图片加载。临时素材 GET 失败时主机相同 visual 去重不会再补发，因此只能在幂等图片 GET 层做有界重试，并验证永久拒绝不重试、新 visual/暂停/隐藏/撤权取消 timer 和在途读取；不得重播控制命令或新增无人使用时的定时任务。
 
 ## High-Risk Gotchas
 

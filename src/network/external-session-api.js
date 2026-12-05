@@ -18,6 +18,7 @@ const COMMAND_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const LIMITS = Object.freeze({
   authTimeoutMs: 5000, heartbeatMs: 30000, clientTimeoutMs: 90000,
   maxClients: 10, maxPayload: 64 * 1024, maxBufferedBytes: 1024 * 1024,
+  maxJsonDepth: 16,
   commandsPerMinute: 60, resultCacheSize: 128,
   maxAssetResponses: 8, maxAssetResponsesPerClient: 2,
 });
@@ -32,6 +33,7 @@ const STATIC_FILES = new Map([
   [PET_PATH + "index.html", ["../external-pet/index.html", "text/html; charset=utf-8"]],
   [PET_PATH + "app.js", ["../external-pet/app.js", "text/javascript; charset=utf-8"]],
   [PET_PATH + "player.js", ["../external-pet/player.js", "text/javascript; charset=utf-8"]],
+  [PET_PATH + "asset-client.js", ["../external-pet/asset-client.js", "text/javascript; charset=utf-8"]],
   [PET_PATH + "style.css", ["../external-pet/style.css", "text/css; charset=utf-8"]],
   [PET_PATH + "client.js", ["../external-session-client.js", "text/javascript; charset=utf-8"]],
 ]);
@@ -54,6 +56,21 @@ function normalizeSettings(settings = {}) {
 function exactKeys(value, keys) {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     && Object.keys(value).sort().join("|") === keys.slice().sort().join("|");
+}
+
+function hasBoundedJsonDepth(value, maximum) {
+  // JSON.parse accepts deeply nested values that recursive consumers such as
+  // JSON.stringify cannot handle. Walk iteratively before any fingerprinting.
+  const pending = [[value, 1]];
+  while (pending.length) {
+    const [item, depth] = pending.pop();
+    if (!item || typeof item !== "object") continue;
+    if (depth > maximum) return false;
+    for (const child of Object.values(item)) {
+      if (child && typeof child === "object") pending.push([child, depth + 1]);
+    }
+  }
+  return true;
 }
 
 function lanAddresses() {
@@ -351,6 +368,9 @@ function createExternalSessionApi(options = {}) {
     let message;
     try { message = JSON.parse(bytes.toString()); }
     catch { closePeer(peer, 1008, "Invalid JSON"); return; }
+    if (!hasBoundedJsonDepth(message, limits.maxJsonDepth)) {
+      closePeer(peer, 1008, "JSON nesting limit exceeded"); return;
+    }
     if (!peer.authenticated) {
       if (!exactKeys(message, ["version", "type", "token"])
         || message.version !== PROTOCOL_VERSION || message.type !== "authenticate"
@@ -382,7 +402,9 @@ function createExternalSessionApi(options = {}) {
     if (now - peer.rateStart >= 60000) { peer.rateStart = now; peer.rateCount = 0; }
     if (++peer.rateCount > limits.commandsPerMinute) { closePeer(peer, 1008, "Command rate exceeded"); return; }
     const id = typeof message?.id === "string" && COMMAND_ID_RE.test(message.id) ? message.id : null;
-    const fingerprint = JSON.stringify(message);
+    let fingerprint;
+    try { fingerprint = JSON.stringify(message); }
+    catch { closePeer(peer, 1008, "Invalid command JSON"); return; }
     const cached = id && peer.results.get(id);
     if (cached && cached.fingerprint !== fingerprint) { send(peer, "command_result", { id, status: "invalid" }); return; }
     const operation = cached?.operation || executeCommand(peer, message).catch(() => ({ status: "unavailable" }));
@@ -453,10 +475,16 @@ function createExternalSessionApi(options = {}) {
     if (!item || !["GET", "HEAD"].includes(req.method)) { res.writeHead(404); res.end(); return; }
     fs.readFile(path.join(EXAMPLE_ROOT, item[0]), (error, data) => {
       if (error) { res.writeHead(404); res.end(); return; }
+      // The pet page accepts a user-selected WS endpoint. Its image GETs use
+      // that endpoint's HTTP(S) origin; CORS alone cannot relax this CSP.
+      // Keep the session board's existing connection policy unchanged.
+      const connectSources = url.pathname.startsWith(PET_PATH)
+        ? "'self' ws: wss: http: https:" : "'self' ws: wss:";
       res.writeHead(200, {
         "Content-Type": item[1], "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
-        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src blob: data:; connect-src 'self' ws: wss:; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'",
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src blob: data:; connect-src "
+          + connectSources + "; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'",
       });
       res.end(req.method === "HEAD" ? undefined : data);
     });
