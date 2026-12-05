@@ -36,6 +36,7 @@ docs/**
 !docs/guides/state-mapping.zh-CN.md
 !docs/guides/telegram-approval.md
 !docs/guides/feishu-lark-remote-approval.md
+!docs/guides/external-session-api.md
 !docs/guides/release-signing.md
 !docs/guides/apt-setup.md
 !docs/guides/apt-setup.zh-CN.md
@@ -134,6 +135,8 @@ logs/
 
 # GIF recording tools (not part of main project)
 scripts/*
+!scripts/examples/
+!scripts/examples/external-session-client.js
 !scripts/apt/
 !scripts/build-remote-ssh-stdio-bridge.js
 !scripts/remote-ssh-stdio-bridge-entry.js
@@ -147,6 +150,7 @@ scripts/apt/__pycache__/
 scripts/manual/*
 !scripts/manual/README.md
 !scripts/manual/mobile-freeze-e2e.js
+!scripts/manual/external-api-native-claude.js
 !scripts/manual/remote-ssh-codespaces-546.ps1
 !scripts/manual/remote-ssh-codespaces-546-observe.ps1
 !scripts/manual/remote-ssh-codespaces-546-port-holder.js

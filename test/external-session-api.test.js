@@ -1,0 +1,248 @@
+"use strict";
+
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const http = require("node:http");
+const { once } = require("node:events");
+const { spawn } = require("node:child_process");
+const { WebSocket } = require("ws");
+const { createExternalSessionApi, normalizeSettings } = require("../src/network/external-session-api");
+const { createExternalApiTokenStore } = require("../src/network/external-api-token-store");
+const { projectExternalSessions } = require("../src/network/external-session-projection");
+const { ExternalSessionClient } = require("../src/network/external-session-client");
+const { waitUntil } = require("./helpers/permission-ingress-harness");
+
+function session(overrides = {}) {
+  return { id: "local|claude-code|fixture", agentId: "claude-code", agentName: "Claude Code",
+    displayTitle: "Fixture session", displayFolder: "fixture", state: "working", badge: "running",
+    sourceType: "local", profileId: "local", model: null, contextUsage: null, canFocus: true,
+    focusTarget: { type: "terminal", url: null }, updatedAt: 1,
+    cwd: "/private/full/path", sourcePid: 1234, assistantLastOutput: "PRIVATE OUTPUT",
+    sessionAutomationGrantId: "PRIVATE GRANT", ...overrides };
+}
+
+async function setup(t, options = {}) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-external-api-test-"));
+  const store = options.tokenStore || createExternalApiTokenStore({ filePath: path.join(directory, "token.json") });
+  let settings = { externalApiEnabled: true, externalApiFocusEnabled: true, externalApiPort: 23339, ...options.settings };
+  let snapshot = { sessions: [session()], orderedIds: [session().id] };
+  const focusCalls = [];
+  const api = createExternalSessionApi({ tokenStore: store, getSettings: () => settings,
+    getSessionSnapshot: () => snapshot, focusSession: (id, source) => { focusCalls.push({ id, source }); return true; },
+    listenPort: 0, ...options.dependencies });
+  t.after(async () => { await api.cleanup(); fs.rmSync(directory, { recursive: true, force: true }); });
+  await api.reconcile(settings);
+  const info = api.getStatus();
+  assert.equal(info.status, "running");
+  return { api, store, directory, focusCalls, url: `ws://127.0.0.1:${info.port}/api/v1/ws`,
+    setSnapshot(value) { snapshot = value; api.onSnapshot(); },
+    async setSettings(value) { settings = { ...settings, ...value }; await api.reconcile(settings); },
+  };
+}
+
+async function connect(t, fixture, token = fixture.store.ensure(), socketOptions = {}) {
+  const ws = new WebSocket(fixture.url, socketOptions);
+  const messages = [];
+  ws.on("message", bytes => messages.push(JSON.parse(bytes.toString())));
+  t.after(() => ws.terminate());
+  await once(ws, "open");
+  ws.send(JSON.stringify({ version: 1, type: "authenticate", token }));
+  await waitUntil(() => messages.some(message => message.type === "snapshot"), "snapshot missing");
+  let nextId = 1;
+  return { ws, messages,
+    async command(name, args, extra = {}) {
+      const id = extra.id || `test_${nextId++}`;
+      const start = messages.length;
+      ws.send(JSON.stringify({ version: 1, type: "command", instanceId: messages[0].instanceId, id, name, args, ...extra }));
+      await waitUntil(() => messages.slice(start).some(message => message.type === "command_result" && message.id === id), "command result missing");
+      return messages.slice(start).find(message => message.type === "command_result" && message.id === id);
+    },
+  };
+}
+
+test("defaults leave External API and both control capabilities disabled", () => {
+  assert.deepEqual(normalizeSettings(), { externalApiEnabled: false, externalApiLanEnabled: false,
+    externalApiFocusEnabled: false, externalApiApprovalEnabled: false, externalApiPort: 23339 });
+});
+
+test("allowlist projection preserves unknown values and excludes private Dashboard fields", () => {
+  const projected = projectExternalSessions({ sessions: [session()], orderedIds: [session().id] }, [], { externalApiFocusEnabled: true });
+  const serialized = JSON.stringify(projected);
+  for (const privateValue of ["/private/full/path", "PRIVATE OUTPUT", "PRIVATE GRANT", "sourcePid"]) assert.ok(!serialized.includes(privateValue));
+  assert.equal(projected.sessions[0].model, null);
+  assert.equal(projected.sessions[0].contextUsage, null);
+  assert.equal(projected.harnesses[0].state, "working");
+});
+
+test("authentication is first-message only and sends no data for bad credentials", async t => {
+  const fixture = await setup(t);
+  const ws = new WebSocket(fixture.url);
+  const messages = []; ws.on("message", value => messages.push(value));
+  await once(ws, "open");
+  const closed = once(ws, "close");
+  ws.send(JSON.stringify({ version: 1, type: "authenticate", token: "0".repeat(64) }));
+  assert.equal((await closed)[0], 1008);
+  assert.equal(messages.length, 0);
+});
+
+test("ready and full snapshot precede sequential metadata and removal deltas", async t => {
+  const fixture = await setup(t);
+  const peer = await connect(t, fixture);
+  assert.deepEqual(peer.messages.map(message => message.type), ["ready", "snapshot"]);
+  assert.equal(peer.messages[0].seq, peer.messages[1].seq);
+  fixture.setSnapshot({ sessions: [session({ model: "fixture-model", contextUsage: { used: 120, limit: 1000, percent: 12 }, metadataUpdatedAt: 3 })], orderedIds: [session().id] });
+  await waitUntil(() => peer.messages.length === 3, "metadata delta missing");
+  assert.equal(peer.messages[2].seq, peer.messages[1].seq + 1);
+  assert.equal(peer.messages[2].upsert.sessions[0].contextUsage.percent, 12);
+  fixture.setSnapshot({ sessions: [], orderedIds: [] });
+  await waitUntil(() => peer.messages.length === 4, "removal delta missing");
+  assert.deepEqual(peer.messages[3].removed.sessions, [session().id]);
+  assert.deepEqual(peer.messages[3].removed.harnesses, ["claude-code"]);
+});
+
+test("focus uses live canonical identity, rejects stale/extra input and does not repeat a command ID", async t => {
+  const fixture = await setup(t);
+  const peer = await connect(t, fixture);
+  assert.equal((await peer.command("session.focus", { sessionId: session().id }, { instanceId: "old-instance" })).status, "stale_instance");
+  assert.equal((await peer.command("session.focus", { sessionId: session().id, url: "file:///arbitrary" })).status, "invalid");
+  assert.equal((await peer.command("session.focus", { sessionId: "missing" })).status, "not_found");
+  assert.equal((await peer.command("session.focus", { sessionId: session().id }, { id: "same" })).status, "dispatched");
+  assert.equal((await peer.command("session.focus", { sessionId: session().id }, { id: "same" })).status, "dispatched");
+  assert.equal(fixture.focusCalls.length, 1);
+  assert.equal(fixture.focusCalls[0].source.requestSource, "external-api");
+  fixture.setSnapshot({ sessions: [session({ canFocus: false, focusUnavailableReason: "remote-unavailable" })], orderedIds: [session().id] });
+  assert.equal((await peer.command("session.focus", { sessionId: session().id })).status, "unavailable");
+  await fixture.setSettings({ externalApiFocusEnabled: false });
+  assert.equal((await peer.command("session.focus", { sessionId: session().id })).status, "forbidden");
+});
+
+test("token rotation closes old sockets, revokes old credentials and preserves access when saving fails", async t => {
+  const fixture = await setup(t);
+  const oldToken = fixture.store.ensure();
+  const peer = await connect(t, fixture);
+  const closed = once(peer.ws, "close");
+  assert.equal(fixture.api.rotateToken().status, "ok");
+  assert.equal((await closed)[0], 1008);
+  assert.notEqual(fixture.store.ensure(), oldToken);
+  const next = await connect(t, fixture);
+  assert.equal((await next.command("session.focus", { sessionId: session().id })).status, "dispatched");
+  const bad = new WebSocket(fixture.url); await once(bad, "open");
+  const rejected = once(bad, "close"); bad.send(JSON.stringify({ version: 1, type: "authenticate", token: oldToken }));
+  assert.equal((await rejected)[0], 1008);
+
+  const fixedToken = "a".repeat(64);
+  const failing = await setup(t, { tokenStore: { ensure: () => fixedToken, rotate() { throw new Error("test write failure"); } } });
+  const surviving = await connect(t, failing);
+  assert.throws(() => failing.api.rotateToken(), /write failure/);
+  assert.equal((await surviving.command("session.focus", { sessionId: session().id })).status, "dispatched");
+});
+
+test("focus preserves long canonical IDs that fit the protocol message limit", async t => {
+  const fixture = await setup(t);
+  const canonicalId = "s1.bG9jYWw." + Buffer.from("session-" + "x".repeat(500)).toString("base64url");
+  assert.ok(canonicalId.length > 512);
+  fixture.setSnapshot({ sessions: [session({ id: canonicalId })], orderedIds: [canonicalId] });
+  const peer = await connect(t, fixture);
+  assert.equal(peer.messages[1].sessions[0].id, canonicalId);
+  assert.equal((await peer.command("session.focus", { sessionId: canonicalId })).status, "dispatched");
+  assert.equal(fixture.focusCalls[0].id, canonicalId);
+});
+
+test("listener reports an occupied port without binding another port", async t => {
+  const occupied = http.createServer(); occupied.listen(0, "127.0.0.1"); await once(occupied, "listening");
+  t.after(() => occupied.close());
+  const api = createExternalSessionApi({ tokenStore: { ensure: () => "a".repeat(64) }, getSessionSnapshot: () => ({}), focusSession: () => false });
+  t.after(() => api.cleanup());
+  await api.reconcile({ externalApiEnabled: true, externalApiPort: occupied.address().port });
+  assert.equal(api.getStatus().status, "error");
+  assert.equal(api.getStatus().errorCode, "PORT_IN_USE");
+  assert.equal(api.getStatus().port, null);
+});
+
+test("authentication timeout and oversized messages cannot retain a data connection", async t => {
+  const fixture = await setup(t, { dependencies: { limits: { authTimeoutMs: 40 } } });
+  const idle = new WebSocket(fixture.url); await once(idle, "open");
+  assert.equal((await once(idle, "close"))[0], 1008);
+  const large = new WebSocket(fixture.url); large.on("error", () => {}); await once(large, "open");
+  const closed = once(large, "close"); large.send("x".repeat(5000));
+  assert.equal((await closed)[0], 1009);
+});
+
+test("connection limit, heartbeat and outbound backpressure bound external clients", async t => {
+  const fixture = await setup(t, { dependencies: { limits: { maxClients: 1, heartbeatMs: 10, clientTimeoutMs: 60 } } });
+  const peer = await connect(t, fixture, fixture.store.ensure(), { autoPong: false });
+  const extra = new WebSocket(fixture.url);
+  await assert.rejects(once(extra, "open"), /503/);
+  assert.equal((await once(peer.ws, "close"))[0], 1001);
+  const bounded = await setup(t, { dependencies: { limits: { maxBufferedBytes: 512 } } });
+  const slow = new WebSocket(bounded.url); await once(slow, "open");
+  const closed = once(slow, "close");
+  slow.send(JSON.stringify({ version: 1, type: "authenticate", token: bounded.store.ensure() }));
+  assert.equal((await closed)[0], 1013);
+  assert.equal(bounded.api.getStatus().status, "running");
+});
+
+test("the reusable client reconnects with a latest snapshot and never replays commands", async t => {
+  const fixture = await setup(t);
+  const client = new ExternalSessionClient({ url: fixture.url, token: fixture.store.ensure(), WebSocket });
+  t.after(() => client.close()); client.connect();
+  await waitUntil(() => client.data, "client snapshot missing");
+  assert.equal((await client.command("session.focus", { sessionId: session().id })).status, "dispatched");
+  client.ws._socket.destroy();
+  await waitUntil(() => !client.data, "client did not disconnect");
+  fixture.setSnapshot({ sessions: [session({ displayTitle: "Latest title" })], orderedIds: [session().id] });
+  await waitUntil(() => client.data?.sessions[0].title === "Latest title", "reconnect snapshot stale");
+  assert.equal(fixture.focusCalls.length, 1);
+  const bad = { version: 1, instanceId: client.instanceId, seq: client.data.seq + 2, type: "update" };
+  assert.throws(() => client.receive(bad), /Sequence gap/);
+});
+
+test("only the explicit example assets are served, without tokens or private files", async t => {
+  const fixture = await setup(t);
+  const base = fixture.url.replace("ws:", "http:").replace("/api/v1/ws", "");
+  for (const asset of ["", "app.js", "client.js", "style.css"]) {
+    const response = await fetch(`${base}/api/v1/example/${asset}`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.ok(!(await response.text()).includes(fixture.store.ensure()));
+  }
+  assert.equal((await fetch(`${base}/api/v1/example/../../external-api-token.json`)).status, 404);
+});
+
+test("LAN scope is explicitly enabled and withdrawing it closes the old connection", async t => {
+  const fixture = await setup(t);
+  assert.equal(fixture.api.getStatus().host, "127.0.0.1");
+  const original = await connect(t, fixture);
+  const closed = once(original.ws, "close");
+  await fixture.setSettings({ externalApiLanEnabled: true });
+  assert.equal((await closed)[0], 1008);
+  assert.equal(fixture.api.getStatus().host, "0.0.0.0");
+  fixture.url = `ws://127.0.0.1:${fixture.api.getStatus().port}/api/v1/ws`;
+  const lan = await connect(t, fixture);
+  assert.equal(lan.messages[1].type, "snapshot");
+  const disconnected = once(lan.ws, "close");
+  await fixture.setSettings({ externalApiLanEnabled: false });
+  assert.equal((await disconnected)[0], 1008);
+  assert.equal(fixture.api.getStatus().host, "127.0.0.1");
+});
+
+test("the shipped Node example watches state and dispatches a canonical focus command", async t => {
+  const fixture = await setup(t);
+  const tokenFile = path.join(fixture.directory, "client-token.txt"); fs.writeFileSync(tokenFile, fixture.store.ensure());
+  const script = path.resolve(__dirname, "../scripts/examples/external-session-client.js");
+  const focus = spawn(process.execPath, [script, "--url", fixture.url, "--token-file", tokenFile, "focus", session().id], { stdio: ["ignore", "pipe", "pipe"] });
+  let output = ""; focus.stdout.on("data", bytes => { output += bytes; });
+  assert.equal((await once(focus, "close"))[0], 0);
+  assert.equal(JSON.parse(output).status, "dispatched");
+  assert.equal(fixture.focusCalls[0].id, session().id);
+  const watch = spawn(process.execPath, [script, "--url", fixture.url, "--token-file", tokenFile, "watch"], { stdio: ["ignore", "pipe", "pipe"] });
+  t.after(() => { if (watch.exitCode === null) watch.kill("SIGINT"); });
+  let watched = ""; watch.stdout.on("data", bytes => { watched += bytes; });
+  await waitUntil(() => watched.includes("\n"), "Node example did not emit a snapshot");
+  assert.equal(JSON.parse(watched.split("\n")[0]).sessions[0].id, session().id);
+  const stopped = once(watch, "close"); watch.kill("SIGINT");
+  assert.equal((await stopped)[0], 0);
+});

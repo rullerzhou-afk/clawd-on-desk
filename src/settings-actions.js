@@ -665,6 +665,11 @@ const updateRegistry = {
     commandOnly: true,
     lockKey: "mobilePreview",
   },
+  externalApiEnabled: { validate: requireBoolean("externalApiEnabled"), lockKey: "externalApi" },
+  externalApiLanEnabled: { validate: requireBoolean("externalApiLanEnabled"), lockKey: "externalApi" },
+  externalApiFocusEnabled: { validate: requireBoolean("externalApiFocusEnabled"), lockKey: "externalApi" },
+  externalApiApprovalEnabled: { validate: requireBoolean("externalApiApprovalEnabled"), lockKey: "externalApi" },
+  externalApiPort: { validate: requireIntegerInRange("externalApiPort", 1, 65535), lockKey: "externalApi" },
 
   // ── System-backed prefs (object-form: validate + effect pre-commit gate) ──
   autoStartWithClaude,
@@ -1027,6 +1032,13 @@ function setPermissionAutomationMode(payload, deps) {
   }
   return { status: "ok", commit };
 }
+
+function rotateExternalApiToken(_payload, deps = {}) {
+  if (typeof deps.rotateExternalApiToken !== "function") return { status: "error", message: "External API unavailable" };
+  try { return deps.rotateExternalApiToken(); }
+  catch (error) { return { status: "error", message: error.code || "TOKEN_WRITE_FAILED" }; }
+}
+rotateExternalApiToken.lockKey = "externalApi";
 
 function setMobilePermissionPreviewEnabled(payload, deps = {}) {
   if (!payload || typeof payload !== "object") {
@@ -2962,6 +2974,7 @@ const commandRegistry = {
   setDeepseekBalanceCollectionEnabled,
   setPermissionAutomationMode,
   setMobilePermissionPreviewEnabled,
+  "externalApi.rotateToken": rotateExternalApiToken,
   "mobilePreview.refreshPairCode": refreshMobilePairCode,
   "mobilePreview.resetAccess": resetMobileAccess,
   "mobilePreview.revokeDevice": revokeMobileDevice,

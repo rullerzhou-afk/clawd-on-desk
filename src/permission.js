@@ -28,6 +28,7 @@ const { isPassiveNotifyEntry, isNativeQuestionNotify } = require("./passive-noti
 const { DEFAULT_CODEX_PROFILE_ID } = require("./codex-profiles");
 const { isCodexRemoteFallbackSuppressed } = require("./codex-remote-fallback-notice");
 const { validateQuestionAnswers } = require("./agent-question-wire");
+const { createExternalPermissionChannel } = require("./external-permission-channel");
 const { reminderHolds } = require("./permission-reminder");
 const { isPermissionReviewEnabled } = require("./permission-review");
 const { reviewStampAllows } = require("./permission-review-command");
@@ -895,6 +896,16 @@ const t = createTranslator(() => ctx.lang);
 
 // Each entry: { res, abortHandler, suggestions, sessionId, bubble, hideTimer, toolName, toolInput, resolvedSuggestion, createdAt, measuredHeight }
 const pendingPermissions = [];
+const externalPermissions = createExternalPermissionChannel({
+  isPending: (entry) => pendingPermissions.includes(entry),
+  describeEntry: describeExternalPermission,
+  applyDecision: (entry, decision) => handleRemoteApprovalDecision(
+    entry, decision, "external-api", externalPermissions.client
+  ),
+  onAvailable: () => {
+    for (const entry of pendingPermissions) entry._startLateExternalApproval?.();
+  },
+});
 let expandedPermissionEntry = null;
 // Presentation/projection state is owned beside pendingPermissions. Raw
 // permission entries never cross this boundary: consumers receive only frozen,
@@ -3162,6 +3173,7 @@ function dismissPermissionWithoutDecision(permEntry, message) {
 }
 
 function notifyPermissionsChanged(reason) {
+  externalPermissions.refresh();
   if (expandedPermissionEntry && !pendingPermissions.includes(expandedPermissionEntry)) {
     expandedPermissionEntry = null;
   }
@@ -3797,6 +3809,9 @@ function getTelegramApprovalClient() {
 
 function getRemoteApprovalClients() {
   const clients = [];
+  if (externalPermissions.client.isEnabled()) {
+    clients.push({ name: "external-api", client: externalPermissions.client });
+  }
   const telegramClient = getTelegramApprovalClient();
   if (telegramClient) clients.push({ name: "telegram", client: telegramClient });
   if (typeof ctx.getRemoteApprovalClients === "function") {
@@ -3838,6 +3853,7 @@ function notifyRemoteApprovalResolved(permEntry, outcome = {}, options = {}) {
 }
 
 function cancelRemoteApproval(permEntry, options = {}) {
+  if (permEntry) delete permEntry._startLateExternalApproval;
   if (permEntry && permEntry.sessionTrustCandidate && typeof ctx.cancelSessionTrustCandidate === "function") {
     try {
       ctx.cancelSessionTrustCandidate(permEntry, {
@@ -3973,9 +3989,49 @@ function dismissPermissionForTerminal(perm) {
   ctx.focusTerminalForSession(perm.sessionId, { fallbackEntry: buildPermissionFocusEntry(perm) });
 }
 
+// External clients only see ordinary, live Allow Once / Deny requests. This
+// uses the route-owned interaction and registry capability, never tool-name
+// guessing, and is re-run immediately before every external decision.
+function describeExternalPermission(entry) {
+  if (!isPermissionEntryLive(entry) || !isRemoteApprovalActionable(entry)
+    || !isValidInteraction(entry.interaction)
+    || entry.interaction.capabilities.allowDeny !== true
+    || isDecisionInteraction(entry.interaction)
+    || entry.interaction.intent === INTERACTION_INTENT.HUMAN_QUESTION
+    || entry.codexAutomationClaim === true
+    || getAgent(entry.agentId)?.capabilities?.permissionApproval !== true
+    || ctx.doNotDisturb
+    || (typeof ctx.isAgentEnabled === "function" && !ctx.isAgentEnabled(entry.agentId))
+    || (typeof ctx.isAgentPermissionsEnabled === "function" && !ctx.isAgentPermissionsEnabled(entry.agentId))) return null;
+  if ((entry.subagentId || entry.subagentType)
+    && (typeof ctx.isAgentSubagentPermissionsEnabled !== "function"
+      || !ctx.isAgentSubagentPermissionsEnabled(entry.agentId))) return null;
+  if (entry.isCodex && !(entry.codexAutoManual === true
+      && typeof ctx.getCodexPermissionMode === "function" && ctx.getCodexPermissionMode() === "auto")
+    && (typeof ctx.isCodexPermissionInterceptEnabled !== "function"
+      || !ctx.isCodexPermissionInterceptEnabled())) return null;
+  const session = ctx.sessions?.get(entry.sessionId);
+  const notices = buildRemoteApprovalPayload(entry).fields.filter(field =>
+    field.label === t("approvalDetailReminder") || field.label === t("approvalDetailReview")
+  ).map(field => field.value);
+  return {
+    sessionId: entry.sessionId,
+    agentId: entry.agentId,
+    toolName: compactRemoteApprovalText(entry.toolName || "", 80),
+    summary: buildRemoteApprovalSummary(entry),
+    notices: Object.freeze(notices),
+    folder: compactRemoteApprovalText(basenameForDisplay(session?.cwd || entry.cwd || ""), 80),
+    createdAt: Number.isFinite(entry.createdAt) ? entry.createdAt : null,
+    actions: Object.freeze(["allow", "deny"]),
+  };
+}
+
 function maybeStartRemoteApproval(permEntry) {
   if (!isRemoteApprovalActionable(permEntry)) return false;
   if (pendingPermissions.indexOf(permEntry) === -1) return false;
+  // Routes reach this seam after automatic approval has had its chance. Track
+  // desktop requests even without a connected client for late subscriptions.
+  externalPermissions.track(permEntry);
   const clients = getRemoteApprovalClients();
   if (!clients.length) return false;
 
@@ -4029,7 +4085,14 @@ function maybeStartRemoteApproval(permEntry) {
     if (controller) controllers.push(controller);
     let request;
     try {
-      if (
+      if (client === externalPermissions.client) {
+        const record = externalPermissions.track(permEntry);
+        if (!record) continue;
+        request = client.requestApproval(record, {
+          ...(controller ? { signal: controller.signal } : {}),
+          onDelivered: onRemoteCardDelivered,
+        });
+      } else if (
         isValidInteraction(permEntry.interaction)
         && permEntry.interaction.intent === INTERACTION_INTENT.HUMAN_QUESTION
         && permEntry.interaction.capabilities.answerQuestions
@@ -4099,6 +4162,34 @@ function maybeStartRemoteApproval(permEntry) {
       });
   }
   if (!started) return false;
+  // A late subscriber can join a request already owned by another remote
+  // channel. Append its waiter to this same settlement set, so one sibling
+  // losing connectivity cannot fall back while the external client can act.
+  permEntry._startLateExternalApproval = () => {
+    const client = externalPermissions.client;
+    if (!pendingPermissions.includes(permEntry) || !client.isEnabled()
+      || client.hasPendingRequest(permEntry)) return;
+    const record = externalPermissions.track(permEntry);
+    if (!record) return;
+    const controller = new AbortController();
+    const request = client.requestApproval(record, { signal: controller.signal, onDelivered: onRemoteCardDelivered });
+    remoteRequests.push({ name: "external-api", client, controller, signal: controller.signal });
+    controllers.push(controller);
+    permEntry.remoteApprovalRequests = remoteRequests;
+    permEntry.remoteApprovalAbortControllers = controllers;
+    Promise.resolve(request).then(decision => {
+      if (!isRemoteApprovalDecision(decision) || handleRemoteApprovalDecision(permEntry, decision, "external-api", client) === false) {
+        settledWithoutDecision += 1;
+        maybeFallBackRemoteOnlyEntry();
+      }
+    }).catch(() => {
+      settledWithoutDecision += 1;
+      maybeFallBackRemoteOnlyEntry();
+    }).finally(() => {
+      const index = permEntry.remoteApprovalAbortControllers?.indexOf(controller);
+      if (index >= 0) permEntry.remoteApprovalAbortControllers.splice(index, 1);
+    });
+  };
   permEntry.remoteApprovalRequests = remoteRequests;
   if (controllers.length) {
     permEntry.remoteApprovalAbortControllers = controllers;
@@ -4118,6 +4209,7 @@ function isRemoteApprovalDecision(decision) {
 }
 
 function remoteDecisionSource(name) {
+  if (name === "external-api") return "external-api";
   if (name === "telegram") return "remote";
   if (name === "feishu") return "feishu";
   return "remote";
@@ -6312,6 +6404,7 @@ function clearKimiNotifyBubbles(sessionId, reason = sessionId ? "kimi-session-re
 }
 
 function cleanup() {
+  externalPermissions.cleanup();
   // Unregister hotkeys
   if (registeredAllowAccel !== null) {
     try { globalShortcut.unregister(registeredAllowAccel); } catch {}
@@ -6341,6 +6434,7 @@ function cleanup() {
 return {
   showPermissionBubble, resolvePermissionEntry,
   permissionObservation,
+  externalApi: externalPermissions.api,
   sendPermissionResponse, repositionBubbles, permLog,
   pendingPermissions, PASSTHROUGH_TOOLS,
   getVisibleBubbleBounds,

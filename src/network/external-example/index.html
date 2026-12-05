@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Clawd external session board</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="client.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header><div><span class="eyebrow">CLAWD · EXTERNAL API</span><h1>Session board</h1></div><span id="status" role="status">Disconnected</span></header>
+  <form id="connection">
+    <label>Host or WebSocket URL<input id="endpoint" type="text" autocomplete="off" spellcheck="false" required></label>
+    <label>API token<input id="token" type="password" autocomplete="off" spellcheck="false" minlength="64" maxlength="64" required></label>
+    <div class="connect-actions"><button id="connect" type="submit">Connect</button><button id="disconnect" type="button" class="secondary">Disconnect</button></div>
+    <p class="hint">Get the token in Clawd Settings → Permissions &amp; approval → Network channels → External API. This page keeps it in memory only.</p>
+  </form>
+  <main>
+    <div id="harnesses" aria-label="Harness summary"></div>
+    <section><div class="section-title"><h2>Sessions</h2><span class="hint">↑ ↓ select · Enter opens</span></div><div id="sessions"><p class="empty">Connect to see live sessions.</p></div></section>
+    <section><h2>Waiting for approval</h2><div id="permissions"><p class="empty">No requests.</p></div></section>
+  </main>
+  <p id="feedback" role="status" aria-live="polite"></p>
+</body>
+</html>

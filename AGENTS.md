@@ -99,6 +99,7 @@ Copilot CLI 同步走 `<COPILOT_HOME 或 ~/.copilot>/hooks/hooks.json`，marker-
 - `docs/guides/codex-wsl-clarification.md`：Codex / WSL 路径与 Node 说明
 - `docs/guides/guide-remote-ssh.md`：Remote SSH 用户流程、Codespaces 单会话 transport 与共享主机边界
 - `docs/guides/telegram-approval.md` / `docs/guides/feishu-lark-remote-approval.md`：远程审批设置与失败回退语义
+- `docs/guides/external-session-api.md`：脚本/小屏设备独立 WS 协议、能力开关、快照/增量与审批回退
 - `docs/guides/roam-fence.md`：自由漫游与可选围栏
 
 ## Runtime Summary
@@ -231,6 +232,8 @@ Copilot CLI 同步走 `<COPILOT_HOME 或 ~/.copilot>/hooks/hooks.json`，marker-
 - 本地 HTTP 只监听 `127.0.0.1`：runtime 端口 → 23333–23337 → 服务端私有动态端口提示 → 系统分配端口；EACCES / EADDRINUSE 有界回退。`address().port` 是实际端口，动态端口必须成功写入 `~/.clawd/runtime.json` 才发布/同步。`local-server-port.json` 只作重启提示、退出保留；initServer 默认不读写它，仅 main.js 注入。客户端接受合法 runtime 端口，扫描仍只限五个 legacy 端口；Remote SSH identity/profile 固定端口约束不变。
 - 范围外本地 HTTP 审批使用精确 `/permission/clawd-on-desk` 所有权标记（不是认证）；任意范围外普通 `/permission` 不归 Clawd 所有。远端 ingress 不接受此本地路径。独立 Linux home 的 WSL 无法发现 Windows 动态端口，Pair 提前明确报错；Windows Node interop 使用 Windows runtime 不受此发现限制。
 - Mobile Preview 是独立的 LAN listener，候选范围为 `0.0.0.0:23334-23338`；它不写 `runtime.json`，不得把该范围误写成 hook / custom-agent HTTP ingress 范围
+- External API 是另一个独立 listener（默认关闭、回环 `23339`），token 单独存于 userData，普通设置广播和日志不含凭据。状态必须投影共享 Dashboard snapshot 的字段白名单；控制只接受 canonical session ID / owner 生成的 request ID。审批由 permission owner 的 externalApi seam 管理，复用既有并行决定与 remote-only no-decision 回退；Mobile token 永远不获得控制权限。
+- External API 的晚订阅必须把新客户端的 waiter 加入原请求的 remote settlement 集合；仅补发卡片不足以维持 remote-only 请求。验证顺序为“其他通道先持有请求 → 外部客户端晚连 → 其他通道无决定结束 → 外部决定成功”；未登记 waiter 会造成卡片刚出现就被原生回退撤下，不能只用新请求/同时连接测试代替。
 - 自定义 HTTP Agent 的 sender 必须读取 `~/.clawd/runtime.json`，不能把 23333 写死；注册不等于已连接。custom v1 只支持 `/state`，不支持 `/permission`
 - CodeBuddy PermissionRequest hook 的所有权只认本机 managed URL 或 marker `clawd-on-desk.permission.v1`；纯 `name:"clawd"` 不能触发改写/删除。裸 CLI 和 WSL 默认 preserve，Settings/startup/repair 必须显式传 local/custom permission target
 - CodeBuddy IDE 会话（hook payload `client: "CodeBuddyIDE"`）在 macOS / Windows 本机返回 `codebuddy-ide` 目标；点击时按会话记录的进程链核验正在运行的 CodeBuddy（macOS bundle 或 Windows 安装目录下的 `resources\app\product.json`），支持 `/conversation/open` 的构建用深链跳到对话。macOS 否则激活该 bundle；Windows 没有单独的应用激活，直接走既有的按 PID 窗口聚焦；都失败退回终端聚焦。Windows 可从 harness 路径向上定位安装目录；harness 退出而 sourcePid 存活时按会话超时退场，不立即删。Linux、WSL、远程走原有路径；Telegram 直发对 IDE 会话退回剪贴板
@@ -255,6 +258,7 @@ Copilot CLI 同步走 `<COPILOT_HOME 或 ~/.copilot>/hooks/hooks.json`，marker-
 - 主题状态、sleep/DND、mini mode、状态映射的细节在 `docs/project/theme-state-ui.md`
 - 官方可下载主题（`official-theme-*`）是受管分发层，不是 built-in、也不提升信任：catalog 是固定远端小目录（renderer 只能传 themeId），下载走 Electron main `net.request` 的 manual redirect + 精确 CDN host allowlist + 固定 bytes/SHA-256（未支持 host 返回稳定 `DOWNLOAD_HOST_UNSUPPORTED`，不允许 catalog 扩展 allowlist），ZIP 只在 manager 专属 staging 内流式解压并以 marker-before-rename 同卷提交，最终以 `isBuiltin=false` 加载（`trustedRuntime` 无效）。`setThemeSelection` / `removeTheme` / `officialTheme.commitInstall` / `officialTheme.uninstall` / `theme` update 共用 `lockKey="theme"`；卸载 active 主题必须等 `waitForThemeReloadSettled()`。主仓库附带一份目录快照 `src/official-theme-catalog-snapshot.json`：网络拉取失败时列表先用上一次成功加载的目录（内存 LKG 或磁盘缓存），都没有才用快照；第一次拉取有结果之前（`uninitialized`）不用快照；快照**不作安装依据**，安装仍只认经校验的网络/磁盘目录。快照只作列表回落（仍显示 `offline` 和重试），不含素材与预览图，不写磁盘缓存，且参与版本不能回退的比较；发布前用 `npm run update:official-theme-snapshot` 刷新。不要把 Hash Sage / Whale-chan 的动画素材（APNG / WebP），或把它们写成内置主题的文案带回主仓库
 - Settings 体系里，store 是唯一真相，controller 是唯一写入者；不要绕开 `settings-controller.js`
+- Settings 的 `buildNumberInputRow` 返回包含 `row/input/syncFromSnapshot` 的 handle，只有 `handle.row` 可传给 DOM group 或 description helper。把 handle 当行会在真实 renderer 报 `row.querySelector is not a function`，即使语法和 IPC 测试都通过；新增控件必须用实际 Settings helper 做 Electron 渲染验收。
 - Dashboard 数字快选是**完整 Dashboard 同一页面的临时键盘模式，仅 macOS/Windows**；Linux 明确 NOT SUPPORTED（不是待验证）。平台 gate 的唯一真相是 `shortcut-actions.js` 的 `supportedPlatforms` + `isShortcutActionSupported()`，Settings 展示、globalShortcut 注册/录制、设置命令和冲突占用都必须服从它；遗留的不支持绑定只忽略执行，不删用户 prefs、不占其他快捷键。darwin/win32 的 Dashboard 页面活在 `WebContentsView` 里，`BrowserWindow.fromWebContents()` 对它返回 null、BaseWindow 不触发 `ready-to-show`；页面 WC 一律从 owner 取。禁止用 `hide()`+`showInactive()` 归还已显示的普通宿主（实测会遮挡来源窗口），只能 opacity/input parking 并幂等恢复捕获值。详见 `docs/project/theme-state-ui.md`
 
 ## Testing
@@ -266,6 +270,7 @@ Copilot CLI 同步走 `<COPILOT_HOME 或 ~/.copilot>/hooks/hooks.json`，marker-
 - Windows Terminal 真机、GUI smoke 与清理必须假定多个 tab/window 共享进程：不得按 PID/进程名 `taskkill`、`Stop-Process` 或宽泛终止 WindowsTerminal、Codex、`cmd.exe`、`ssh.exe`、OpenConsole、conhost。测试终端只能在明确 test-owned session 内 `exit`；无法证明 ownership 就保留现场并请用户手动关闭
 - 当前开发环境是 Windows-first；macOS 特定路径无法在这里手动 QA，改到 mac 逻辑时要用 code-review-first 的方式说明行为变化和残余风险
 - 涉及 Claude Code hook payload 的改动（尤其 `/permission`、`permission_suggestions`、`updatedPermissions`、elicitation 输入）至少用一次真实 Claude Code 验证；`curl` 自编 payload 不够
+- 验证 remote-only 审批时必须通过实际 `getBubblePolicy("permission").enabled=false` 关闭桌面通道，并断言 pending entry 的 `remoteOnly===true`；给测试 context 添加同名 `arePermissionBubblesEnabled` 方法不会改变路由的私有 helper，不能作为该分支的覆盖证据。
 - 透明窗口、托盘、真实拖拽、跨平台前台聚焦等 Electron 行为仍以手动验证为主
 
 ## High-Risk Gotchas

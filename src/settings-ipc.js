@@ -646,9 +646,13 @@ function registerSettingsIpc(options = {}) {
     const rejected = rejectUntrustedSettingsEvent(event);
     return rejected || roamFenceSettings.clearFence();
   });
-  handle("settings:update", (_event, payload) => {
+  handle("settings:update", (event, payload) => {
     if (!payload || typeof payload !== "object") {
       return { status: "error", message: "settings:update payload must be { key, value }" };
+    }
+    if (typeof payload.key === "string" && payload.key.startsWith("externalApi")) {
+      const rejected = rejectUntrustedSettingsEvent(event);
+      if (rejected) return rejected;
     }
     if (payload.key === "tgMigration") {
       return { status: "error", message: "tgMigration is internal; use telegramMigration.dispatch" };
@@ -710,6 +714,10 @@ function registerSettingsIpc(options = {}) {
   handle("settings:command", async (event, payload) => {
     if (!payload || typeof payload !== "object") {
       return { status: "error", message: "settings:command payload must be { action, payload }" };
+    }
+    if (typeof payload.action === "string" && payload.action.startsWith("externalApi.")) {
+      const rejected = rejectUntrustedSettingsEvent(event);
+      if (rejected) return rejected;
     }
     if (payload.action === "feishuApproval.saveApproverByEmail") {
       const rejected = rejectUntrustedSettingsEvent(event);
@@ -1269,6 +1277,22 @@ function registerSettingsIpc(options = {}) {
     } catch (err) {
       return { status: "error", message: (err && err.message) || String(err) };
     }
+  });
+
+  handle("settings:external-api-status", (event) => {
+    const rejected = rejectUntrustedSettingsEvent(event);
+    if (rejected) return rejected;
+    return options.getExternalSessionApi?.()?.getStatus() || { status: "off" };
+  });
+  handle("settings:copy-external-api-token", (event) => {
+    const rejected = rejectUntrustedSettingsEvent(event);
+    if (rejected) return rejected;
+    try {
+      const api = options.getExternalSessionApi?.();
+      if (!api || !options.clipboard) return { status: "error", message: "External API unavailable" };
+      options.clipboard.writeText(api.getToken());
+      return { status: "ok" };
+    } catch (error) { return { status: "error", message: error.code || "TOKEN_UNREADABLE" }; }
   });
 
   handle("settings:mobile-connection-info", async () => {

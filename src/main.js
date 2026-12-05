@@ -650,6 +650,7 @@ const _settingsController = createSettingsController({
     getFeishuApprovalSecretInfo: () => getFeishuApprovalSecretInfo(),
     sendFeishuApprovalTest: (persisted) => sendFeishuApprovalTest(persisted),
     resetMobileAccess: () => ensureMobilePreviewServer().resetMobileAccess(),
+    rotateExternalApiToken: () => ensureExternalSessionApi().rotateToken(),
     refreshMobilePairCode: () => ensureMobilePreviewServer().refreshPairCode(),
     revokeMobileDevice: (id) => ensureMobilePreviewServer().revokeDevice(id),
     revokeMobileLegacy: () => ensureMobilePreviewServer().revokeLegacy(),
@@ -2655,6 +2656,7 @@ const _stateCtx = {
       try { discordPresenceBridge.onSnapshot(snapshot); } catch {}
     }
     if (_lanWss) { try { _lanWss.onSnapshot(); } catch {} }
+    if (_externalSessionApi) { try { _externalSessionApi.onSnapshot(snapshot); } catch {} }
   },
   // Phase 3b: 读 prefs.themeOverrides 判断某个 oneshot state 是否被用户禁用。
   // state.js gate 调这个做 early-return。不做白名单校验——settings-actions
@@ -3473,6 +3475,29 @@ const { startHttpServer, getHookServerPort } = _server;
 
 // ── LAN WebSocket bridge for PWA mobile clients (lazy-loaded) ──
 let _lanWss = null;
+let _externalSessionApi = null;
+
+function ensureExternalSessionApi() {
+  if (_externalSessionApi) return _externalSessionApi;
+  const { createExternalSessionApi } = require("./network/external-session-api");
+  const { createExternalApiTokenStore } = require("./network/external-api-token-store");
+  _externalSessionApi = createExternalSessionApi({
+    tokenStore: createExternalApiTokenStore({ filePath: path.join(app.getPath("userData"), "external-api-token.json") }),
+    getSettings: () => _settingsController.getSnapshot(),
+    getSessionSnapshot: () => _state.buildSessionSnapshot(),
+    permissionApi: _perm.externalApi,
+    focusSession: focusDashboardSession,
+    isAgentEnabled: (agentId) => _runtimeAgentGate.isAgentEnabled(agentId),
+  });
+  return _externalSessionApi;
+}
+
+function enqueueExternalApiReconcile(snapshot = _settingsController.getSnapshot()) {
+  if (!_externalSessionApi && snapshot.externalApiEnabled !== true) return;
+  ensureExternalSessionApi().reconcile(snapshot).catch(() => {
+    console.warn("Clawd: external API reconciliation failed");
+  });
+}
 let _mobilePreviewReconcileRevision = 0;
 let _mobilePreviewReconcileTail = Promise.resolve();
 
@@ -5261,6 +5286,7 @@ const settingsEffectRouter = createSettingsEffectRouter({
   reconcilePowerSaveBlocker,
   disableMobilePermissionObservation: () => setMobilePermissionObservationEnabled(false),
   enqueueMobilePreviewReconcile,
+  enqueueExternalApiReconcile,
   setRecapEnabled: (enabled) => recapRuntime.setEnabled(enabled),
   logWarn: console.warn,
 });
@@ -5597,6 +5623,8 @@ const settingsIpcRuntime = registerSettingsIpc({
   },
   aboutHeroSvgPath: path.join(__dirname, "..", "assets", "svg", "clawd-about-hero.svg"),
   getLanWsServer: () => _lanWss,
+  getExternalSessionApi: ensureExternalSessionApi,
+  clipboard,
 });
 
 const sessionHistoryRuntime = createSessionHistoryRuntime({
@@ -5913,6 +5941,7 @@ function createWindow() {
     });
   }).catch(() => {});
   enqueueMobilePreviewReconcile(_settingsController.getSnapshot());
+  enqueueExternalApiReconcile(_settingsController.getSnapshot());
   startStaleCleanup();
   // Wait for renderer to be ready before sending initial state
   // If hooks arrived during startup, respect them instead of forcing idle
@@ -6714,6 +6743,7 @@ if (!gotTheLock) {
     if (_codexRemoteFallbackNotice) _codexRemoteFallbackNotice.dispose();
     claudeTurnAskReminder.dispose();
     _perm.cleanup();
+    if (_externalSessionApi) void _externalSessionApi.cleanup().catch(() => {});
     _server.cleanup();
     if (_lanWss) _lanWss.cleanup();
     _updateBubble.cleanup();
