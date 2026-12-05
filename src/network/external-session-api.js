@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const { WebSocketServer, WebSocket } = require("ws");
-const { tokensEqual } = require("./external-api-token-store");
+const { MAX_CLIENTS: MAX_REGISTERED_CLIENTS } = require("./external-api-token-store");
 const { projectExternalSessions, diffExternalSnapshots } = require("./external-session-projection");
 
 const PROTOCOL_VERSION = 1;
@@ -49,8 +49,8 @@ function lanAddresses() {
 }
 
 function createExternalSessionApi(options = {}) {
-  const { tokenStore, permissionApi, getSessionSnapshot, focusSession } = options;
-  if (!tokenStore || typeof getSessionSnapshot !== "function" || typeof focusSession !== "function") {
+  const { clientStore, permissionApi, getSessionSnapshot, focusSession } = options;
+  if (!clientStore || typeof getSessionSnapshot !== "function" || typeof focusSession !== "function") {
     throw new TypeError("external API dependencies required");
   }
   const limits = { ...LIMITS, ...options.limits };
@@ -60,14 +60,13 @@ function createExternalSessionApi(options = {}) {
   let wss = null;
   let heartbeat = null;
   let instanceId = crypto.randomUUID();
-  let seq = 0;
   let accessRevision = 0;
-  let token = null;
   let status = "off";
   let errorCode = null;
   let actualPort = null;
   let boundHost = null;
-  let view = projectExternalSessions();
+  let refreshing = false;
+  let refreshAgain = false;
   let lifecycle = Promise.resolve();
   let disposed = false;
 
@@ -80,7 +79,23 @@ function createExternalSessionApi(options = {}) {
     return Array.from(peers).filter(peer => peer.authenticated).length;
   }
 
-  function updateClientCount() { permissionApi?.setConnectedClientCount(clientCount()); }
+  function updateClientCount() {
+    // A read-only watcher cannot keep a remote-only approval waiting.
+    const allowed = policy().externalApiApprovalEnabled;
+    permissionApi?.setConnectedClientCount(Array.from(peers).filter(peer => peer.authenticated
+      && allowed && peer.client.scopes.includes("approve")).length);
+  }
+
+  function revalidatePeer(peer) {
+    if (!peer.authenticated || peer.revision !== accessRevision) return false;
+    let client;
+    try { client = clientStore.resolveClient(peer.client.id, peer.credentialHash); } catch {}
+    if (!client || !policy().externalApiEnabled) {
+      closePeer(peer, 1008, "Client access revoked"); return false;
+    }
+    peer.client = client;
+    return true;
+  }
 
   function closePeer(peer, code, reason) {
     peer.authenticated = false;
@@ -98,13 +113,13 @@ function createExternalSessionApi(options = {}) {
     for (const peer of peers) closePeer(peer, 1008, reason);
   }
 
-  function envelope(type, payload) {
-    return { version: PROTOCOL_VERSION, instanceId, seq, type, timestamp: Date.now(), ...payload };
+  function envelope(peer, type, payload) {
+    return { version: PROTOCOL_VERSION, instanceId, seq: peer.seq, type, timestamp: Date.now(), ...payload };
   }
 
   function send(peer, type, payload) {
     if (!peer.authenticated || peer.ws.readyState !== WebSocket.OPEN) return false;
-    const serialized = JSON.stringify(envelope(type, payload));
+    const serialized = JSON.stringify(envelope(peer, type, payload));
     if (peer.ws.bufferedAmount + Buffer.byteLength(serialized) > limits.maxBufferedBytes) {
       closePeer(peer, 1013, "Client is too slow"); return false;
     }
@@ -116,20 +131,40 @@ function createExternalSessionApi(options = {}) {
 
   function refreshView(snapshot) {
     if (status === "off" && !desired.externalApiEnabled) return;
-    let next;
+    if (refreshing) { refreshAgain = true; return; }
+    refreshing = true;
     try {
-      next = projectExternalSessions(snapshot || getSessionSnapshot(), permissionApi?.snapshot() || [], policy());
-    } catch { return; }
-    const delta = diffExternalSnapshots(view, next);
-    view = next;
-    if (!delta) return;
-    seq += 1;
-    for (const peer of peers) {
-      if (send(peer, "update", delta)) permissionApi?.markDelivered(delta.upsert.permissions.map(record => record.requestId));
+      const source = snapshot || getSessionSnapshot();
+      const permissions = permissionApi?.snapshot() || [];
+      for (const peer of peers) {
+        if (!revalidatePeer(peer)) continue;
+        const next = { ...projectExternalSessions(source, permissions, policy(), peer.client.scopes), client: peer.client };
+        if (!peer.view) continue; // Initial snapshot has not been sent yet.
+        const delta = diffExternalSnapshots(peer.view, next);
+        peer.view = next;
+        if (!delta) continue;
+        // Scope filtering has its own sequence: invisible changes never make
+        // read-only clients believe they missed a message.
+        peer.seq += 1;
+        if (send(peer, "update", delta)) permissionApi?.markDelivered(delta.upsert.permissions.map(record => record.requestId));
+      }
+      updateClientCount();
+    } catch {
+      // No broad fallback projection when either owner cannot be read.
+    } finally {
+      refreshing = false;
+      if (refreshAgain) { refreshAgain = false; queueMicrotask(() => refreshView()); }
     }
   }
 
   const unsubscribe = permissionApi?.subscribe(() => refreshView());
+  const unsubscribeClients = clientStore.subscribe(() => {
+    // Access withdrawal is independent of snapshot availability. A failed
+    // Dashboard read must not retain revoked sockets or phantom reviewers.
+    for (const peer of peers) revalidatePeer(peer);
+    updateClientCount();
+    refreshView();
+  });
 
   function getStatus() {
     return {
@@ -138,6 +173,28 @@ function createExternalSessionApi(options = {}) {
       wsPath: WS_PATH, examplePath: "/api/v1/example/",
       capabilities: { focus: policy().externalApiFocusEnabled, approve: policy().externalApiApprovalEnabled },
     };
+  }
+
+  function getClients() {
+    try {
+      return { status: "ok", maxClients: MAX_REGISTERED_CLIENTS, clients: clientStore.list().map(client => ({ ...client,
+        connections: Array.from(peers).filter(peer => peer.authenticated && peer.client.id === client.id).length,
+      })) };
+    } catch (error) { return { status: "error", code: error.code || "TOKEN_UNREADABLE", clients: [] }; }
+  }
+
+  function credentialResult(operation, copiesToken = false) {
+    try {
+      const result = operation();
+      if (!copiesToken) return { status: "ok", ...(result ? { client: result } : {}) };
+      try {
+        if (typeof options.copyToken !== "function") throw new Error("clipboard unavailable");
+        options.copyToken(result.token);
+      } catch {
+        return { status: "error", code: "TOKEN_COPY_FAILED", client: result.client, credentialIssued: true };
+      }
+      return { status: "ok", client: result.client, copied: true };
+    } catch (error) { return { status: "error", code: error.code || "TOKEN_WRITE_FAILED" }; }
   }
 
   function validateCommand(message) {
@@ -161,12 +218,12 @@ function createExternalSessionApi(options = {}) {
     const rejected = validateCommand(message);
     if (rejected) return { status: rejected };
     const livePolicy = policy();
-    if (!peer.authenticated || peer.revision !== accessRevision || !livePolicy.externalApiEnabled) return { status: "forbidden" };
+    if (!revalidatePeer(peer) || !livePolicy.externalApiEnabled) return { status: "forbidden" };
     if (message.name === "permission.decide") {
-      if (!livePolicy.externalApiApprovalEnabled || !permissionApi) return { status: "forbidden" };
+      if (!livePolicy.externalApiApprovalEnabled || !peer.client.scopes.includes("approve") || !permissionApi) return { status: "forbidden" };
       return permissionApi.decide(message.args.requestId, message.args.decision);
     }
-    if (!livePolicy.externalApiFocusEnabled) return { status: "forbidden" };
+    if (!livePolicy.externalApiFocusEnabled || !peer.client.scopes.includes("focus")) return { status: "forbidden" };
     const snapshot = getSessionSnapshot();
     const row = snapshot?.sessions?.find(entry => entry.id === message.args.sessionId);
     if (!row) return { status: "not_found" };
@@ -186,20 +243,29 @@ function createExternalSessionApi(options = {}) {
       if (!exactKeys(message, ["version", "type", "token"])
         || message.version !== PROTOCOL_VERSION || message.type !== "authenticate"
         || status !== "running" || !policy().externalApiEnabled
-        || !tokensEqual(token, message.token) || peer.revision !== accessRevision) {
+        || peer.revision !== accessRevision) {
         closePeer(peer, 1008, "Authentication failed"); return;
       }
+      let principal;
+      try { principal = clientStore.authenticate(message.token); } catch {}
+      if (!principal) { closePeer(peer, 1008, "Authentication failed"); return; }
       clearTimeout(peer.authTimer);
       // Capture both owners before joining the update set. The synchronous
       // sends below guarantee ready -> snapshot -> updates for this client.
       refreshView();
+      peer.client = principal.client;
+      peer.credentialHash = principal.credentialHash;
       peer.authenticated = true;
-      if (!send(peer, "ready", { capabilities: view.capabilities })) return;
-      if (!send(peer, "snapshot", view)) return;
+      try {
+        peer.view = { ...projectExternalSessions(getSessionSnapshot(), permissionApi?.snapshot() || [], policy(), peer.client.scopes), client: peer.client };
+      } catch { closePeer(peer, 1011, "Snapshot unavailable"); return; }
+      if (!send(peer, "ready", { client: peer.client, capabilities: peer.view.capabilities })) return;
+      if (!send(peer, "snapshot", peer.view)) return;
       updateClientCount();
-      permissionApi?.markDelivered(view.permissions.map(record => record.requestId));
+      permissionApi?.markDelivered(peer.view.permissions.map(record => record.requestId));
       return;
     }
+    if (!revalidatePeer(peer)) return;
     const now = Date.now();
     if (now - peer.rateStart >= 60000) { peer.rateStart = now; peer.rateCount = 0; }
     if (++peer.rateCount > limits.commandsPerMinute) { closePeer(peer, 1008, "Command rate exceeded"); return; }
@@ -219,6 +285,7 @@ function createExternalSessionApi(options = {}) {
 
   function accept(ws) {
     const peer = { ws, authenticated: false, revision: accessRevision, lastPong: Date.now(),
+      client: null, credentialHash: null, seq: 0, view: null,
       results: new Map(), rateStart: Date.now(), rateCount: 0 };
     peers.add(peer);
     peer.authTimer = setTimeout(() => closePeer(peer, 1008, "Authentication timed out"), limits.authTimeoutMs);
@@ -249,7 +316,7 @@ function createExternalSessionApi(options = {}) {
     clearInterval(heartbeat); heartbeat = null;
     revokeConnections("Server stopped");
     const oldServer = server; const oldWss = wss;
-    server = null; wss = null; token = null; actualPort = null; boundHost = null;
+    server = null; wss = null; actualPort = null; boundHost = null;
     status = "off";
     if (!oldServer) return;
     await new Promise(resolve => {
@@ -265,7 +332,7 @@ function createExternalSessionApi(options = {}) {
 
   async function start(settings) {
     status = "starting"; errorCode = null;
-    try { token = tokenStore.ensure(); }
+    try { clientStore.ensure(); }
     catch (error) { status = "error"; errorCode = error.code || "TOKEN_UNREADABLE"; return; }
     const candidate = http.createServer(serveExample);
     candidate.headersTimeout = 5000;
@@ -287,15 +354,16 @@ function createExternalSessionApi(options = {}) {
         candidate.listen(listenPort, host, () => { candidate.removeListener("error", reject); resolve(); });
       });
     } catch (error) {
-      sockets.close(); token = null; status = "error";
+      sockets.close(); status = "error";
       errorCode = error.code === "EADDRINUSE" ? "PORT_IN_USE" : "LISTEN_FAILED";
       return;
     }
     server = candidate; wss = sockets; actualPort = candidate.address().port; boundHost = host;
-    instanceId = crypto.randomUUID(); seq = 0; status = "running";
+    instanceId = crypto.randomUUID(); status = "running";
     candidate.on("error", () => { errorCode = "LISTEN_FAILED"; void reconcile({ ...policy(), externalApiEnabled: false }); });
-    view = projectExternalSessions(); refreshView();
+    refreshView();
     heartbeat = setInterval(() => {
+      refreshView();
       for (const peer of peers) {
         if (Date.now() - peer.lastPong > limits.clientTimeoutMs) { closePeer(peer, 1001, "Heartbeat timed out"); continue; }
         if (peer.ws.readyState === WebSocket.OPEN) { try { peer.ws.ping(); } catch { closePeer(peer, 1011, "Heartbeat failed"); } }
@@ -308,6 +376,7 @@ function createExternalSessionApi(options = {}) {
     desired = normalizeSettings(settings);
     const requested = desired;
     permissionApi?.setEnabled(requested.externalApiApprovalEnabled);
+    updateClientCount();
     if (!requested.externalApiEnabled || (server && (
       boundHost !== (requested.externalApiLanEnabled ? "0.0.0.0" : "127.0.0.1")
       || (options.listenPort === undefined && actualPort !== requested.externalApiPort)))) revokeConnections();
@@ -324,15 +393,25 @@ function createExternalSessionApi(options = {}) {
   }
 
   return Object.freeze({
-    reconcile, getStatus, onSnapshot: refreshView,
-    getToken: () => tokenStore.ensure(),
-    rotateToken() {
-      // The old token and sockets remain valid if the atomic write fails.
-      const next = tokenStore.rotate();
-      token = next; revokeConnections("Token rotated"); return { status: "ok" };
+    reconcile, getStatus, getClients, onSnapshot: refreshView,
+    createClient(payload) {
+      if (!exactKeys(payload, ["name", "scopes"])) return { status: "error", code: "CLIENT_INPUT_INVALID" };
+      return credentialResult(() => clientStore.create(payload), true);
+    },
+    updateClient(payload) {
+      if (!exactKeys(payload, ["id", "name", "scopes"])) return { status: "error", code: "CLIENT_INPUT_INVALID" };
+      return credentialResult(() => clientStore.update(payload));
+    },
+    rotateClientToken(payload) {
+      if (!exactKeys(payload, ["id"])) return { status: "error", code: "CLIENT_INPUT_INVALID" };
+      return credentialResult(() => clientStore.rotate(payload), true);
+    },
+    revokeClient(payload) {
+      if (!exactKeys(payload, ["id"])) return { status: "error", code: "CLIENT_INPUT_INVALID" };
+      return credentialResult(() => clientStore.revoke(payload));
     },
     async cleanup() {
-      disposed = true; unsubscribe?.(); permissionApi?.setEnabled(false);
+      disposed = true; unsubscribe?.(); unsubscribeClients?.(); permissionApi?.setEnabled(false);
       await reconcile({ externalApiEnabled: false });
     },
   });

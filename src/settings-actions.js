@@ -1033,12 +1033,15 @@ function setPermissionAutomationMode(payload, deps) {
   return { status: "ok", commit };
 }
 
-function rotateExternalApiToken(_payload, deps = {}) {
-  if (typeof deps.rotateExternalApiToken !== "function") return { status: "error", message: "External API unavailable" };
-  try { return deps.rotateExternalApiToken(); }
-  catch (error) { return { status: "error", message: error.code || "TOKEN_WRITE_FAILED" }; }
+function externalClientCommand(dependency) {
+  const command = (payload, deps = {}) => {
+    if (typeof deps[dependency] !== "function") return { status: "error", code: "CLIENT_SERVICE_UNAVAILABLE" };
+    try { return deps[dependency](payload); }
+    catch { return { status: "error", code: "TOKEN_WRITE_FAILED" }; }
+  };
+  command.lockKey = "externalApi";
+  return command;
 }
-rotateExternalApiToken.lockKey = "externalApi";
 
 function setMobilePermissionPreviewEnabled(payload, deps = {}) {
   if (!payload || typeof payload !== "object") {
@@ -2974,7 +2977,10 @@ const commandRegistry = {
   setDeepseekBalanceCollectionEnabled,
   setPermissionAutomationMode,
   setMobilePermissionPreviewEnabled,
-  "externalApi.rotateToken": rotateExternalApiToken,
+  "externalApi.createClient": externalClientCommand("createExternalApiClient"),
+  "externalApi.updateClient": externalClientCommand("updateExternalApiClient"),
+  "externalApi.rotateClientToken": externalClientCommand("rotateExternalApiClientToken"),
+  "externalApi.revokeClient": externalClientCommand("revokeExternalApiClient"),
   "mobilePreview.refreshPairCode": refreshMobilePairCode,
   "mobilePreview.resetAccess": resetMobileAccess,
   "mobilePreview.revokeDevice": revokeMobileDevice,

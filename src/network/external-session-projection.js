@@ -2,6 +2,8 @@
 
 const { normalizeTitle } = require("../state-session-snapshot");
 const { resolveDisplayStateFromSessions } = require("../state-priority");
+const { normalizePlanProgress } = require("../../hooks/codex-plan-progress");
+const { RECENT_EVENT_LIMIT } = require("../state-session-events");
 
 function text(value, maximum = 120) {
   if (typeof value !== "string") return null;
@@ -21,11 +23,11 @@ function contextUsage(value) {
 
 // This is an allowlist projection, never a spread/serialization of the shared
 // Dashboard snapshot (which also carries paths, output and automation grants).
-function projectExternalSessions(snapshot = {}, permissions = [], policy = {}) {
+function projectExternalSessions(snapshot = {}, permissions = [], policy = {}, scopes = ["state", "focus", "approve"]) {
   const capabilities = {
     state: true,
-    focus: policy.externalApiFocusEnabled === true,
-    approve: policy.externalApiApprovalEnabled === true,
+    focus: policy.externalApiFocusEnabled === true && scopes.includes("focus"),
+    approve: policy.externalApiApprovalEnabled === true && scopes.includes("approve"),
   };
   const permissionList = capabilities.approve ? permissions : [];
   const pendingBySession = new Map();
@@ -46,6 +48,10 @@ function projectExternalSessions(snapshot = {}, permissions = [], policy = {}) {
       state: text(row.state, 40),
       effectiveState: text(row.effectiveState, 40) || text(row.state, 40),
       badge: text(row.badge, 40),
+      activeSubagentCount: Number.isSafeInteger(row.activeSubagentCount) && row.activeSubagentCount >= 0 ? row.activeSubagentCount : null,
+      pendingAttention: typeof row.pendingAttention === "boolean" ? row.pendingAttention : null,
+      requiresCompletionAck: row.requiresCompletionAck === true,
+      planProgress: row.agentId === "codex" ? normalizePlanProgress(row.planProgress) : null,
       headless: row.headless === true,
       source: {
         type: text(row.sourceType, 40) || "local",
@@ -62,6 +68,10 @@ function projectExternalSessions(snapshot = {}, permissions = [], policy = {}) {
         name: text(row.lastEvent.rawEvent, 80),
         at: Number.isFinite(row.lastEvent.at) ? row.lastEvent.at : null,
       } : null,
+      recentEvents: Array.isArray(row.recentEvents) ? row.recentEvents.slice(-RECENT_EVENT_LIMIT).map(entry => ({
+        name: text(entry && entry.rawEvent, 80), state: text(entry && entry.state, 40),
+        at: Number.isFinite(entry && entry.at) ? entry.at : null,
+      })) : [],
       pendingPermissionIds: pendingBySession.get(row.id) || [],
       focus: {
         available,
@@ -99,6 +109,7 @@ function diffExternalSnapshots(previous, next) {
   const upsert = {};
   const removed = {};
   let changed = JSON.stringify(previous.capabilities) !== JSON.stringify(next.capabilities)
+    || JSON.stringify(previous.client) !== JSON.stringify(next.client)
     || JSON.stringify(previous.orderedIds) !== JSON.stringify(next.orderedIds);
   for (const kind of ["sessions", "harnesses", "permissions"]) {
     const key = kind === "permissions" ? "requestId" : "id";
@@ -108,7 +119,7 @@ function diffExternalSnapshots(previous, next) {
     removed[kind] = Array.from(before.keys()).filter(id => !afterIds.has(id));
     if (upsert[kind].length || removed[kind].length) changed = true;
   }
-  return changed ? { capabilities: next.capabilities, orderedIds: next.orderedIds, upsert, removed } : null;
+  return changed ? { client: next.client, capabilities: next.capabilities, orderedIds: next.orderedIds, upsert, removed } : null;
 }
 
 module.exports = { projectExternalSessions, diffExternalSnapshots };

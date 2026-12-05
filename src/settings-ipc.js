@@ -1284,15 +1284,13 @@ function registerSettingsIpc(options = {}) {
     if (rejected) return rejected;
     return options.getExternalSessionApi?.()?.getStatus() || { status: "off" };
   });
-  handle("settings:copy-external-api-token", (event) => {
+  handle("settings:external-api-clients", (event) => {
     const rejected = rejectUntrustedSettingsEvent(event);
     if (rejected) return rejected;
     try {
       const api = options.getExternalSessionApi?.();
-      if (!api || !options.clipboard) return { status: "error", message: "External API unavailable" };
-      options.clipboard.writeText(api.getToken());
-      return { status: "ok" };
-    } catch (error) { return { status: "error", message: error.code || "TOKEN_UNREADABLE" }; }
+      return api?.getClients() || { status: "error", code: "CLIENT_SERVICE_UNAVAILABLE", clients: [] };
+    } catch { return { status: "error", code: "TOKEN_UNREADABLE", clients: [] }; }
   });
 
   handle("settings:mobile-connection-info", async () => {

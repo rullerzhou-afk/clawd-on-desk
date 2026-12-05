@@ -26,6 +26,21 @@ const { getFocusableLocalHudSessionIds } = require("../src/session-focus");
 const { makeSessionKey } = require("../src/session-key");
 const { sessionAliasKey } = require("../src/session-alias");
 
+it("shares a detached eight-event scalar history and signs history changes even with an unchanged latest event", () => {
+  const history = Array.from({ length: 10 }, (_, i) => ({ event: "Event" + i, state: "working", at: i, prompt: "PRIVATE", completionPresented: true }));
+  const sessions = new Map([["history-session", { state: "working", agentId: "claude-code", recentEvents: history }]]);
+  const first = buildSessionSnapshot(sessions);
+  assert.equal(first.sessions[0].recentEvents.length, 8);
+  assert.deepStrictEqual(first.sessions[0].recentEvents[0], { rawEvent: "Event2", state: "working", at: 2 });
+  assert.equal(JSON.stringify(first.sessions[0].recentEvents).includes("PRIVATE"), false);
+  const signature = sessionSnapshotSignature(first);
+  history[2].event = "ChangedEarlierEvent";
+  const next = buildSessionSnapshot(sessions);
+  assert.deepStrictEqual(first.sessions[0].lastEvent, next.sessions[0].lastEvent);
+  assert.notEqual(signature, sessionSnapshotSignature(next));
+  assert.equal(first.sessions[0].recentEvents[0].rawEvent, "Event2");
+});
+
 describe("deriveSourceInfo", () => {
   it("derives WSL source from the wsl: host prefix", () => {
     assert.deepStrictEqual(deriveSourceInfo("wsl:Ubuntu"), {

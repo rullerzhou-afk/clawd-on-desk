@@ -10,7 +10,7 @@ const { once } = require("node:events");
 const { spawn } = require("node:child_process");
 const { WebSocket } = require("ws");
 const { createExternalSessionApi, normalizeSettings } = require("../src/network/external-session-api");
-const { createExternalApiTokenStore } = require("../src/network/external-api-token-store");
+const { createExternalApiClientStore } = require("../src/network/external-api-token-store");
 const { projectExternalSessions } = require("../src/network/external-session-projection");
 const { ExternalSessionClient } = require("../src/network/external-session-client");
 const { waitUntil } = require("./helpers/permission-ingress-harness");
@@ -26,24 +26,29 @@ function session(overrides = {}) {
 
 async function setup(t, options = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-external-api-test-"));
-  const store = options.tokenStore || createExternalApiTokenStore({ filePath: path.join(directory, "token.json") });
+  const store = createExternalApiClientStore({ filePath: path.join(directory, "token.json") });
+  const issued = store.create({ name: "Fixture client", scopes: options.scopes || ["state", "focus", "approve"] });
+  let token = issued.token;
+  const clientStore = options.rotateFails ? { ...store, rotate() { throw new Error("test write failure"); } } : store;
   let settings = { externalApiEnabled: true, externalApiFocusEnabled: true, externalApiPort: 23339, ...options.settings };
   let snapshot = { sessions: [session()], orderedIds: [session().id] };
   const focusCalls = [];
-  const api = createExternalSessionApi({ tokenStore: store, getSettings: () => settings,
+  const api = createExternalSessionApi({ clientStore, getSettings: () => settings,
+    copyToken: value => { token = value; },
     getSessionSnapshot: () => snapshot, focusSession: (id, source) => { focusCalls.push({ id, source }); return true; },
     listenPort: 0, ...options.dependencies });
   t.after(async () => { await api.cleanup(); fs.rmSync(directory, { recursive: true, force: true }); });
   await api.reconcile(settings);
   const info = api.getStatus();
   assert.equal(info.status, "running");
-  return { api, store, directory, focusCalls, url: `ws://127.0.0.1:${info.port}/api/v1/ws`,
+  return { api, store, directory, focusCalls, get token() { return token; }, clientId: issued.client.id,
+    url: `ws://127.0.0.1:${info.port}/api/v1/ws`,
     setSnapshot(value) { snapshot = value; api.onSnapshot(); },
     async setSettings(value) { settings = { ...settings, ...value }; await api.reconcile(settings); },
   };
 }
 
-async function connect(t, fixture, token = fixture.store.ensure(), socketOptions = {}) {
+async function connect(t, fixture, token = fixture.token, socketOptions = {}) {
   const ws = new WebSocket(fixture.url, socketOptions);
   const messages = [];
   ws.on("message", bytes => messages.push(JSON.parse(bytes.toString())));
@@ -75,6 +80,99 @@ test("allowlist projection preserves unknown values and excludes private Dashboa
   assert.equal(projected.sessions[0].model, null);
   assert.equal(projected.sessions[0].contextUsage, null);
   assert.equal(projected.harnesses[0].state, "working");
+});
+
+test("the Dashboard projection adds bounded history, subagents, input attention and count-only plan progress", () => {
+  const input = session({ agentId: "codex", activeSubagentCount: 3, pendingAttention: true, requiresCompletionAck: true,
+    planProgress: { completed: 2, total: 4, privateStepText: "PRIVATE PLAN" },
+    recentEvents: Array.from({ length: 10 }, (_, i) => ({ rawEvent: "Event" + i, state: "working", at: i, toolInput: "PRIVATE TOOL" })) });
+  const projected = projectExternalSessions({ sessions: [input], orderedIds: [input.id] });
+  const row = projected.sessions[0];
+  assert.equal(row.activeSubagentCount, 3); assert.equal(row.pendingAttention, true); assert.equal(row.requiresCompletionAck, true);
+  assert.deepEqual(row.planProgress, { completed: 2, total: 4, percent: 50 });
+  assert.equal(row.recentEvents.length, 8); assert.equal(row.recentEvents[0].name, "Event2");
+  assert.ok(!JSON.stringify(row).includes("PRIVATE"));
+  const unknown = projectExternalSessions({ sessions: [session()] }).sessions[0];
+  assert.equal(unknown.activeSubagentCount, null); assert.equal(unknown.pendingAttention, null); assert.equal(unknown.planProgress, null);
+});
+
+test("clients receive only their granted capabilities and no approval data through snapshots or updates", async t => {
+  let permissions = [{ requestId: "private-request", sessionId: session().id, agentId: "claude-code", summary: "Private approval description", actions: ["allow", "deny"] }];
+  const listeners = new Set();
+  let approvingConnections = 0;
+  const fixture = await setup(t, { settings: { externalApiApprovalEnabled: true }, dependencies: { permissionApi: {
+    snapshot: () => permissions, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); },
+    setEnabled() {}, setConnectedClientCount: count => { approvingConnections = count; }, markDelivered() {},
+    decide: () => ({ status: "applied" }),
+  } } });
+  const readonly = fixture.store.create({ name: "Read-only screen" });
+  const reader = await connect(t, fixture, readonly.token);
+  assert.equal(approvingConnections, 0);
+  assert.deepEqual(reader.messages[1].capabilities, { state: true, focus: false, approve: false });
+  assert.equal(reader.messages[1].client.id, readonly.client.id);
+  assert.deepEqual(reader.messages[1].permissions, []);
+  assert.equal((await reader.command("session.focus", { sessionId: session().id })).status, "forbidden");
+  assert.equal((await reader.command("permission.decide", { requestId: "private-request", decision: "allow" })).status, "forbidden");
+  const writer = await connect(t, fixture);
+  assert.equal(approvingConnections, 1);
+  const readerSeq = reader.messages[1].seq, writerSeq = writer.messages[1].seq;
+  permissions = [{ ...permissions[0], summary: "Another private description" }];
+  for (const listener of listeners) listener();
+  await waitUntil(() => writer.messages.some(message => message.type === "update"), "writer update missing");
+  assert.equal(reader.messages.filter(message => message.type === "update").length, 0);
+  fixture.setSnapshot({ sessions: [session({ model: "latest-model" })], orderedIds: [session().id] });
+  await waitUntil(() => reader.messages.some(message => message.type === "update"), "reader state update missing");
+  assert.equal(reader.messages.filter(message => message.type === "update").at(-1).seq, readerSeq + 1);
+  await waitUntil(() => writer.messages.filter(message => message.type === "update").length === 2, "writer state update missing");
+  assert.equal(writer.messages.filter(message => message.type === "update").at(-1).seq, writerSeq + 2);
+  assert.ok(!JSON.stringify(reader.messages).includes("Private approval") && !JSON.stringify(reader.messages.filter(message => message.type !== "command_result")).includes("private-request"));
+});
+
+test("scope edits take effect on existing sockets and revoking one client leaves another client usable", async t => {
+  const fixture = await setup(t);
+  const a = await connect(t, fixture);
+  const independent = fixture.store.create({ name: "Independent keyboard", scopes: ["state", "focus"] });
+  const b = await connect(t, fixture, independent.token);
+  const changed = fixture.api.updateClient({ id: fixture.clientId, name: "A read-only", scopes: ["state"] });
+  assert.equal(changed.status, "ok");
+  await waitUntil(() => a.messages.some(message => message.type === "update" && message.capabilities.focus === false), "scope withdrawal not published");
+  assert.equal((await a.command("session.focus", { sessionId: session().id })).status, "forbidden");
+  assert.equal((await b.command("session.focus", { sessionId: session().id })).status, "dispatched");
+  const closed = once(a.ws, "close");
+  assert.equal(fixture.api.revokeClient({ id: fixture.clientId }).status, "ok");
+  assert.equal((await closed)[0], 1008);
+  assert.equal((await b.command("session.focus", { sessionId: session().id })).status, "dispatched");
+  assert.equal(fixture.api.getClients().clients[0].id, independent.client.id);
+  assert.equal(fixture.api.getClients().clients[0].connections, 1);
+  assert.ok(!JSON.stringify(fixture.api.getClients()).includes("tokenHash"));
+});
+
+test("a client cannot self-grant scopes or manage credentials through the WebSocket", async t => {
+  const fixture = await setup(t, { scopes: ["state"] });
+  const peer = await connect(t, fixture);
+  assert.equal((await peer.command("externalApi.updateClient", { id: fixture.clientId, scopes: ["state", "approve"] })).status, "unsupported");
+  assert.equal((await peer.command("session.focus", { sessionId: session().id, scopes: ["focus"] })).status, "invalid");
+  assert.deepEqual(fixture.store.list()[0].scopes, ["state"]);
+});
+
+test("credential withdrawal closes the target socket even if the Dashboard snapshot is temporarily unavailable", async t => {
+  let unreadable = false;
+  const fixture = await setup(t, { dependencies: { getSessionSnapshot() {
+    if (unreadable) throw new Error("test snapshot failure");
+    return { sessions: [session()], orderedIds: [session().id] };
+  } } });
+  const a = await connect(t, fixture);
+  const bCredential = fixture.store.create({ name: "Unaffected reader" });
+  const b = await connect(t, fixture, bCredential.token);
+  unreadable = true;
+  const closed = once(a.ws, "close");
+  assert.equal(fixture.api.revokeClient({ id: fixture.clientId }).status, "ok");
+  assert.equal((await closed)[0], 1008);
+  assert.equal(b.ws.readyState, WebSocket.OPEN);
+  assert.equal(fixture.api.getStatus().clients, 1);
+  unreadable = false;
+  fixture.api.onSnapshot();
+  assert.deepEqual(b.messages[1].capabilities, { state: true, focus: false, approve: false });
 });
 
 test("authentication is first-message only and sends no data for bad credentials", async t => {
@@ -121,22 +219,21 @@ test("focus uses live canonical identity, rejects stale/extra input and does not
 
 test("token rotation closes old sockets, revokes old credentials and preserves access when saving fails", async t => {
   const fixture = await setup(t);
-  const oldToken = fixture.store.ensure();
+  const oldToken = fixture.token;
   const peer = await connect(t, fixture);
   const closed = once(peer.ws, "close");
-  assert.equal(fixture.api.rotateToken().status, "ok");
+  assert.equal(fixture.api.rotateClientToken({ id: fixture.clientId }).status, "ok");
   assert.equal((await closed)[0], 1008);
-  assert.notEqual(fixture.store.ensure(), oldToken);
+  assert.notEqual(fixture.token, oldToken);
   const next = await connect(t, fixture);
   assert.equal((await next.command("session.focus", { sessionId: session().id })).status, "dispatched");
   const bad = new WebSocket(fixture.url); await once(bad, "open");
   const rejected = once(bad, "close"); bad.send(JSON.stringify({ version: 1, type: "authenticate", token: oldToken }));
   assert.equal((await rejected)[0], 1008);
 
-  const fixedToken = "a".repeat(64);
-  const failing = await setup(t, { tokenStore: { ensure: () => fixedToken, rotate() { throw new Error("test write failure"); } } });
+  const failing = await setup(t, { rotateFails: true });
   const surviving = await connect(t, failing);
-  assert.throws(() => failing.api.rotateToken(), /write failure/);
+  assert.equal(failing.api.rotateClientToken({ id: failing.clientId }).status, "error");
   assert.equal((await surviving.command("session.focus", { sessionId: session().id })).status, "dispatched");
 });
 
@@ -154,7 +251,7 @@ test("focus preserves long canonical IDs that fit the protocol message limit", a
 test("listener reports an occupied port without binding another port", async t => {
   const occupied = http.createServer(); occupied.listen(0, "127.0.0.1"); await once(occupied, "listening");
   t.after(() => occupied.close());
-  const api = createExternalSessionApi({ tokenStore: { ensure: () => "a".repeat(64) }, getSessionSnapshot: () => ({}), focusSession: () => false });
+  const api = createExternalSessionApi({ clientStore: { ensure: () => [], subscribe: () => () => {} }, getSessionSnapshot: () => ({}), focusSession: () => false });
   t.after(() => api.cleanup());
   await api.reconcile({ externalApiEnabled: true, externalApiPort: occupied.address().port });
   assert.equal(api.getStatus().status, "error");
@@ -173,21 +270,21 @@ test("authentication timeout and oversized messages cannot retain a data connect
 
 test("connection limit, heartbeat and outbound backpressure bound external clients", async t => {
   const fixture = await setup(t, { dependencies: { limits: { maxClients: 1, heartbeatMs: 10, clientTimeoutMs: 60 } } });
-  const peer = await connect(t, fixture, fixture.store.ensure(), { autoPong: false });
+  const peer = await connect(t, fixture, fixture.token, { autoPong: false });
   const extra = new WebSocket(fixture.url);
   await assert.rejects(once(extra, "open"), /503/);
   assert.equal((await once(peer.ws, "close"))[0], 1001);
   const bounded = await setup(t, { dependencies: { limits: { maxBufferedBytes: 512 } } });
   const slow = new WebSocket(bounded.url); await once(slow, "open");
   const closed = once(slow, "close");
-  slow.send(JSON.stringify({ version: 1, type: "authenticate", token: bounded.store.ensure() }));
+  slow.send(JSON.stringify({ version: 1, type: "authenticate", token: bounded.token }));
   assert.equal((await closed)[0], 1013);
   assert.equal(bounded.api.getStatus().status, "running");
 });
 
 test("the reusable client reconnects with a latest snapshot and never replays commands", async t => {
   const fixture = await setup(t);
-  const client = new ExternalSessionClient({ url: fixture.url, token: fixture.store.ensure(), WebSocket });
+  const client = new ExternalSessionClient({ url: fixture.url, token: fixture.token, WebSocket });
   t.after(() => client.close()); client.connect();
   await waitUntil(() => client.data, "client snapshot missing");
   assert.equal((await client.command("session.focus", { sessionId: session().id })).status, "dispatched");
@@ -207,7 +304,7 @@ test("only the explicit example assets are served, without tokens or private fil
     const response = await fetch(`${base}/api/v1/example/${asset}`);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("cache-control"), "no-store");
-    assert.ok(!(await response.text()).includes(fixture.store.ensure()));
+    assert.ok(!(await response.text()).includes(fixture.token));
   }
   assert.equal((await fetch(`${base}/api/v1/example/../../external-api-token.json`)).status, 404);
 });
@@ -231,7 +328,7 @@ test("LAN scope is explicitly enabled and withdrawing it closes the old connecti
 
 test("the shipped Node example watches state and dispatches a canonical focus command", async t => {
   const fixture = await setup(t);
-  const tokenFile = path.join(fixture.directory, "client-token.txt"); fs.writeFileSync(tokenFile, fixture.store.ensure());
+  const tokenFile = path.join(fixture.directory, "client-token.txt"); fs.writeFileSync(tokenFile, fixture.token);
   const script = path.resolve(__dirname, "../scripts/examples/external-session-client.js");
   const focus = spawn(process.execPath, [script, "--url", fixture.url, "--token-file", tokenFile, "focus", session().id], { stdio: ["ignore", "pipe", "pipe"] });
   let output = ""; focus.stdout.on("data", bytes => { output += bytes; });

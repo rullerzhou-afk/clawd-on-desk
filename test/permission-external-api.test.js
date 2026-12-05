@@ -2,8 +2,13 @@
 
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { once } = require("node:events");
 const { WebSocket } = require("ws");
 const { createExternalSessionApi } = require("../src/network/external-session-api");
+const { createExternalApiClientStore } = require("../src/network/external-api-token-store");
 const { ExternalSessionClient } = require("../src/network/external-session-client");
 const { classifyPermissionInteraction } = require("../src/permission-automation-policy");
 const { createPermissionIngressHarness, postPermission, waitUntil } = require("./helpers/permission-ingress-harness");
@@ -15,16 +20,19 @@ async function setup(t, overrides = {}, render = false) {
     maybeStartRemoteApproval: entry => harness.permission.maybeStartRemoteApproval(entry),
     ...overrides,
   } });
-  const token = "b".repeat(64);
-  const api = createExternalSessionApi({ tokenStore: { ensure: () => token, rotate: () => "c".repeat(64) },
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-permission-clients-"));
+  const store = createExternalApiClientStore({ filePath: path.join(directory, "clients.json") });
+  const issued = store.create({ name: "Approval fixture", scopes: ["state", "approve"] });
+  const token = issued.token;
+  const api = createExternalSessionApi({ clientStore: store, copyToken() {},
     getSettings: () => settings, getSessionSnapshot: () => ({ sessions: [], orderedIds: [] }),
     focusSession: () => false, permissionApi: harness.permission.externalApi, listenPort: 0 });
-  t.after(async () => { await api.cleanup(); await harness.close(); });
+  t.after(async () => { await api.cleanup(); await harness.close(); fs.rmSync(directory, { recursive: true, force: true }); });
   await api.reconcile(settings);
   const clients = [];
-  async function client() {
+  async function client(credentials = issued) {
     const value = new ExternalSessionClient({ url: `ws://127.0.0.1:${api.getStatus().port}/api/v1/ws`,
-      token, WebSocket, reconnect: false });
+      token: credentials.token, WebSocket, reconnect: false });
     clients.push(value); t.after(() => value.close()); value.connect();
     await waitUntil(() => value.data, "external client did not connect");
     return value;
@@ -33,7 +41,7 @@ async function setup(t, overrides = {}, render = false) {
     return postPermission(harness.port, { agent_id: "claude-code", session_id: "fixture-session",
       tool_name: "Bash", tool_input: { command: `echo ${label}`, description: `Run ${label}` } });
   }
-  return { harness, api, client, request,
+  return { harness, api, store, issued, client, request,
     async setSettings(values) { settings = { ...settings, ...values }; await api.reconcile(settings); },
   };
 }
@@ -212,4 +220,46 @@ test("external decisions recheck Codex intercept and subagent authorization on l
   assert.equal((await client.command("permission.decide", { requestId, decision: "deny" })).status, "unavailable");
   assert.equal(fixture.harness.permission.pendingPermissions.includes(entry), true);
   fixture.harness.permission.removePendingPermission(entry);
+});
+
+test("a read-only client cannot decide an observed request ID or keep remote-only requests pending", async t => {
+  const fixture = await setup(t, { getBubblePolicy: () => ({ enabled: false, autoCloseMs: 0 }) });
+  const readerCredential = fixture.store.create({ name: "Read-only observer" });
+  const reader = await fixture.client(readerCredential);
+  const noReviewer = fixture.request("no-authorized-reviewer");
+  const native = await noReviewer.response;
+  assert.ok(native.error || native.status === 204);
+  assert.ok(!native.body?.includes('"deny"'));
+  assert.equal(fixture.harness.permission.pendingPermissions.length, 0);
+  assert.deepEqual(reader.data.permissions, []);
+  const approver = await fixture.client();
+  const pending = fixture.request("scoped-approval");
+  await waitUntil(() => approver.data.permissions.length === 1, "approver request missing");
+  const requestId = approver.data.permissions[0].requestId;
+  assert.equal((await reader.command("permission.decide", { requestId, decision: "allow" })).status, "forbidden");
+  assert.equal(pending.settled, false);
+  assert.equal((await approver.command("permission.decide", { requestId, decision: "deny" })).status, "applied");
+  assert.equal(JSON.parse((await pending.response).body).hookSpecificOutput.decision.behavior, "deny");
+});
+
+test("targeted revocation keeps another approver active; withdrawal of the last approver falls back despite read-only sockets", async t => {
+  const fixture = await setup(t, { getBubblePolicy: () => ({ enabled: false, autoCloseMs: 0 }) });
+  const reader = await fixture.client(fixture.store.create({ name: "Only watches" }));
+  const a = await fixture.client();
+  const bCredential = fixture.store.create({ name: "Independent reviewer", scopes: ["state", "approve"] });
+  const b = await fixture.client(bCredential);
+  const pending = fixture.request("two-reviewers");
+  await waitUntil(() => a.data.permissions.length && b.data.permissions.length, "reviewer requests missing");
+  const closed = once(a.ws, "close"); fixture.api.revokeClient({ id: fixture.issued.client.id }); await closed;
+  assert.equal(pending.settled, false);
+  assert.equal((await b.command("permission.decide", { requestId: b.data.permissions[0].requestId, decision: "allow" })).status, "applied");
+  assert.equal(JSON.parse((await pending.response).body).hookSpecificOutput.decision.behavior, "allow");
+  const last = fixture.request("last-reviewer-withdrawal");
+  await waitUntil(() => b.data.permissions.length === 1, "last request missing");
+  const id = b.data.permissions[0].requestId;
+  fixture.api.updateClient({ id: bCredential.client.id, name: "Now read-only", scopes: ["state"] });
+  const fallback = await last.response;
+  assert.ok(fallback.error || fallback.status === 204); assert.ok(!fallback.body?.includes('"deny"'));
+  assert.equal((await b.command("permission.decide", { requestId: id, decision: "deny" })).status, "forbidden");
+  assert.ok(reader.data); assert.ok(b.data); assert.equal(fixture.api.getStatus().clients, 2);
 });

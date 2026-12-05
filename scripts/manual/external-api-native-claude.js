@@ -27,7 +27,7 @@ async function main() {
   assert.ok(fixtureDir && path.isAbsolute(fixtureDir) && binary && path.isAbsolute(binary));
   const info = JSON.parse(fs.readFileSync(path.join(fixtureDir, "fixture-info.json"), "utf8"));
   const runDir = fs.mkdtempSync(path.join(fixtureDir, "native-claude-"));
-  const token = JSON.parse(fs.readFileSync(info.tokenPath, "utf8")).token;
+  const token = JSON.parse(fs.readFileSync(info.clientTokenPath || info.tokenPath, "utf8")).token;
   const report = { harness: "Claude Code native CLI", provider: "deterministic loopback fixture", realProvider: false,
     allow: null, deny: null, completion: false, events: [] };
   const workdir = path.join(runDir, "native-claude-workspace"); fs.mkdirSync(workdir, { recursive: true });

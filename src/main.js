@@ -650,7 +650,10 @@ const _settingsController = createSettingsController({
     getFeishuApprovalSecretInfo: () => getFeishuApprovalSecretInfo(),
     sendFeishuApprovalTest: (persisted) => sendFeishuApprovalTest(persisted),
     resetMobileAccess: () => ensureMobilePreviewServer().resetMobileAccess(),
-    rotateExternalApiToken: () => ensureExternalSessionApi().rotateToken(),
+    createExternalApiClient: (payload) => ensureExternalSessionApi().createClient(payload),
+    updateExternalApiClient: (payload) => ensureExternalSessionApi().updateClient(payload),
+    rotateExternalApiClientToken: (payload) => ensureExternalSessionApi().rotateClientToken(payload),
+    revokeExternalApiClient: (payload) => ensureExternalSessionApi().revokeClient(payload),
     refreshMobilePairCode: () => ensureMobilePreviewServer().refreshPairCode(),
     revokeMobileDevice: (id) => ensureMobilePreviewServer().revokeDevice(id),
     revokeMobileLegacy: () => ensureMobilePreviewServer().revokeLegacy(),
@@ -3480,9 +3483,15 @@ let _externalSessionApi = null;
 function ensureExternalSessionApi() {
   if (_externalSessionApi) return _externalSessionApi;
   const { createExternalSessionApi } = require("./network/external-session-api");
-  const { createExternalApiTokenStore } = require("./network/external-api-token-store");
+  const { createExternalApiClientStore } = require("./network/external-api-token-store");
   _externalSessionApi = createExternalSessionApi({
-    tokenStore: createExternalApiTokenStore({ filePath: path.join(app.getPath("userData"), "external-api-token.json") }),
+    clientStore: createExternalApiClientStore({ filePath: path.join(app.getPath("userData"), "external-api-token.json"),
+      legacyScopes: () => ["state",
+        ...(_settingsController.get("externalApiFocusEnabled") === true ? ["focus"] : []),
+        ...(_settingsController.get("externalApiApprovalEnabled") === true ? ["approve"] : []),
+      ],
+    }),
+    copyToken: (token) => clipboard.writeText(token),
     getSettings: () => _settingsController.getSnapshot(),
     getSessionSnapshot: () => _state.buildSessionSnapshot(),
     permissionApi: _perm.externalApi,

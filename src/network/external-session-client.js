@@ -72,7 +72,7 @@
         for (const key of ["sessions", "harnesses", "permissions", "orderedIds"]) {
           if (!Array.isArray(message[key])) throw new Error("Invalid snapshot");
         }
-        this.data = { instanceId: message.instanceId, seq: message.seq, capabilities: message.capabilities,
+        this.data = { instanceId: message.instanceId, seq: message.seq, client: message.client || null, capabilities: message.capabilities,
           sessions: message.sessions, harnesses: message.harnesses, permissions: message.permissions, orderedIds: message.orderedIds };
         this.retryMs = 300; this.onStatus("connected"); this.onState(this.data); return;
       }
@@ -82,7 +82,7 @@
         return;
       }
       if (message.type !== "update" || !this.data || message.seq !== this.data.seq + 1) throw new Error("Sequence gap");
-      const next = { ...this.data, seq: message.seq, capabilities: message.capabilities, orderedIds: message.orderedIds };
+      const next = { ...this.data, seq: message.seq, client: message.client || null, capabilities: message.capabilities, orderedIds: message.orderedIds };
       for (const kind of ["sessions", "harnesses", "permissions"]) {
         const key = kind === "permissions" ? "requestId" : "id";
         if (!Array.isArray(message.upsert?.[kind]) || !Array.isArray(message.removed?.[kind])) throw new Error("Invalid update");
