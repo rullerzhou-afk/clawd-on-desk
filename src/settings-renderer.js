@@ -117,6 +117,7 @@ if (globalThis.ClawdSettingsTabRecap) globalThis.ClawdSettingsTabRecap.init(core
 globalThis.ClawdSettingsTabAbout.init(core);
 if (globalThis.ClawdSettingsTabRemoteSsh) globalThis.ClawdSettingsTabRemoteSsh.init(core);
 if (globalThis.ClawdSettingsTabMobile) globalThis.ClawdSettingsTabMobile.init(core);
+if (globalThis.ClawdSettingsTabExternalApi) globalThis.ClawdSettingsTabExternalApi.init(core);
 
 core.ops.restoreNavigationState();
 function selectRequestedTab(tab) {

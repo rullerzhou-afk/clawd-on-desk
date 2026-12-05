@@ -242,6 +242,8 @@ contextBridge.exposeInMainWorld("settingsAPI", {
   confirmRemoveTheme: (themeId) =>
     ipcRenderer.invoke("settings:confirm-remove-theme", themeId),
   getMobileConnectionInfo: () => ipcRenderer.invoke("settings:mobile-connection-info"),
+  getExternalApiStatus: () => ipcRenderer.invoke("settings:external-api-status"),
+  getExternalApiClients: () => ipcRenderer.invoke("settings:external-api-clients"),
   getMobileDevices: () => ipcRenderer.invoke("settings:mobile-devices"),
   revokeMobileDevice: (id) => ipcRenderer.invoke("settings:revoke-mobile-device", id),
   revokeMobileLegacy: () => ipcRenderer.invoke("settings:revoke-mobile-legacy"),

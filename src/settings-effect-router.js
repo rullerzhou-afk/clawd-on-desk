@@ -261,6 +261,10 @@ function createSettingsEffectRouter(options = {}) {
         snapshot
       );
     }
+    if (Object.keys(changes).some(key => key.startsWith("externalApi"))) {
+      safeCall(logWarn, "Clawd: external API reconciliation failed:",
+        options.enqueueExternalApiReconcile, settingsController.getSnapshot());
+    }
 
     // 2. Reactive side effects.
     if ("agents" in changes) {

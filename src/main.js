@@ -650,6 +650,10 @@ const _settingsController = createSettingsController({
     getFeishuApprovalSecretInfo: () => getFeishuApprovalSecretInfo(),
     sendFeishuApprovalTest: (persisted) => sendFeishuApprovalTest(persisted),
     resetMobileAccess: () => ensureMobilePreviewServer().resetMobileAccess(),
+    createExternalApiClient: (payload) => ensureExternalSessionApi().createClient(payload),
+    updateExternalApiClient: (payload) => ensureExternalSessionApi().updateClient(payload),
+    rotateExternalApiClientToken: (payload) => ensureExternalSessionApi().rotateClientToken(payload),
+    revokeExternalApiClient: (payload) => ensureExternalSessionApi().revokeClient(payload),
     refreshMobilePairCode: () => ensureMobilePreviewServer().refreshPairCode(),
     revokeMobileDevice: (id) => ensureMobilePreviewServer().revokeDevice(id),
     revokeMobileLegacy: () => ensureMobilePreviewServer().revokeLegacy(),
@@ -2286,6 +2290,9 @@ const _permCtx = {
     ),
   canOfferSessionTrust: (entry) =>
     !!(sessionAutomationCoordinator && sessionAutomationCoordinator.canOfferSessionTrust(entry)),
+  getExternalSessionTrustRecord: (entry) => sessionAutomationCoordinator?.getRecordForEntry(entry) || null,
+  grantExternalSessionTrust: (entry, proof) => sessionAutomationCoordinator?.applyExternallyConfirmedEntryTrust(entry, proof) || { status: "unavailable" },
+  revokeExternalSessionTrust: (grantId) => sessionAutomationCoordinator?.revokeRemoteGrant({ grantId }) || { status: "unavailable" },
   translate: (key) => translate(key),
   canOfferRemoteSessionTrust: (entry, remote) => {
     const client = remote && remote.client;
@@ -2655,6 +2662,7 @@ const _stateCtx = {
       try { discordPresenceBridge.onSnapshot(snapshot); } catch {}
     }
     if (_lanWss) { try { _lanWss.onSnapshot(); } catch {} }
+    if (_externalSessionApi) { try { _externalSessionApi.onSnapshot(snapshot); } catch {} }
   },
   // Phase 3b: 读 prefs.themeOverrides 判断某个 oneshot state 是否被用户禁用。
   // state.js gate 调这个做 early-return。不做白名单校验——settings-actions
@@ -2844,6 +2852,7 @@ async function showSessionAutomationWarning(entry) {
 
 sessionAutomationStore = createSessionAutomationStore({
   onChange: (changes) => {
+    try { _perm.externalApi.handleSessionAutomationChanges(changes); } catch {}
     try { _state.emitSessionSnapshot({ force: true }); } catch {}
     for (const client of [telegramNativeRunner, feishuApprovalClient]) {
       if (client && typeof client.handleSessionAutomationChanges === "function") {
@@ -3382,6 +3391,7 @@ const _serverCtx = {
   // read live so every queued hook task sees the current list.
   getClaudeConfigDirs: _getClaudeConfigDirEntries,
   isAgentPermissionsEnabled: (agentId) => _runtimeAgentGate.isAgentPermissionsEnabled(agentId),
+  trackExternalInteraction: (entry) => _perm.trackExternalInteraction(entry),
   notifyCodexRemoteFallback: (payload) => (
     _codexRemoteFallbackNotice ? _codexRemoteFallbackNotice.notify(payload) : false
   ),
@@ -3473,6 +3483,43 @@ const { startHttpServer, getHookServerPort } = _server;
 
 // ── LAN WebSocket bridge for PWA mobile clients (lazy-loaded) ──
 let _lanWss = null;
+let _externalSessionApi = null;
+
+function ensureExternalSessionApi() {
+  if (_externalSessionApi) return _externalSessionApi;
+  const { createExternalSessionApi } = require("./network/external-session-api");
+  const { createExternalApiClientStore } = require("./network/external-api-token-store");
+  _externalSessionApi = createExternalSessionApi({
+    clientStore: createExternalApiClientStore({ filePath: path.join(app.getPath("userData"), "external-api-token.json"),
+      legacyScopes: () => ["state",
+        ...(_settingsController.get("externalApiFocusEnabled") === true ? ["focus"] : []),
+        ...(_settingsController.get("externalApiApprovalEnabled") === true ? ["approve"] : []),
+      ],
+    }),
+    copyToken: (token) => clipboard.writeText(token),
+    translate: (key) => translate(key),
+    getSettings: () => _settingsController.getSnapshot(),
+    getSessionSnapshot: () => _state.buildSessionSnapshot(),
+    permissionApi: _perm.externalApi,
+    getPetSource: () => {
+      const theme = getActiveTheme();
+      const visual = displayedVisualProjection?.getSnapshot().committed;
+      if (!theme || !visual || visual.themeId !== theme._id || !collectRequiredAssetFiles(theme).includes(visual.file)) return null;
+      return { theme, visual, resolveAssetPath: file => themeRuntime.getAssetPath(file) };
+    },
+    subscribePetSource: listener => displayedVisualProjection.subscribe(listener),
+    focusSession: focusDashboardSession,
+    isAgentEnabled: (agentId) => _runtimeAgentGate.isAgentEnabled(agentId),
+  });
+  return _externalSessionApi;
+}
+
+function enqueueExternalApiReconcile(snapshot = _settingsController.getSnapshot()) {
+  if (!_externalSessionApi && snapshot.externalApiEnabled !== true) return;
+  ensureExternalSessionApi().reconcile(snapshot).catch(() => {
+    console.warn("Clawd: external API reconciliation failed");
+  });
+}
 let _mobilePreviewReconcileRevision = 0;
 let _mobilePreviewReconcileTail = Promise.resolve();
 
@@ -5261,6 +5308,7 @@ const settingsEffectRouter = createSettingsEffectRouter({
   reconcilePowerSaveBlocker,
   disableMobilePermissionObservation: () => setMobilePermissionObservationEnabled(false),
   enqueueMobilePreviewReconcile,
+  enqueueExternalApiReconcile,
   setRecapEnabled: (enabled) => recapRuntime.setEnabled(enabled),
   logWarn: console.warn,
 });
@@ -5597,6 +5645,8 @@ const settingsIpcRuntime = registerSettingsIpc({
   },
   aboutHeroSvgPath: path.join(__dirname, "..", "assets", "svg", "clawd-about-hero.svg"),
   getLanWsServer: () => _lanWss,
+  getExternalSessionApi: ensureExternalSessionApi,
+  clipboard,
 });
 
 const sessionHistoryRuntime = createSessionHistoryRuntime({
@@ -5913,6 +5963,7 @@ function createWindow() {
     });
   }).catch(() => {});
   enqueueMobilePreviewReconcile(_settingsController.getSnapshot());
+  enqueueExternalApiReconcile(_settingsController.getSnapshot());
   startStaleCleanup();
   // Wait for renderer to be ready before sending initial state
   // If hooks arrived during startup, respect them instead of forcing idle
@@ -6714,6 +6765,7 @@ if (!gotTheLock) {
     if (_codexRemoteFallbackNotice) _codexRemoteFallbackNotice.dispose();
     claudeTurnAskReminder.dispose();
     _perm.cleanup();
+    if (_externalSessionApi) void _externalSessionApi.cleanup().catch(() => {});
     _server.cleanup();
     if (_lanWss) _lanWss.cleanup();
     _updateBubble.cleanup();
