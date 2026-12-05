@@ -396,5 +396,6 @@ test("the shipped Node example watches state and dispatches a canonical focus co
   await waitUntil(() => watched.includes("\n"), "Node example did not emit a snapshot");
   assert.equal(JSON.parse(watched.split("\n")[0]).sessions[0].id, session().id);
   const stopped = once(watch, "close"); watch.kill("SIGINT");
-  assert.equal((await stopped)[0], 0);
+  // Windows forcefully terminates child.kill("SIGINT") instead of running its signal handler.
+  assert.deepEqual(await stopped, process.platform === "win32" ? [null, "SIGINT"] : [0, null]);
 });
