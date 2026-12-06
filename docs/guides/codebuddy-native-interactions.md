@@ -23,6 +23,8 @@ only. Existing third-party hooks and custom permission URLs remain intact.
   dialog. It applies to ordinary tools in that exact live session. Questions
   and plans continue to wait for a human choice. Dashboard can revoke or
   replace the session override.
+  A warning opened for one live client cannot authorize a replaced or deleted
+  session, even if that client reuses the same session ID before confirmation.
 - After submission the card says **Sending your choice to CodeBuddy…**.
   It closes only when delivery is confirmed. An uncertain result leaves a
   read-only card with **Go to CodeBuddy**; Clawd does not resend the choice.
@@ -148,6 +150,11 @@ not automatically reclaimed for that same turn. That turn can therefore
 remain in native CodeBuddy after an interrupted handoff; a new generation or
 runtime has a separate namespace. This conservative fallback is intentional.
 
+On POSIX, an existing runtime directory may retain mode 0755 after upgrade.
+Claims accept that parent only when it belongs to the current user, is not a
+symlink and is not writable by group/others. New claim directories remain
+private (0700); Clawd does not chmod the existing runtime directory.
+
 Plan feedback is a two-step native action. CLI rejection must finish and be
 persisted before one exact live-session `/reply` sends the feedback. IDE
 rejection must settle the subscribed turn and remove the pending request before
@@ -168,6 +175,16 @@ superseded generations and resets when the session identity is rebuilt. A
 duplicate live IDE Start does not reset it. An IDE row may remain until the existing
 session timeout after its worker exits, but its trust is revoked immediately
 and cannot be consumed by a dead process.
+
+Session trust confirmation also freezes the live CodeBuddy authority and an
+in-flight lifecycle guard. Process/client/transcript/source changes or any
+session deletion invalidate the warning before a grant can be written. Hiding,
+capacity eviction and clearing a CodeBuddy row follow the same deletion owner
+as SessionEnd, so a same-PID/session-ID rebuild cannot inherit an old choice.
+Normal tool events may replace the state object without invalidating its live
+authority; exact duplicate IDE Starts remain valid. Guards are bounded and
+released when warnings settle or their lifecycle ends, while explicit stricter
+grant changes still use the existing compare-and-set check.
 
 ## Maintainer validation
 

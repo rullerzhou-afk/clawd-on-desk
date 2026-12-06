@@ -5,6 +5,8 @@ const { test } = require("node:test");
 const path = require("node:path");
 const os = require("node:os");
 const Module = require("node:module");
+const { spawn } = require("node:child_process");
+const { once } = require("node:events");
 const originalLoad = Module._load;
 Module._load = function(name) {
   if (name === "electron") return { BrowserWindow: { fromWebContents: sender => sender.__window },
@@ -33,6 +35,185 @@ function session(raw) {
     agentPid: process.pid, codebuddyClient: "CodeBuddyIDE", transcriptPath: transcript(raw),
     sessionAutomationIdentity: identity(raw), codebuddyGenerationId: "a".repeat(32) };
 }
+
+function dashboardTrustHarness(t) {
+  loader.init(path.join(__dirname, "../src"));
+  const lifecycle = [], warnings = [];
+  const store = createSessionAutomationStore();
+  let coordinator;
+  const ctx = { theme: loader.loadTheme("clawd"), t: createTranslator(() => "en"), lang: "en", pendingPermissions: [],
+    playSound() {}, sendToRenderer() {}, sendToHitWin() {}, syncHitWin() {}, buildContextMenu() {}, buildTrayMenu() {},
+    onSessionAutomationLifecycleEnd(event) { lifecycle.push(event); coordinator.onSessionLifecycleEnd(event); } };
+  const state = initState(ctx);
+  coordinator = createSessionAutomationCoordinator({ store, getSession: id => state.sessions.get(id),
+    listPending: () => [], getGlobalMode: () => "off", canAutoResolvePendingPermission: () => false,
+    showWarning: () => new Promise(resolve => warnings.push(resolve)) });
+  t.after(() => state.cleanup());
+  function metadata(patch = {}) {
+    const current = { ...session(sid), hookSource: "codebuddy-hook", ...patch };
+    current.sessionAutomationIdentity = assessSessionAutomationIdentity({ agentId: "codebuddy", channel: "state",
+      rawSessionId: current.rawSessionId, profileId: current.profileId, hookSource: "codebuddy-hook",
+      codebuddyClient: current.codebuddyClient, transcriptPath: current.transcriptPath, agentPid: current.agentPid });
+    return current;
+  }
+  const update = (event, patch = {}) => state.updateSession(canonical(sid), event === "SessionEnd" ? "sleeping"
+    : event === "SessionStart" ? "idle" : "working", event, metadata(patch));
+  const request = () => coordinator.setSessionAutomationOverride({ sessionId: canonical(sid), mode: "auto-tools" });
+  return { state, store, coordinator, warnings, lifecycle, update, request, metadata };
+}
+
+async function ownedCarrier(t) {
+  const child = spawn(process.execPath, ["-e", "process.send('ready');process.on('message',v=>{if(v==='exit'){process.disconnect();process.exit(0)}})"],
+    { stdio: ["ignore", "ignore", "ignore", "ipc"] });
+  await once(child, "message");
+  t.after(async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exit = once(child, "exit"); child.send("exit"); await exit;
+  });
+  return child;
+}
+
+test("Dashboard warning cannot authorize the same CodeBuddy SID after replacement by another live process", async t => {
+  const first = await ownedCarrier(t), replacement = await ownedCarrier(t);
+  const h = dashboardTrustHarness(t);
+  h.update("UserPromptSubmit", { agentPid: first.pid, sourcePid: first.pid });
+  const granting = h.request();
+  assert.equal(h.store.list().length, 0);
+  h.update("SessionStart", { agentPid: replacement.pid, sourcePid: replacement.pid });
+  assert.equal(h.state.sessions.get(canonical(sid)).agentPid, replacement.pid);
+  assert.equal(h.state.sessions.get(canonical(sid)).sessionAutomationIdentity.eligible, true);
+  assert.ok(h.lifecycle.some(event => event.reason === "codebuddy-identity-changed"));
+  h.warnings.shift()({ confirmed: true });
+  assert.equal((await granting).status, "unavailable");
+  assert.equal(h.store.list().length, 0, "the old choice cannot create a grant for the new live process");
+});
+
+test("Dashboard warning rejects a same-PID ended session and a process replacement ABA", async t => {
+  const replacement = await ownedCarrier(t);
+  for (const boundary of ["ended", "restart", "process-ABA"]) {
+    const h = dashboardTrustHarness(t);
+    h.update("UserPromptSubmit");
+    const granting = h.request();
+    if (boundary === "ended") {
+      h.update("SessionEnd");
+      assert.equal(h.state.sessions.has(canonical(sid)), false);
+    } else if (boundary === "restart") {
+      h.update("SessionStart", { codebuddyGenerationId: "b".repeat(32) });
+    } else {
+      h.update("SessionStart", { agentPid: replacement.pid, sourcePid: replacement.pid });
+    }
+    h.update("UserPromptSubmit");
+    assert.equal(h.state.sessions.get(canonical(sid)).agentPid, process.pid);
+    h.warnings.shift()({ confirmed: true });
+    assert.equal((await granting).status, "unavailable", boundary);
+    assert.equal(h.store.list().length, 0, boundary + " must not reuse the old confirmation");
+  }
+});
+
+test("Dashboard warning is bound to CodeBuddy client, transcript and source while normal tool updates stay valid", async t => {
+  for (const patch of [{ codebuddyClient: "CLI" }, { transcriptPath: path.join(os.tmpdir(), "other-source", sid + ".jsonl") },
+    { sourcePid: process.ppid }]) {
+    const h = dashboardTrustHarness(t);
+    h.update("UserPromptSubmit");
+    const granting = h.request();
+    h.update("PreToolUse", patch);
+    assert.equal(h.state.sessions.get(canonical(sid)).sessionAutomationIdentity.eligible, true);
+    h.warnings.shift()({ confirmed: true });
+    assert.equal((await granting).status, "unavailable", JSON.stringify(patch));
+    assert.equal(h.store.list().length, 0);
+  }
+  const h = dashboardTrustHarness(t);
+  h.update("UserPromptSubmit");
+  const oldObject = h.state.sessions.get(canonical(sid));
+  const granting = h.request();
+  h.update("PreToolUse"); h.update("PostToolUse");
+  assert.notEqual(h.state.sessions.get(canonical(sid)), oldObject, "normal activity rebuilds the state object");
+  h.update("SessionStart");
+  assert.equal(h.lifecycle.length, 0, "an exact duplicate IDE Start is not a lifecycle boundary");
+  h.warnings.shift()({ confirmed: true });
+  assert.equal((await granting).status, "applied");
+  assert.equal(h.store.list().length, 1);
+});
+
+test("CodeBuddy deletion cancels Dashboard warnings and grants before same-PID session recreation", async t => {
+  for (const removal of ["hidden", "capacity", "clear", "ended"]) {
+    for (const withGrant of [false, true]) {
+      const h = dashboardTrustHarness(t);
+      h.update("UserPromptSubmit");
+      if (withGrant) {
+        const grant = h.request(); h.warnings.shift()({ confirmed: true });
+        assert.equal((await grant).status, "applied");
+        assert.equal(h.store.list().length, 1);
+      }
+      const granting = h.request();
+      if (removal === "hidden") {
+        assert.equal(h.state.dismissSession(canonical(sid)), true);
+      } else if (removal === "clear") {
+        assert.equal(h.state.clearSessionsByAgent("codebuddy"), 1);
+      } else if (removal === "ended") {
+        h.update("SessionEnd");
+      } else {
+        h.state.sessions.get(canonical(sid)).updatedAt = 1;
+        for (let i = 0; i < 20; i++) h.state.updateSession("capacity-control-" + i,
+          "working", "PreToolUse", { agentId: "claude-code", sourcePid: process.pid, agentPid: process.pid });
+      }
+      assert.equal(h.state.sessions.has(canonical(sid)), false, removal);
+      assert.equal(h.store.list().length, 0, removal + " must retire an existing grant");
+      const endEvents = h.lifecycle.filter(event => event.sessionId === canonical(sid));
+      assert.equal(endEvents.length, 1, removal + " reports one actual session deletion");
+      assert.equal(endEvents[0].rawSessionId, sid);
+      h.update("UserPromptSubmit");
+      assert.equal(h.state.sessions.get(canonical(sid)).agentPid, process.pid);
+      h.warnings.shift()({ confirmed: true });
+      assert.equal((await granting).status, "unavailable", removal);
+      assert.equal(h.store.list().length, 0, removal + " cannot reuse a deleted session's warning");
+    }
+  }
+});
+
+test("CodeBuddy deletion reports no phantom lifecycle and still clears a native card if its callback fails", t => {
+  const h = dashboardTrustHarness(t), removed = [];
+  h.update("UserPromptSubmit");
+  h.state.dismissSession(canonical(sid));
+  assert.equal(h.lifecycle.length, 1);
+  assert.equal(h.state.dismissSession(canonical(sid)), false);
+  assert.equal(h.lifecycle.length, 1, "a missing session cannot emit a second deletion");
+  h.state.updateSession("other-agent", "working", "PreToolUse", { agentId: "claude-code", sourcePid: process.pid });
+  h.state.dismissSession("other-agent");
+  assert.equal(h.lifecycle.length, 1, "this deletion owner must not change other agents' callbacks");
+  const ctx = { theme: loader.loadTheme("clawd"), t: createTranslator(() => "en"), lang: "en",
+    pendingPermissions: [],
+    onSessionAutomationLifecycleEnd() { throw new Error("intentional lifecycle listener failure"); },
+    resolvePermissionEntry(entry, behavior) { removed.push({ entry, behavior }); },
+    playSound() {}, sendToRenderer() {}, sendToHitWin() {}, syncHitWin() {}, buildContextMenu() {}, buildTrayMenu() {} };
+  const state = initState(ctx); t.after(() => state.cleanup());
+  state.updateSession(canonical(sid), "thinking", "UserPromptSubmit", h.metadata());
+  ctx.pendingPermissions.push({ isCodebuddyNative: true, sessionId: canonical(sid), nativeTurnId: "a".repeat(32) });
+  assert.equal(state.dismissSession(canonical(sid)), true);
+  assert.equal(state.sessions.has(canonical(sid)), false);
+  assert.deepEqual(removed.map(value => value.behavior), ["no-decision"]);
+});
+
+test("entry trust cannot grant after its card is externally removed and replaced during confirmation", async t => {
+  const h = dashboardTrustHarness(t);
+  h.update("UserPromptSubmit");
+  const current = h.state.sessions.get(canonical(sid));
+  const entry = { agentId: "codebuddy", sessionId: canonical(sid), sessionAutomationIdentity: current.sessionAutomationIdentity,
+    interaction: classifyPermissionInteraction({ agentId: "codebuddy", eventKind: "codebuddy-native", toolName: "Bash" }) };
+  const pending = [entry], resolved = [], store = createSessionAutomationStore();
+  let release;
+  const coordinator = createSessionAutomationCoordinator({ store, getSession: id => h.state.sessions.get(id),
+    listPending: () => pending, canAutoResolvePendingPermission: value => pending.includes(value),
+    beginConfirmation: value => pending.includes(value), endConfirmation() {}, restoreBubble() {},
+    resolvePermissionEntry: value => resolved.push(value),
+    showWarning: () => new Promise(resolve => { release = resolve; }) });
+  const granting = coordinator.requestEntryTrust(entry);
+  pending.splice(0, 1, { ...entry });
+  release({ confirmed: true });
+  assert.equal((await granting).status, "unavailable");
+  assert.equal(store.list().length, 0);
+  assert.equal(resolved.length, 0);
+});
 
 test("CodeBuddy identity requires the same observed client, transcript and process owner", () => {
   const base = { agentId: "codebuddy", channel: "permission", rawSessionId: sid, profileId: "local",

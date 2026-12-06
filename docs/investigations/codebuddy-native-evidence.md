@@ -191,5 +191,47 @@ worker-claims helper at EOF. Its tested SHA-256
 `0817a20668f5d8ba2be5da8887f82062538bae9eda813d19afa80453c891a2c1`
 therefore becomes
 `9839754c464fac3e62cc66776eac7264ef2deafb4b3c320543546addcddac6de`
-in the final commit. All other helper bytes are identical; original source
+in commit f99fd289. All other helper bytes are identical; original source
 manifests and test evidence retain their original hashes. No behavior changed.
+
+## Independent review and authorization fixes
+
+Review of the complete branch found two reproducible defects beyond the earlier
+passing consumer matrix:
+
+| Finding | Trigger and observed failure | Correction |
+| --- | --- | --- |
+| Existing POSIX runtime home rejected | A valid current-user-owned 0755 runtime directory and 0600 runtime file published through the standard writer could not reserve any IDE worker; the new 0700 QA homes had hidden this upgrade case. | Accept a real current-user-owned runtime parent with no group/other write bits; retain 0700 for new claim directories and never chmod the user's parent. |
+| Dashboard confirmation crossed a CodeBuddy lifecycle | With no existing grant, a Dashboard trust warning stayed open while the same SID was replaced by another live PID. The real state callback cleared old authority, but confirming the old warning still wrote an auto-tools grant for the replacement. Hiding/deleting and recreating the same SID/PID also reproduced the authorization transfer. | Freeze CodeBuddy PID/source/client/rawSID/profile/transcript and a bounded in-flight lifecycle guard. Invalidate matching warnings on identity/agent cleanup and every actual CodeBuddy deletion, including hidden/capacity/clear paths; keep ordinary tool-object updates and exact duplicate Start valid. |
+
+The authorization regression used two actual owned Node processes and the real
+state/coordinator/store path. Additional controls cover same-PID End/rebuild,
+replacement ABA, changed client/transcript/source, external card replacement,
+one true deletion callback, callback failure without lost native-card cleanup,
+stricter off-record CAS, a full 64-warning guard set and cancellation/throw
+resource release. Review did not broaden ordinary HTTP approval, native
+question/plan automation, remote/WSL support or production application state.
+Source copies and raw reproduction reports remain private. The final review-fix
+affected tests passed **130/130**, and the complete macOS run completed with
+**16,798 tests: 16,699 passed, zero failed and 99 skipped**, using concurrency 2.
+Electron 41.10.4 verification and the asset audit passed with zero findings.
+The six affected source/test hashes remained equal to their review-fix freeze
+through those checks; 117 production runtime/settings/theme hashes were
+unchanged. The same six-file review-fix source was synced to the existing
+private Linux copy and verified by SHA-256 before and after the same affected
+suite: **130/130 passed**, with 48 production runtime/hook/configuration file
+hashes unchanged. No IDE, model request, user profile or shared application
+was started by this code-only follow-up. Linux full npm test was not repeated.
+Earlier Windows/Linux native-consumer and Linux full-suite records
+remain separate, not rewritten as tests of this later patch.
+
+The final Windows code-only review run verified 1,923 source-file hashes
+before and after testing and completed **98 tests: 96 passed, zero failed and
+2 skipped**. The skips are POSIX directory-mode contracts; Windows uses its
+profile ACLs. User configuration hashes were unchanged, owned test residuals
+were zero and no GUI/model calls were made. The first Windows QA archive had
+omitted the agents dependency directory, causing MODULE_NOT_FOUND for the
+registry/opencode-family helpers. Its failed logs remain preserved; rerunning
+the complete source snapshot passed without changing production code. These
+code-only results verify the review patch and do not reclassify the earlier
+native/live action matrix as GUI evidence for this later revision.

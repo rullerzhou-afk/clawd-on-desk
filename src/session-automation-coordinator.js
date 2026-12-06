@@ -8,6 +8,7 @@ const { processAlive } = require("../hooks/shared-process");
 
 const MODE_OFF = "off";
 const MODE_AUTO_TOOLS = "auto-tools";
+const MAX_PENDING_CONFIRMATIONS = 64;
 const RESOLVED_PERMISSION_OPTIONS = Object.freeze({
   disposition: Object.freeze({ reason: "resolved", decided: true }),
 });
@@ -52,6 +53,18 @@ function trustedIdentityFromSession(sessionId, session) {
   return { agentId, sessionId: canonicalSessionId };
 }
 
+function codebuddyConfirmationAuthority(session) {
+  if (!session || session.agentId !== "codebuddy") return null;
+  return Object.freeze({ rawSessionId: session.rawSessionId, profileId: session.profileId || "local",
+    agentPid: session.agentPid, sourcePid: session.sourcePid || null,
+    codebuddyClient: session.codebuddyClient, transcriptPath: session.transcriptPath });
+}
+
+function sameCodebuddyConfirmationAuthority(expected, session) {
+  const current = codebuddyConfirmationAuthority(session);
+  return !!(expected && current && Object.keys(expected).every(key => expected[key] === current[key]));
+}
+
 function displayLabelFor(identity, source) {
   const title = source && typeof source.displayTitle === "string"
     ? source.displayTitle
@@ -94,6 +107,25 @@ function createSessionAutomationCoordinator(options = {}) {
   const translate = typeof options.translate === "function"
     ? options.translate
     : (_key, fallback) => fallback;
+  // Retain only in-flight warnings, not a permanent unbounded SID epoch map.
+  // Lifecycle invalidation marks the guard held by the old promise even when
+  // its grant store was empty, so a same-SID rebuild cannot consume that choice.
+  const pendingConfirmations = new Set();
+
+  function beginConfirmationLifecycle(identity) {
+    if (pendingConfirmations.size >= MAX_PENDING_CONFIRMATIONS) return null;
+    const guard = { ...identity, cancelled: false };
+    pendingConfirmations.add(guard);
+    return guard;
+  }
+
+  function invalidateConfirmations(agentId, sessionId) {
+    for (const guard of pendingConfirmations) {
+      if (guard.agentId !== agentId || (sessionId && guard.sessionId !== sessionId)) continue;
+      guard.cancelled = true;
+      pendingConfirmations.delete(guard);
+    }
+  }
 
   function tr(key, fallback) {
     const translated = translate(key, fallback);
@@ -291,18 +323,25 @@ function createSessionAutomationCoordinator(options = {}) {
     if (isWarningDismissed()) {
       return applyEntryGrant(entry, identity, expectedGrantId, false);
     }
-    if (!beginConfirmation(entry)) {
-      return Object.freeze({ status: "unavailable" });
-    }
+    const authority = identity.agentId === "codebuddy"
+      ? codebuddyConfirmationAuthority(getSession(identity.sessionId)) : null;
+    const confirmation = beginConfirmationLifecycle(identity);
+    if (!confirmation) return Object.freeze({ status: "unavailable" });
     let warningResult;
     try {
-      warningResult = await showWarning(entry);
-    } catch {
-      warningResult = { confirmed: false, suppressFutureConfirmation: false };
+      if (!beginConfirmation(entry)) return Object.freeze({ status: "unavailable" });
+      try {
+        warningResult = await showWarning(entry);
+      } catch {
+        warningResult = { confirmed: false, suppressFutureConfirmation: false };
+      }
+    } finally {
+      pendingConfirmations.delete(confirmation);
     }
     endConfirmation(entry, { rearm: false });
 
-    if (entry._sessionTrustLifecycleCancelled === true || !canOfferSessionTrust(entry)) {
+    if (confirmation.cancelled || entry._sessionTrustLifecycleCancelled === true || !canOfferSessionTrust(entry)
+      || (identity.agentId === "codebuddy" && !sameCodebuddyConfirmationAuthority(authority, getSession(identity.sessionId)))) {
       restoreEntry(
         entry,
         tr(
@@ -496,8 +535,12 @@ function createSessionAutomationCoordinator(options = {}) {
     if (!identity) return Object.freeze({ status: "unavailable" });
     const before = store.get(identity);
     const expectedGrantId = before ? before.grantId : null;
+    const authority = identity.agentId === "codebuddy" ? codebuddyConfirmationAuthority(session) : null;
+    let confirmation = null;
     let suppressFutureConfirmation = false;
     if (mode === MODE_AUTO_TOOLS && !isWarningDismissed()) {
+      confirmation = beginConfirmationLifecycle(identity);
+      if (!confirmation) return Object.freeze({ status: "unavailable" });
       let warningResult;
       try {
         warningResult = await showWarning({
@@ -505,6 +548,8 @@ function createSessionAutomationCoordinator(options = {}) {
         });
       } catch {
         warningResult = { confirmed: false };
+      } finally {
+        pendingConfirmations.delete(confirmation);
       }
       if (!warningResult || warningResult.confirmed !== true) {
         return Object.freeze({ status: "cancelled" });
@@ -513,7 +558,8 @@ function createSessionAutomationCoordinator(options = {}) {
     }
     const currentSession = getSession(sessionId);
     const currentIdentity = trustedIdentityFromSession(sessionId, currentSession);
-    if (!currentIdentity || currentIdentity.agentId !== identity.agentId) {
+    if (confirmation?.cancelled || !currentIdentity || currentIdentity.agentId !== identity.agentId
+      || (identity.agentId === "codebuddy" && !sameCodebuddyConfirmationAuthority(authority, currentSession))) {
       return Object.freeze({ status: "unavailable" });
     }
     const result = store.compareAndSet(currentIdentity, mode, {
@@ -583,6 +629,7 @@ function createSessionAutomationCoordinator(options = {}) {
   }
 
   function clearIdentity(identity, reason = "session-ended") {
+    invalidateConfirmations(identity.agentId, identity.sessionId);
     for (const entry of [...listPending()]) {
       if (!entry || entry.agentId !== identity.agentId || entry.sessionId !== identity.sessionId) continue;
       entry._sessionTrustLifecycleCancelled = true;
@@ -595,6 +642,7 @@ function createSessionAutomationCoordinator(options = {}) {
   }
 
   function clearAgent(agentId) {
+    invalidateConfirmations(agentId);
     for (const entry of [...listPending()]) {
       if (!entry || entry.agentId !== agentId) continue;
       entry._sessionTrustLifecycleCancelled = true;

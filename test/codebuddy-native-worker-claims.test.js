@@ -115,3 +115,46 @@ test("malformed exact-turn claim payloads cannot reserve any owner",t=>{
  }
  assert.equal(fs.existsSync(path.join(f.dir,"codebuddy-native-workers")),false);
 });
+
+test("a standard runtime published into an existing 0755 home can reserve private claims without chmod",t=>{
+ if(process.platform==="win32"){t.skip("POSIX mode contract; Windows uses profile ACLs");return;}
+ const {writeRuntimeConfig,readRuntimeIdentity}=require("../hooks/server-config");
+ const base=fs.mkdtempSync(path.join(os.tmpdir(),"clawd-native-upgrade-mode-"));t.after(()=>fs.rmSync(base,{recursive:true,force:true}));
+ for(const mode of [0o755,0o700]){
+  const dir=path.join(base,mode.toString(8));fs.mkdirSync(dir,{mode});fs.chmodSync(dir,mode);
+  const runtime=path.join(dir,"runtime.json"),existing=path.join(dir,"other-settings.json");fs.writeFileSync(existing,"preserve this unrelated file\n");
+  assert.equal(writeRuntimeConfig(49200,{runtimeConfigPath:runtime,ownerPid:process.pid}),true);
+  const bytes=fs.readFileSync(runtime),manager=createNativeWorkerClaims({runtimeConfigPath:runtime});
+  assert.equal(readRuntimeIdentity({runtimeConfigPath:runtime}).ok,true);
+  const claim=manager.reserve(payload);assert.ok(claim,"existing "+mode.toString(8)+" runtime directory must remain usable");
+  assert.equal(fs.statSync(dir).mode&0o777,mode);
+  for(const privateDir of [path.dirname(path.dirname(claim.dir)),path.dirname(claim.dir),claim.dir]){
+   assert.equal(fs.statSync(privateDir).mode&0o777,0o700,"the worker claim layout remains private");
+  }
+  assert.equal(manager.releaseReserved(claim),true);
+  assert.deepEqual(fs.readFileSync(runtime),bytes);
+  assert.equal(fs.readFileSync(existing,"utf8"),"preserve this unrelated file\n");
+  assert.equal(fs.statSync(dir).mode&0o777,mode);
+ }
+});
+
+test("writable, foreign or unknown runtime parent ownership cannot reserve a claim",t=>{
+ if(process.platform==="win32"){t.skip("POSIX mode contract; Windows uses profile ACLs");return;}
+ for(const mode of [0o777,0o775]){
+  const f=fixture(t);fs.chmodSync(f.dir,mode);const before=fs.readdirSync(f.dir);
+  assert.equal(f.manager(20).reserve(payload),null);
+  assert.deepEqual(fs.readdirSync(f.dir),before);
+  assert.equal(fs.statSync(f.dir).mode&0o777,mode);
+ }
+ for(const parentFact of [{uid:process.getuid()+1},{uid:undefined},{mode:undefined}]){
+  const f=fixture(t),fsApi=Object.create(fs);
+  fsApi.lstatSync=file=>file===f.dir?Object.assign(fs.lstatSync(file),parentFact):fs.lstatSync(file);
+  assert.equal(f.manager(20,{fs:fsApi}).reserve(payload),null);
+  assert.equal(fs.existsSync(path.join(f.dir,"codebuddy-native-workers")),false);
+ }
+ const f=fixture(t),target=path.join(f.dir,"target"),alias=path.join(f.dir,"alias");fs.mkdirSync(target,{mode:0o755});fs.symlinkSync(target,alias);
+ const manager=createNativeWorkerClaims({runtimeConfigPath:path.join(alias,"runtime.json"),readRuntimeIdentity:()=>({ok:true,ownerPid:10,port:49200}),
+  processIdentities:ids=>Object.fromEntries(ids.map(id=>[id,{status:"alive",birth:"verified"}]))});
+ assert.equal(manager.reserve(payload),null);
+ assert.deepEqual(fs.readdirSync(target),[]);
+});

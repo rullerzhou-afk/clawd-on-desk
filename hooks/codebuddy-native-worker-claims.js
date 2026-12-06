@@ -94,12 +94,14 @@ function createNativeWorkerClaims(options = {}) {
     catch { return false; }
   }
   function dropGuard(claim) { try { fsApi.rmdirSync(path.join(claim.dir, ".transition")); } catch {} }
-  function safeDirectory(dir, create = false) {
+  function safeDirectory(dir, create = false, privateContents = true) {
     try {
       if (create) { try { fsApi.mkdirSync(dir, { mode: 0o700 }); } catch (error) { if (error.code !== "EEXIST") return false; } }
       const stat = fsApi.lstatSync(dir);
       return stat.isDirectory() && !stat.isSymbolicLink()
-        && (process.platform === "win32" || ((stat.mode & 0o077) === 0 && (!process.getuid || stat.uid === process.getuid())));
+        && (process.platform === "win32" || (Number.isInteger(stat.mode) && Number.isInteger(stat.uid)
+          && (stat.mode & (privateContents ? 0o077 : 0o022)) === 0
+          && typeof process.getuid === "function" && stat.uid === process.getuid()));
     } catch { return false; }
   }
 
@@ -119,7 +121,11 @@ function createNativeWorkerClaims(options = {}) {
       turn: payload.generation_id, transcript: payload.transcript_path });
     const dir = expectedDir(namespace, key);
     const root = path.dirname(path.dirname(dir));
-    if (!safeDirectory(path.dirname(runtimePath)) || !safeDirectory(root, true) || !safeDirectory(path.dirname(dir), true)) return null;
+    // Existing runtime homes can be 0755: the standard publisher does not
+    // chmod them on upgrade. Refuse foreign/writable parents while keeping the
+    // claim root and namespace private, without modifying the user's home.
+    if (!safeDirectory(path.dirname(runtimePath), false, false)
+      || !safeDirectory(root, true) || !safeDirectory(path.dirname(dir), true)) return null;
     // A parent that disappears before consuming ready leaves an uncertain
     // handoff. Keep that exact turn native; a new turn/runtime has a new key.
     try { if (fsApi.readdirSync(path.dirname(dir)).some(name => name.startsWith(".ready-" + key + "-"))) return null; }

@@ -2370,7 +2370,16 @@ function deleteSessionWithCompletionCleanup(sessionId, reason) {
   codexSessionTurnIds.delete(sessionId);
   cancelCompletionDebounce(sessionId, reason);
   cancelClaudeTranscriptCompletionProbe(sessionId, reason);
+  const deletedSession = sessions.get(sessionId);
   const removed = sessions.delete(sessionId);
+  if (removed && deletedSession?.agentId === "codebuddy") {
+    try {
+      ctx.onSessionAutomationLifecycleEnd?.({ agentId: deletedSession.agentId,
+        sessionId, rawSessionId: deletedSession.rawSessionId, reason });
+    } catch {
+      debugSession("codebuddy automation lifecycle callback failed during session removal");
+    }
+  }
   if (removed) clearCodebuddyNativePermissions(sessionId, "CodeBuddy session removed");
   if (removed && typeof ctx.onSessionDeleted === "function") ctx.onSessionDeleted(sessionId, reason);
   return removed;
@@ -3651,6 +3660,7 @@ function updateSession(sessionId, state, event, opts = {}) {
     if (
       !subagentId
       && !subagentType
+      && ((endingSession && endingSession.agentId) || srcAgentId) !== "codebuddy"
       && typeof ctx.onSessionAutomationLifecycleEnd === "function"
     ) {
       ctx.onSessionAutomationLifecycleEnd({
@@ -4112,7 +4122,7 @@ function cleanStaleSessions() {
       debugSession(`stale-delete ${decision.reason} ${describeSession(id, s)}${badgeSuffix}`);
       if (s && s.agentId === "codex") cancelCodexExitProbe(id, `stale-delete-${decision.reason}`);
       if (s && s.agentId === "kimi-cli") disposeKimiSessionState(id, "kimi-session-disposed");
-      if (s && s.agentId && typeof ctx.onSessionAutomationLifecycleEnd === "function") {
+      if (s && s.agentId && s.agentId !== "codebuddy" && typeof ctx.onSessionAutomationLifecycleEnd === "function") {
         ctx.onSessionAutomationLifecycleEnd({
           agentId: s.agentId,
           sessionId: id,
