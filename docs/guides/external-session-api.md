@@ -121,7 +121,7 @@ process/timeout cleanup behavior.
 
 | Harness group | State distribution | Validation for this interface |
 | --- | --- | --- |
-| CodeBuddy CLI | Existing states, titles, client marker, sources and lifecycle snapshots | Real macOS/Linux CLI with a deterministic local provider; Linux native notification, completion, SessionEnd, removal and reconnect verified. Windows native CLI still awaits official authentication |
+| CodeBuddy CLI | Existing states, titles, client marker, sources and lifecycle snapshots | Real macOS/Linux CLI with a deterministic local provider and Windows CLI 2.189.0 with an authenticated Hy4 provider. Linux/Windows native notification, tool/question results, completion, SessionEnd, removal and same-session reconnect verified |
 | CodeBuddy IDE 5.x | Same projection, with `codebuddyClient: CodeBuddyIDE` | Real Windows IDE 5.0.0 with an authenticated provider, native tool/question results, Dashboard/WS agreement, reconnect, focus and existing idle cleanup verified |
 | CodeBuddy Remote SSH / WSL | Existing source/profile identity and normalized state | Protocol fixtures; live remote harness not tested in this PR, deployment remains #1454 |
 | Claude Code | Existing states and metadata | Real CLI with a deterministic local provider in the earlier interface smoke, plus protocol fixtures |
@@ -491,8 +491,8 @@ state semantics, authorization or harness capabilities.
 
 | Check | Windows | Linux |
 | --- | --- | --- |
-| Native CodeBuddy state path | IDE 5.0.0 tool/results, native question, completion and same-session Dashboard/WS comparison passed; CLI pending authentication | CLI 2.146.0 with deterministic local provider: start, prompt, tool/results, native notification and completion passed |
-| Reconnect and existing lifecycle | IDE reconnect passed; after normal test-window close, its dead agent/live shared IDE pair was removed by the production owner at the existing 600,000 ms idle cutoff | Same-session reconnect and native SessionEnd after normal `/exit` removed the row from both renderers; CLI and test terminal exited |
+| Native CodeBuddy state path | IDE 5.0.0 and CLI 2.189.0 with authenticated providers: native Read/question results, notification, completion and same-session Dashboard/WS comparison passed | CLI 2.146.0 with deterministic local provider: start, prompt, tool/results, native notification and completion passed |
+| Reconnect and existing lifecycle | CLI same-session reconnect passed; normal `/exit`, native SessionEnd and exit code 0 removed its row from both renderers. IDE reconnect passed; after normal test-window close, its dead agent/live shared IDE pair was removed by the production owner at the existing 600,000 ms idle cutoff | Same-session reconnect and native SessionEnd after normal `/exit` removed the row from both renderers; CLI and test terminal exited |
 | Client authorization | Visible Settings creation, real clipboard copy, edits, rotation and withdrawing one client while another stayed connected passed | Same checks passed |
 | Existing session navigation | External browser button activated the exact native test IDE workspace | External browser button activated the native XTerm using the original distribution `wmctrl` binary on the QA process PATH |
 | On-demand pet screen | Real APNG/SVG/strip playback, pause, resume, theme switch and withdrawal passed | Same checks passed |
@@ -502,16 +502,26 @@ Paired pixel hashes confirmed moving APNG/strip frames and identical paused
 frames. Visibility and page-cache recovery signals in the fixture were explicitly
 synthetic; physical device suspend/resume and energy use were not measured.
 These X11 results do not establish native Wayland rendering or navigation.
+
+Windows CLI ran in a test-owned ConPTY with an authenticated Hy4 provider.
+Its native question input and completed Read/AskUserQuestion results were checked
+against actual terminal output and the native transcript. The hidden CLI
+Dashboard capture was unavailable, so its live renderer DOM was compared with
+the external browser for the same canonical session. This CLI continuation used
+no foreground activation or global input.
+
 Linux initially lacked `wmctrl`/`xdotool`; the existing focus prerequisite remains
 documented in the setup guide. No VM was created, global hooks were preserved,
-and completed test helper processes were stopped.
+and completed test helper processes and the temporary authentication proxy were
+stopped.
 
 Linux's targeted run passed 104 tests. Windows passed 177 of 178; the remaining
 test failed with `EPERM` while creating a symlink fixture, before the product
 asset reader was invoked. No Developer Mode or elevation was used. The same
-runtime commit's CI passed all 16 checks. Windows CLI inference, notification,
-completion and lifecycle remain unverified until its official login succeeds;
-a login-failure Stop is not accepted as successful task completion.
+runtime commit's CI passed all 16 checks. Windows CLI inference, native question
+results, notification, completion and lifecycle were verified after successful
+official authentication; the earlier login-failure run was retained as a failed
+QA attempt, not accepted as task completion.
 
 `scripts/manual/external-api-native-claude.js` uses the actual Claude Code CLI
 against a deterministic loopback Anthropic provider, with a new private CLI
