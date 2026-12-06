@@ -3,6 +3,8 @@
 const crypto = require("crypto");
 const path = require("path");
 const { sanitizeDisplayLabel } = require("./session-automation-store");
+const { matchesCodebuddySessionIdentity } = require("./session-automation-identity");
+const { processAlive } = require("../hooks/shared-process");
 
 const MODE_OFF = "off";
 const MODE_AUTO_TOOLS = "auto-tools";
@@ -45,6 +47,8 @@ function trustedIdentityFromSession(sessionId, session) {
   const agentId = session && typeof session.agentId === "string" ? session.agentId.trim() : "";
   const canonicalSessionId = typeof sessionId === "string" ? sessionId.trim() : "";
   if (!agentId || !canonicalSessionId || !assessment || assessment.eligible !== true) return null;
+  if (agentId === "codebuddy" && (!matchesCodebuddySessionIdentity(session, assessment)
+    || !processAlive(assessment.agentPid))) return null;
   return { agentId, sessionId: canonicalSessionId };
 }
 

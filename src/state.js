@@ -5,6 +5,7 @@ let screen;
 try { ({ screen } = require("electron")); } catch { screen = null; }
 const { isLocalApprovalReminderSession, isTerminalWaitSession } = require("./approval-reminder-session");
 const { mergeCodexClientEphemeral } = require("./codex-session-persistence");
+const { isStaleCodebuddyTerminalEvent, mergeCodebuddyGenerationHistory } = require("./codebuddy-native-lifecycle");
 const { normalizePlanProgress } = require("../hooks/codex-plan-progress");
 const {
   createStatePriorityConstants,
@@ -2349,6 +2350,14 @@ function clearAllClaudeTranscriptCompletionProbes() {
   claudeTranscriptCompletionProbes.clear();
 }
 
+function clearCodebuddyNativePermissions(sessionId, reason) {
+  for (const entry of [...(ctx.pendingPermissions || [])]) {
+    if (entry.isCodebuddyNative && entry.sessionId === sessionId) {
+      ctx.resolvePermissionEntry?.(entry, "no-decision", reason);
+    }
+  }
+}
+
 function deleteSessionWithCompletionCleanup(sessionId, reason) {
   if (reason === "stale-delete-agent-exit") rememberCodexProcessExit(sessionId, sessions.get(sessionId));
   else codexProcessExitRecovery.delete(sessionId);
@@ -2361,6 +2370,7 @@ function deleteSessionWithCompletionCleanup(sessionId, reason) {
   cancelCompletionDebounce(sessionId, reason);
   cancelClaudeTranscriptCompletionProbe(sessionId, reason);
   const removed = sessions.delete(sessionId);
+  if (removed) clearCodebuddyNativePermissions(sessionId, "CodeBuddy session removed");
   if (removed && typeof ctx.onSessionDeleted === "function") ctx.onSessionDeleted(sessionId, reason);
   return removed;
 }
@@ -2543,6 +2553,9 @@ function normalizeSessionAutomationIdentity(value) {
   return Object.freeze({
     eligible: value.eligible === true,
     reason: value.reason.trim().slice(0, 120),
+    ...(Number.isSafeInteger(value.agentPid) && value.agentPid > 0
+      && ["CLI", "CodeBuddyIDE"].includes(value.codebuddyClient) && typeof value.transcriptPath === "string"
+      ? { agentPid: value.agentPid, codebuddyClient: value.codebuddyClient, transcriptPath: value.transcriptPath } : {}),
   });
 }
 
@@ -2650,6 +2663,8 @@ function isLocalClaudeExecutionSource(existing, opts) {
 }
 
 function updateSession(sessionId, state, event, opts = {}) {
+  if (opts.agentId === "codebuddy"
+    && isStaleCodebuddyTerminalEvent(sessions.get(sessionId), event, opts.codebuddyGenerationId)) return false;
   // The ledger gates the new batch hint, not ordinary message/lifecycle work.
   // Proven old tools may annotate existing metadata without changing phase,
   // completion timers, acknowledgement, history or activity freshness.
@@ -3098,6 +3113,16 @@ function updateSession(sessionId, state, event, opts = {}) {
   // to carry the client field, and later tool/Stop events must keep the carrier.
   const srcCodebuddyClient = (typeof codebuddyClient === "string" && codebuddyClient.trim())
     || (existing && typeof existing.codebuddyClient === "string" ? existing.codebuddyClient : null);
+  if (srcAgentId === "codebuddy" && existing
+    && (event === "SessionStart" || processMetadata.identityChanged
+      || srcAgentPid !== existing.agentPid
+      || (transcriptPath && transcriptPath !== existing.transcriptPath)
+      || srcCodebuddyClient !== existing.codebuddyClient
+      || (existing.sessionAutomationIdentity?.eligible === true
+        && normalizedSessionAutomationIdentity && normalizedSessionAutomationIdentity.eligible !== true))) {
+    ctx.onSessionAutomationLifecycleEnd?.({ agentId: "codebuddy", sessionId, reason: "codebuddy-identity-changed" });
+    clearCodebuddyNativePermissions(sessionId, "CodeBuddy identity changed");
+  }
   const srcGhosttyTerminalId = normalizeGhosttyTerminalId(ghosttyTerminalId) || (existing && existing.ghosttyTerminalId) || null;
   // Sticky: empty input does not clear an existing title. A session that has
   // ever been named keeps that name until the user explicitly renames it.
@@ -3459,6 +3484,17 @@ function updateSession(sessionId, state, event, opts = {}) {
       ? existing.opencodeAttachUrl : opencodeAttachUrl
   ) : null;
   const base = { opencodeAttachUrl: attachUrl, opencodeAttachSource: attachSource, sourcePid: srcPid, wtHwnd: srcWtHwnd, cwd: srcCwd, editor: srcEditor, pidChain: srcPidChain, tmuxSocket: srcTmuxSocket, tmuxClient: srcTmuxClient, orcaPaneKey: srcOrcaPaneKey, herdrPaneId: srcHerdr.herdrPaneId, herdrSocket: srcHerdr.herdrSocket, agentPid: srcAgentPid, agentId: srcAgentId, profileId: (existing && existing.profileId) || profileId || "local", rawSessionId: (existing && existing.rawSessionId) || rawSessionId || sessionId, sessionAutomationIdentity: srcSessionAutomationIdentity, host: srcHost, wslDistro: srcWslDistro, claudeConfigDir: srcClaudeConfigDir, claudeEntrypoint: srcClaudeEntrypoint, headless: srcHeadless, platform: srcPlatform, model: srcModel, provider: srcProvider, codexOriginator: srcCodexOriginator, codexSource: srcCodexSource, ...srcCodexProfile, codexClientEphemeral: mergeCodexClientEphemeral(existing, opts), codebuddyClient: srcCodebuddyClient, dshCarrier: srcDshCarrier, ghosttyTerminalId: srcGhosttyTerminalId, sessionTitle: srcSessionTitle, sessionTitleFromPrompt: srcSessionTitleFromPrompt, contextUsage: srcContextUsage, contextUsageOrigin: srcContextUsageOrigin, planProgress: srcPlanProgress, planProgressSource: srcPlanProgressSource, metadataUpdatedAt: srcMetadataUpdatedAt, assistantLastOutput: srcAssistantLastOutput, assistantLastOutputTruncated: srcAssistantLastOutputTruncated, lastToolName: srcToolName, transcriptPath: srcTranscriptPath, recentEvents, pidReachable, lastToolBoundaryAt: srcLastToolBoundaryAt, lastStopAt: srcLastStopAt, awaitingInputSinceStop: resolveAwaitingInputSinceStop(existing, event), muteNotificationSound: state === "notification" && muteNotificationSound === true, claudeBackgroundSubagentHoldAt };
+  if (srcAgentId === "codebuddy") {
+    Object.assign(base, mergeCodebuddyGenerationHistory(existing, event, opts.codebuddyGenerationId));
+    for (const entry of [...(ctx.pendingPermissions || [])]) {
+      if (!entry.isCodebuddyNative || entry.sessionId !== sessionId) continue;
+      if (entry.nativeTurnId !== base.codebuddyGenerationId || SESSION_END_EVENTS.has(event) || event === "SessionStart"
+        || (!entry.questionAwaitingDelivery && (event === "Stop"
+          || (toolUseId === entry.toolUseId && ["PostToolUse", "PostToolUseFailure"].includes(event))))) {
+        ctx.resolvePermissionEntry?.(entry, "no-decision", "Native interruption ended");
+      }
+    }
+  }
   // Desktop apps can reopen a previous conversation on launch, so a start event
   // (see SESSION_START_EVENTS — "SessionStart", Copilot's raw "sessionStart",
   // Kiro's "agentSpawn") only means "opened" — not "used". A repeated start does
@@ -4024,6 +4060,13 @@ function cleanStaleSessions() {
   const pendingApprovalSessionIds = ctx.getKiroDesktopPendingSessionIds?.() || new Set();
   const terminalWaitSessionIds = ctx.getCopilotTerminalWaitSessionIds?.() || new Set();
   for (const [id, s] of sessions) {
+    if (s.agentId === "codebuddy" && s.sessionAutomationIdentity?.eligible === true
+      && (!s.agentPid || !isProcessAlive(s.agentPid))) {
+      ctx.onSessionAutomationLifecycleEnd?.({ agentId: "codebuddy", sessionId: id, reason: "codebuddy-process-exit" });
+      clearCodebuddyNativePermissions(id, "CodeBuddy process exited");
+      s.sessionAutomationIdentity = Object.freeze({ eligible: false, reason: "codebuddy-process-exit" });
+      snapshotRefreshNeeded = true;
+    }
     const childActivityAt = codexSubagentPresentation.lastActivity(id);
     const staleSession = childActivityAt === null ? s : {
       ...s, state: "working", updatedAt: Math.max(s.updatedAt || 0, childActivityAt),

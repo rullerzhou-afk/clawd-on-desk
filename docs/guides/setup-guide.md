@@ -91,6 +91,16 @@ Clawd can display the chat name from Cursor's standard desktop profile when Node
 
 **CodeBuddy** — uses Claude Code-compatible hooks in `~/.codebuddy/settings.json`. Install it from **Settings → AI Coding Tools** when you want local CodeBuddy tracking; after that Clawd keeps the hooks synced on launch while CodeBuddy remains enabled. The PermissionRequest entry uses the versioned marker `clawd-on-desk.permission.v1`; registration and uninstall leave unrelated HTTP hooks—including a third-party hook named only `clawd`—untouched. Bare `node hooks/codebuddy-install.js` preserves an existing marker-owned custom permission URL. Use `--permission-url local` to explicitly restore the local Clawd endpoint, or `--permission-url https://example/permission` to explicitly set a custom HTTP(S) endpoint.
 
+Local CodeBuddy CLI/IDE native questions support single choice, multiple
+choices, and Other answers. Plan cards support preview, native approval, and
+feedback; the IDE button preserves the native permission-mode wording. An
+ordinary tool card can enable session trust through the existing second
+confirmation; questions and plans remain manual. Submission stays visible
+until CodeBuddy confirms delivery. Unknown versions, Remote SSH/WSL native
+interactions, and uncertain delivery remain in CodeBuddy. See
+[CodeBuddy native interactions](codebuddy-native-interactions.md) for supported
+runtime versions, platform verification, and lifecycle details.
+
 **Grok Build** — uses Claude Code-compatible hooks in `~/.grok/hooks/clawd-on-desk.json` (or `$GROK_HOME/hooks/clawd-on-desk.json`). Install it from **Settings → AI Coding Tools** when you want local Grok tracking; after that Clawd keeps the hooks synced on launch while Grok remains enabled. You can also run `node hooks/grok-install.js` manually. Integration is **state + Notification only**: Grok has no blocking `PermissionRequest` hook, so Clawd never registers `/permission`. Allow/Deny stays in the Grok TUI. A permission prompt can still ring the pet via Notification.
 
 **WorkBuddy** — uses Claude Code-compatible hooks in `~/.workbuddy-ai/settings.json` (current WorkBuddy AI) or `~/.workbuddy/settings.json` (legacy builds). Install it from **Settings → AI Coding Tools** when you want local WorkBuddy tracking; after that Clawd keeps the hooks synced on launch while WorkBuddy remains enabled. You can also run `node hooks/workbuddy-install.js` manually. WorkBuddy is a macOS/Windows Electron desktop app with no standalone Linux/WSL CLI; state-driven animations have been verified on macOS. Integration is **state + Notification only**: the desktop app always handles permission approval inside its own native sandbox and GUI confirmation cards, so Clawd never registers a `/permission` HTTP hook. A permission prompt reaches Clawd only as a waiting-for-confirmation Notification carrying its `session_id` — the bell/attention cue works (verified on Windows), but the approve/deny decision stays inside WorkBuddy. WorkBuddy does not send `SessionEnd`, so a finished conversation stays in the HUD until it idles past the session timeout (`workbuddy-desktop-idle-timeout`) or WorkBuddy quits; when Clawd can read WorkBuddy's local database, archiving or deleting a conversation retires its card within a few seconds instead, and if the database is unreadable it still waits for that idle timeout.
@@ -160,7 +170,7 @@ Use the pet or tray **Permission handling** submenu to choose how Clawd handles 
 
 - **Ask every time** makes no automatic decisions.
 - **Question prompts only** automatically approves tool-shaped requests from explicitly supported agents, while questions and plan reviews still wait for you. Claude/Qwen use a reviewed built-in list, but not every supported adapter applies a per-tool allowlist.
-- **Auto-approve** handles every request the adapter marks automation-eligible. For Claude/Qwen this includes unrecognized non-empty request names; missing names, unsupported decision shapes, and CodeBuddy questions/plans still defer to the native flow. Use it only if you are comfortable delegating this broader set of decisions. After an app restart, this mode downgrades to **Question prompts only**.
+- **Auto-approve** handles every request the adapter marks automation-eligible. For Claude/Qwen this includes unrecognized non-empty request names; missing names and unsupported decision shapes defer to the native flow. Supported CodeBuddy native questions/plans wait for a human choice in Clawd; they are never automatically answered by session trust or these modes. Use it only if you are comfortable delegating this broader set of decisions. After an app restart, this mode downgrades to **Question prompts only**.
 
 Both automation modes are confirmation-gated. The Dashboard can independently set each eligible live session to **Ask every time** or the tools-only mode. New agents do not become eligible merely because they expose permission support, but tool-name handling remains adapter- and mode-specific as described above. State-only integrations and agents that own a native permission flow continue to use that native flow.
 

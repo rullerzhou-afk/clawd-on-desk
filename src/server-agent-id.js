@@ -20,10 +20,14 @@ const MAX_SUBAGENT_TYPE_LENGTH = 128;
 // is a CC subagent marker and must not leak into per-agent gates, permEntry
 // stamps, or session labels (#451).
 const KNOWN_HOOK_AGENT_IDS = new Set(getAllAgents().map((agent) => agent.id));
+const HEADER_HOOK_AGENT_IDS = new Set(getAllAgents()
+  .filter((agent) => agent.capabilities && agent.capabilities.httpHook === true)
+  .map((agent) => agent.id));
 
 const HOOK_SOURCE_AGENT_IDS = new Map([
   ["antigravity-hook", "antigravity-cli"],
   ["codex-official", "codex"],
+  ["codebuddy-hook", "codebuddy"],
   ["copilot-hook", "copilot-cli"],
   ["opencode-plugin", "opencode"],
   ["opencode-plugin-v2", "opencode"], // opencode 2.x `plugins`-key runtime (issue #1039)
@@ -93,6 +97,10 @@ function resolveHookAgentId(data, options = {}) {
     };
   }
 
+  const headerAgentId = normalizeHookText(options.headerAgentId);
+  if (headerAgentId && HEADER_HOOK_AGENT_IDS.has(headerAgentId)) {
+    return { agentId: headerAgentId, source: "header", defaulted: false };
+  }
   return { agentId: DEFAULT_HOOK_AGENT_ID, source: "default", defaulted: true };
 }
 
@@ -100,6 +108,7 @@ module.exports = {
   DEFAULT_HOOK_AGENT_ID,
   HOOK_SOURCE_AGENT_IDS,
   KNOWN_HOOK_AGENT_IDS,
+  HEADER_HOOK_AGENT_IDS,
   MAX_REJECTED_AGENT_ID_LENGTH,
   MAX_SUBAGENT_ID_LENGTH,
   MAX_SUBAGENT_TYPE_LENGTH,

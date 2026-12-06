@@ -1,5 +1,40 @@
 # Manual validation harnesses
 
+## CodeBuddy native interactions
+
+Run the installed CLI against a deterministic loopback model and Clawd's real
+state, HTTP, and permission owners in an isolated workspace:
+
+```bash
+node scripts/manual/codebuddy-native-smoke.js --scenario question --out <fresh-evidence-directory>
+```
+
+`--scenario` accepts `question`, `plan-allow`, `plan-feedback`, or `trust`.
+Use the installed Electron binary instead of Node to exercise visible renderer
+controls and capture the question, plan, delivery, and trust-confirmation pages:
+
+```bash
+./node_modules/.bin/electron scripts/manual/codebuddy-native-smoke.js \
+  --scenario question --out <fresh-evidence-directory>
+```
+
+Add `--ide-bin <CodeBuddy-app-executable>` for the real IDE. Its native socket
+discovery and tool execution remain production code. The private test profile
+enables the existing plan tools for plan scenarios and forces a genuine Bash
+ask for trust; it does not replace native tool results. The harness currently
+uses a POSIX PTY and macOS IDE layout and is not a Windows test recipe.
+
+`--receipt-mode unknown` deliberately changes the receipt after a real native
+response to inspect the non-retryable unconfirmed card. The UI asserts that
+approve, deny, and feedback controls are absent during delivery and after an
+unknown receipt. Accepted runs require native follow-up evidence and clean
+exit/ownership cleanup, not just an HTTP 200 or successful IPC.
+
+No paid provider, production hook configuration, Clawd preferences, or theme
+asset is changed. Outputs contain private runtime logs and must stay local;
+only sanitized conclusions belong in a PR. See
+[support and delivery rules](../../docs/guides/codebuddy-native-interactions.md).
+
 ## Reasonix Windows hook budget (#1198)
 
 [Native consumer check](reasonix-hook-budget/README.md) runs the official

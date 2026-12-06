@@ -4,6 +4,8 @@ const {
   CODEX_PLACEHOLDER_SESSION_IDS,
   isCodexCliOriginator,
 } = require("../hooks/codex-originator");
+const path = require("node:path");
+const { SESSION_RE } = require("../hooks/codebuddy-native-wire");
 
 // Session automation is a security-sensitive opt-in. This table is deliberately
 // small and static: it records only adapter identity facts that have been
@@ -15,8 +17,8 @@ const ADAPTER_POLICY = Object.freeze({
     placeholders: Object.freeze(["default"]),
   }),
   codebuddy: Object.freeze({
-    eligible: false,
-    reason: "identity-verification-required",
+    eligible: true,
+    reason: "codebuddy-local-identity-required",
     placeholders: Object.freeze(["default"]),
   }),
   "qwen-code": Object.freeze({
@@ -91,6 +93,36 @@ function normalizeString(value) {
   return typeof value === "string" ? value.trim() : "";
 }
 
+function matchesCodebuddySessionIdentity(session, assessment) {
+  return !!(session && session.agentId === "codebuddy" && !session.host && !session.wslDistro
+    && !session.headless && (session.profileId || "local") === "local"
+    && session.sessionAutomationIdentity?.eligible === true
+    && assessment && assessment.eligible === true && assessment.agentPid > 0
+    && session.agentPid === assessment.agentPid && session.codebuddyClient === assessment.codebuddyClient
+    && session.transcriptPath === assessment.transcriptPath);
+}
+
+function assessCodebuddyIdentity({ channel, rawSessionId, profileId, hookSource, agentPid,
+  codebuddyClient, transcriptPath, host, wslDistro, headless, session }) {
+  if (profileId !== "local" || host || wslDistro || headless) return result(false, "nonlocal-codebuddy-identity");
+  if (!SESSION_RE.test(rawSessionId)) return result(false, "non-authoritative-codebuddy-session-id");
+  if (!["codebuddy-hook", "codebuddy-http"].includes(hookSource)
+    || (channel === "state" && hookSource !== "codebuddy-hook")) return result(false, "untrusted-codebuddy-hook-source");
+  if (channel === "permission") {
+    if (!session || session.rawSessionId !== rawSessionId
+      || !matchesCodebuddySessionIdentity(session, session.sessionAutomationIdentity)
+      || codebuddyClient !== session.codebuddyClient || transcriptPath !== session.transcriptPath) {
+      return result(false, "codebuddy-permission-session-mismatch");
+    }
+    agentPid = session.agentPid;
+  }
+  if (!["CLI", "CodeBuddyIDE"].includes(codebuddyClient)) return result(false, "unknown-codebuddy-client");
+  if (typeof transcriptPath !== "string" || !path.isAbsolute(transcriptPath)
+    || path.basename(transcriptPath) !== rawSessionId + ".jsonl") return result(false, "missing-codebuddy-transcript-identity");
+  if (!Number.isSafeInteger(agentPid) || agentPid <= 0) return result(false, "missing-codebuddy-process-lifecycle");
+  return Object.freeze({ eligible: true, reason: "eligible", agentPid, codebuddyClient, transcriptPath });
+}
+
 function assessCodexIdentity({
   rawSessionId,
   profileId,
@@ -135,6 +167,12 @@ function assessSessionAutomationIdentity({
   codexOriginator,
   codexSource,
   agentPid,
+  codebuddyClient,
+  transcriptPath,
+  host,
+  wslDistro,
+  headless,
+  session,
 } = {}) {
   // `event` is intentionally accepted as part of the stable API. Adapter
   // policies may later need to distinguish state/end evidence, but callers
@@ -182,10 +220,16 @@ function assessSessionAutomationIdentity({
     });
   }
 
+  if (trustedAgentId === "codebuddy") {
+    return assessCodebuddyIdentity({ channel, rawSessionId: raw, profileId, hookSource,
+      agentPid, codebuddyClient, transcriptPath, host, wslDistro, headless, session });
+  }
+
   return result(true, "eligible");
 }
 
 module.exports = {
   ADAPTER_POLICY,
   assessSessionAutomationIdentity,
+  matchesCodebuddySessionIdentity,
 };

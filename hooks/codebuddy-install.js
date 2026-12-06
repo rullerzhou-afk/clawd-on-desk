@@ -10,6 +10,7 @@ const {
   buildPermissionUrl,
   isManagedPermissionUrl,
   resolveInstallServerPort,
+  CLAWD_AGENT_ID_HEADER,
 } = require("./server-config");
 const {
   readJsonFile,
@@ -25,6 +26,17 @@ const MARKER = "codebuddy-hook.js";
 const DEFAULT_PARENT_DIR = path.join(os.homedir(), ".codebuddy");
 const DEFAULT_CONFIG_PATH = path.join(DEFAULT_PARENT_DIR, "settings.json");
 const CLAWD_PERMISSION_HOOK_NAME = "clawd-on-desk.permission.v1";
+
+function ensureAgentHeader(hook) {
+  const headers = hook.headers && typeof hook.headers === "object" && !Array.isArray(hook.headers)
+    ? hook.headers : {};
+  const lower = CLAWD_AGENT_ID_HEADER.toLowerCase();
+  if (headers[CLAWD_AGENT_ID_HEADER] === "codebuddy"
+    && Object.keys(headers).filter(key => key.toLowerCase() === lower).length === 1) return false;
+  hook.headers = Object.fromEntries(Object.entries(headers).filter(([key]) => key.toLowerCase() !== lower));
+  hook.headers[CLAWD_AGENT_ID_HEADER] = "codebuddy";
+  return true;
+}
 
 // CodeBuddy supported hook events (as of v1.16+)
 const CODEBUDDY_HOOK_EVENTS = [
@@ -245,21 +257,28 @@ function registerCodeBuddyHooks(options = {}) {
         if (!isManagedPermissionHook(h)) continue;
         permFound = true;
         if (h.name !== CLAWD_PERMISSION_HOOK_NAME) { h.name = CLAWD_PERMISSION_HOOK_NAME; changed = true; }
-        if (h.url !== permissionUrl) { h.url = permissionUrl; updated++; changed = true; }
+        let refreshed = false;
+        if (h.url !== permissionUrl) { h.url = permissionUrl; refreshed = true; }
+        if (isManagedPermissionUrl(permissionUrl) && ensureAgentHeader(h)) refreshed = true;
+        if (refreshed) { updated++; changed = true; }
         break;
       }
     }
     if (!permFound && entry.type === "http" && isManagedPermissionHook(entry)) {
       permFound = true;
       if (entry.name !== CLAWD_PERMISSION_HOOK_NAME) { entry.name = CLAWD_PERMISSION_HOOK_NAME; changed = true; }
-      if (entry.url !== permissionUrl) { entry.url = permissionUrl; updated++; changed = true; }
+      let refreshed = false;
+      if (entry.url !== permissionUrl) { entry.url = permissionUrl; refreshed = true; }
+      if (isManagedPermissionUrl(permissionUrl) && ensureAgentHeader(entry)) refreshed = true;
+      if (refreshed) { updated++; changed = true; }
     }
     if (permFound) break;
   }
   if (!permFound) {
     settings.hooks[permEvent].push({
       matcher: "",
-      hooks: [{ name: CLAWD_PERMISSION_HOOK_NAME, type: "http", url: permissionUrl, timeout: 600 }],
+      hooks: [{ name: CLAWD_PERMISSION_HOOK_NAME, type: "http", url: permissionUrl, timeout: 600,
+        ...(isManagedPermissionUrl(permissionUrl) ? { headers: { [CLAWD_AGENT_ID_HEADER]: "codebuddy" } } : {}) }],
     });
     added++;
     changed = true;

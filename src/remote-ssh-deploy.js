@@ -78,6 +78,10 @@ const { BRIDGE_SOURCE_FILES } = require("../hooks/dsh-install");
 // Single source of truth. The former shell deploy path is now a fail-fast
 // tombstone because it cannot participate in profile identity transactions.
 const HOOK_FILES = [
+  "codebuddy-native-wire.js",
+  "codebuddy-native-interactions.js",
+  "codebuddy-native-worker.js",
+  "codebuddy-ide-native.js",
   "server-config.js",
   "appimage-hook-materializer.js",
   "hook-dependency-preflight.js",

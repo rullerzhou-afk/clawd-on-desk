@@ -1,0 +1,174 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const { nativeOrigin, readNativeInteraction, resolveNativeInteraction,
+  bridgeNativeInteraction, rpcResult } = require("../hooks/codebuddy-native-interactions");
+const { PROTOCOL, ROUTE, validateNativeDecision, matchesNativeQuestionReceipt } = require("../hooks/codebuddy-native-wire");
+const { isCodebuddyAgentCommandLine } = require("../hooks/codebuddy-hook");
+const sid = "019f9c87-23a9-7d03-a7ac-c11e3270c3b8";
+const turn = "a".repeat(32);
+const input = { questions: [{ question: "Language?", header: "Pick", options: [{ label: "中文", description: "Chinese" }] }] };
+
+function transcript(t, records) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-cb-native-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const file = path.join(directory, sid + ".jsonl");
+  fs.writeFileSync(file, records.map(record => JSON.stringify(record)).join("\n") + "\n");
+  return { session_id: sid, generation_id: turn, transcript_path: file };
+}
+const call = (extra = {}) => ({ type: "function_call", sessionId: sid, callId: "call1", name: "AskUserQuestion",
+  arguments: JSON.stringify(input), providerData: { conversationRequestId: turn }, ...extra });
+
+test("native origin allows only the exact hook loopback service URL", () => {
+  assert.equal(nativeOrigin("http://localhost:4444/internal/hooks/services/invoke"), "http://127.0.0.1:4444");
+  for (const value of ["https://127.0.0.1:4444/internal/hooks/services/invoke", "http://example.com:4444/internal/hooks/services/invoke",
+    "http://127.0.0.1:4444/api", "http://user@127.0.0.1:4444/internal/hooks/services/invoke",
+    "http://127.0.0.1:4444/internal/hooks/services/invoke?token=1"]) assert.equal(nativeOrigin(value), null);
+});
+
+test("native transcript selects only an uncompleted exact session/turn call", t => {
+  const payload = transcript(t, [call()]);
+  assert.deepEqual(readNativeInteraction(payload), { toolName: "AskUserQuestion", toolUseId: "call1", toolInput: input, plan: null });
+  fs.appendFileSync(payload.transcript_path, JSON.stringify({ type: "function_call_result", sessionId: sid, callId: "call1" }) + "\n");
+  assert.equal(readNativeInteraction(payload), null);
+  assert.equal(readNativeInteraction({ ...payload, session_id: "other" }), null);
+});
+
+test("another turn, duplicate pending calls, malformed tails and symlinks keep the native UI", t => {
+  const payload = transcript(t, [call(), call({ callId: "call2" })]);
+  assert.equal(readNativeInteraction(payload), null);
+  fs.writeFileSync(payload.transcript_path, JSON.stringify(call({ providerData: { conversationRequestId: "b".repeat(32) } })) + "\n");
+  assert.equal(readNativeInteraction(payload), null);
+  fs.appendFileSync(payload.transcript_path, "{\"type\":");
+  assert.equal(readNativeInteraction(payload), null);
+  const original = payload.transcript_path + ".original";
+  fs.renameSync(payload.transcript_path, original);
+  fs.symlinkSync(original, payload.transcript_path);
+  assert.equal(readNativeInteraction(payload), null);
+});
+
+test("question cancellation never becomes CodeBuddy's native skip/approve", () => {
+  const interaction = { toolName: "AskUserQuestion", toolInput: input };
+  assert.equal(validateNativeDecision(interaction, { behavior: "deny" }), null);
+  assert.equal(validateNativeDecision(interaction, { behavior: "allow", answers: {} }), null);
+  assert.equal(validateNativeDecision(interaction, { behavior: "allow", answers: { "Language?": "中文", wrong: "value" } }), null);
+  assert.deepEqual({ ...validateNativeDecision(interaction, { behavior: "allow", answers: { "Language?": "中文" } }).answers }, { "Language?": ["中文"] });
+});
+
+test("npm lifecycle detection cannot match Node eval, options or later prompt text", () => {
+  for (const command of ["node /x/@tencent-ai/codebuddy-code/dist/codebuddy.js", "node /opt/bin/codebuddy",
+    'node -r "/test/preload.js" "/x/@tencent-ai/codebuddy-code/dist/codebuddy.js"']) assert.equal(isCodebuddyAgentCommandLine(command), true, command);
+  for (const command of ["node -e codebuddy", "node /unrelated.js /x/codebuddy", "node --title codebuddy /unrelated.js",
+    "node --eval=codebuddy", "node /x/codebuddy-hook.js"]) assert.equal(isCodebuddyAgentCommandLine(command), false, command);
+});
+
+function nativeServer() {
+  const calls = [];
+  return { calls, requestFn: async (_origin, pathname, options = {}) => {
+    calls.push({ pathname, ...options });
+    if (pathname.endsWith("connect")) return { status: 200, text: JSON.stringify({ connectionId: "connection", sessionToken: "token" }) };
+    if (options.method === "DELETE") return { status: 204, text: "" };
+    if (pathname === "/api/v1/sessions/live") return { status: 200, text: JSON.stringify({ data: { sessionId: sid } }) };
+    if (pathname.endsWith("/reply")) return { status: 200, text: JSON.stringify({ data: { delivered: true } }) };
+    const result = options.body.method === "initialize" ? { protocolVersion: 1 }
+      : options.body.method === "session/steer" ? { steered: true, ownerRequestId: turn } : { resolved: true, queued: false };
+    return { status: 200, text: "data: " + JSON.stringify({ id: options.body.id, result }) + "\n\n" };
+  } };
+}
+
+test("answers use a short-lived non-writer ACP connection and exact tool ID", async () => {
+  const server = nativeServer();
+  const interaction = { toolName: "AskUserQuestion", toolUseId: "call1", toolInput: input };
+  assert.equal(await resolveNativeInteraction("http://127.0.0.1:4444", { session_id: sid }, interaction,
+    { behavior: "allow", answers: { "Language?": "中文" } }, { ...server, readInteraction: () => interaction }), true);
+  assert.deepEqual(server.calls.filter(c => c.body?.method).map(c => c.body.method), ["initialize", "_codebuddy.ai/resolveInterruption"]);
+  const resolved = server.calls.find(c => c.body?.method === "_codebuddy.ai/resolveInterruption");
+  assert.deepEqual(resolved.body.params, { sessionId: sid, toolCallId: "call1", decision: "allow", answers: { "Language?": "中文" } });
+  assert.equal(server.calls.at(-1).method, "DELETE");
+  assert.equal(rpcResult({ status: 200, text: '{"id":2,"result":{"resolved":true}}' }, 1), null);
+});
+
+test("plan feedback replies to the rejected live conversation and never retries", async () => {
+  const server = nativeServer();
+  const interaction = { toolName: "ExitPlanMode", toolUseId: "plan1", toolInput: {} };
+  assert.equal(await resolveNativeInteraction("http://127.0.0.1:4444", { session_id: sid, generation_id: turn }, interaction,
+    { behavior: "deny", message: "Add verification" }, { ...server, readInteraction: () => interaction,
+      readRecords: () => [{ type: "function_call_result", callId: "plan1", sessionId: sid,
+        status: "incomplete", providerData: { conversationRequestId: turn, skipRun: true } }] }), true);
+  assert.deepEqual(server.calls.filter(c => c.body?.method).map(c => c.body.method), ["initialize", "_codebuddy.ai/resolveInterruption"]);
+  assert.equal(server.calls.filter(c => c.pathname.endsWith("/reply")).length, 1);
+  assert.deepEqual(server.calls.find(c => c.pathname.endsWith("/reply")).body, { text: "Add verification" });
+  const staleServer = nativeServer();
+  let reads = 0;
+  assert.equal(await resolveNativeInteraction("http://127.0.0.1:4444", { session_id: sid }, interaction,
+    { behavior: "allow" }, { ...staleServer, readInteraction: () => ++reads === 1 ? interaction : null }), false);
+  assert.equal(staleServer.calls.some(c => c.body?.method === "_codebuddy.ai/resolveInterruption"), false);
+});
+
+test("a CLI with writerOccupied=false still reaches Clawd and confirms native delivery", async t => {
+  const payload = { ...transcript(t, [call()]), hook_event_name: "Notification", notification_type: "permission_prompt", version: "2.189.0", client: "CLI" };
+  const interaction = readNativeInteraction(payload);
+  const native = nativeServer();
+  const clawdCalls = [];
+  const requestFn = async (origin, pathname, options) => {
+    if (pathname === "/api/v1/sessions/live") return { status: 200, text: JSON.stringify({ data: { sessionId: sid, writerOccupied: false } }) };
+    if (pathname === ROUTE) {
+      clawdCalls.push(options.body);
+      if (options.body.interaction_check) return { status: 200, headers: { "x-clawd-server": "clawd-on-desk" },
+        text: JSON.stringify({ authorized: true }) };
+      return options.body.interaction_result ? { status: 204, text: "" }
+        : { status: 200, headers: { "x-clawd-server": "clawd-on-desk" }, text: JSON.stringify({ confirmation_token: "c".repeat(64),
+          decision: { behavior: "allow", answers: { "Language?": "中文" } } }) };
+    }
+    return native.requestFn(origin, pathname, options);
+  };
+  assert.equal(await bridgeNativeInteraction(payload, {}, { port: 4445, proxyUrl: "http://127.0.0.1:4444/internal/hooks/services/invoke", requestFn }), true);
+  assert.equal(clawdCalls[0].interaction_protocol, PROTOCOL);
+  assert.equal(clawdCalls[1].interaction_check, true);
+  assert.equal(clawdCalls[2].interaction_result, "accepted");
+  assert.equal(clawdCalls[0].tool_use_id, interaction.toolUseId);
+});
+
+test("revocation during ACP initialization prevents a native mutation and releases the connection", async () => {
+  const server = nativeServer();
+  const interaction = { toolName: "AskUserQuestion", toolUseId: "call1", toolInput: input };
+  const result = await resolveNativeInteraction("http://127.0.0.1:4444", { session_id: sid }, interaction,
+    { behavior: "allow", answers: { "Language?": ["中文"] } }, { ...server, readInteraction: () => interaction,
+      authorize: async () => false });
+  assert.equal(result, false);
+  assert.equal(server.calls.some(call => call.body?.method === "_codebuddy.ai/resolveInterruption"), false);
+  assert.equal(server.calls.at(-1).method, "DELETE");
+});
+
+test("an unknown ACP initialization protocol cannot receive a decision", async () => {
+  const server = nativeServer();
+  const interaction = { toolName: "AskUserQuestion", toolUseId: "call1", toolInput: input };
+  const requestFn = async (...args) => {
+    const response = await server.requestFn(...args);
+    if (args[2]?.body?.method === "initialize") response.text = JSON.stringify({ id: args[2].body.id, result: { protocolVersion: 2 } });
+    return response;
+  };
+  assert.equal(await resolveNativeInteraction("http://127.0.0.1:4444", { session_id: sid }, interaction,
+    { behavior: "allow", answers: { "Language?": ["中文"] } }, { requestFn, readInteraction: () => interaction }), false);
+  assert.equal(server.calls.some(call => call.body?.method === "_codebuddy.ai/resolveInterruption"), false);
+  assert.equal(server.calls.at(-1).method, "DELETE");
+});
+
+test("question receipts require exact question/answer pairs and a completed result", () => {
+  const interaction = { toolName: "AskUserQuestion", toolInput: { questions: [
+    { question: "First?", options: [{ label: "A", description: "First" }] },
+    { question: "Second?", options: [{ label: "B", description: "Second" }] },
+  ] } };
+  const decision = { behavior: "allow", answers: { "First?": ["A"], "Second?": ["B"] } };
+  const result = text => ({ status: "completed", output: { type: "text", text } });
+  assert.equal(matchesNativeQuestionReceipt(interaction, decision, result(" · First? → A\n · Second? → B")), true);
+  for (const text of ["A and B", " · First? → B\n · Second? → A", " · First? → A, wrong\n · Second? → B"]) {
+    assert.equal(matchesNativeQuestionReceipt(interaction, decision, result(text)), false);
+  }
+  assert.equal(matchesNativeQuestionReceipt(interaction, decision,
+    { ...result(" · First? → A\n · Second? → B"), status: "incomplete" }), false);
+});

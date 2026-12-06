@@ -466,7 +466,7 @@ describe("CodeBuddy hook installer", () => {
     let hook = readJson(settingsPath).hooks.PermissionRequest[0].hooks[0];
     assert.ok(__test.isManagedPermissionUrl(hook.url));
     assert.strictEqual(hook.timeout, 30);
-    assert.deepStrictEqual(hook.headers, { "x-keep": "yes" });
+    assert.deepStrictEqual(hook.headers, { "x-keep": "yes", "X-Clawd-Agent-Id": "codebuddy" });
 
     registerCodeBuddyHooks({
       silent: true,
@@ -477,7 +477,7 @@ describe("CodeBuddy hook installer", () => {
     hook = readJson(settingsPath).hooks.PermissionRequest[0].hooks[0];
     assert.strictEqual(hook.url, "https://new.example/permission");
     assert.strictEqual(hook.timeout, 30);
-    assert.deepStrictEqual(hook.headers, { "x-keep": "yes" });
+    assert.deepStrictEqual(hook.headers, { "x-keep": "yes", "X-Clawd-Agent-Id": "codebuddy" });
   });
 
   it("unregister removes versioned-marker custom URLs but keeps legacy-name foreign URLs", () => {

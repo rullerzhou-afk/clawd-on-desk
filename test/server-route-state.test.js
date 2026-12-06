@@ -3585,6 +3585,25 @@ describe("server-route-state Windows B1a process metadata", () => {
     assert.strictEqual(res.calls.updateSession[0][3].replaceProcessMetadata, undefined);
   });
 
+  it("CodeBuddy trust identity uses only the effective authoritative process owner", async () => {
+    const raw = "019f9c87-23a9-7d03-a7ac-c11e3270c3b8";
+    const body = { state: "thinking", event: "UserPromptSubmit", agent_id: "codebuddy", session_id: raw,
+      hook_source: "codebuddy-hook", codebuddy_client: "CodeBuddyIDE",
+      transcript_path: path.join(os.tmpdir(), raw + ".jsonl"), agent_pid: 111 };
+    for (const live of [true, false]) {
+      const res = await callStatePost(JSON.stringify(body), { headers, options: {
+        isWinHost: true, windowsProcessChainRuntime: runtime("codebuddy", "b1a-authoritative"),
+        resolveWindowsProcessMetadata: () => live
+          ? { status: "ok", sourcePid: 202, agentPid: 303, pidChain: [303, 202] }
+          : { status: "unavailable", reason: "access-denied" },
+      } });
+      const metadata = res.calls.updateSession[0][3];
+      assert.equal(metadata.sessionAutomationIdentity.eligible, live);
+      if (live) assert.equal(metadata.sessionAutomationIdentity.agentPid, 303);
+      else assert.equal(metadata.sessionAutomationIdentity.reason, "missing-codebuddy-process-lifecycle");
+    }
+  });
+
   it("resolves every interleaved Kiro default event from its own hook PID", async () => {
     const resolverCalls = [];
     const resolver = ({ agentId, hookPid }) => {

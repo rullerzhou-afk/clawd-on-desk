@@ -7,6 +7,8 @@
 | **Clawd 降级：hook 可能重复** | 降回 1.5.0 或更早的版本时，旧版不认识 exec 写法，会再加一份 hook，事件可能重复上报；再升回来会自动合并，因此卸载旧版前最好先升回来。 |
 | **macOS 桌宠置顶与全屏（#1275）** | 修改桌宠置顶需要重启 Clawd 后生效。自动隐藏只识别原生全屏 Space（分屏也算），无法识别播放器自行铺满普通窗口。多屏按活动 Space 判断，可能与桌宠所在屏不同。 |
 | **动态本地端口与已运行的 CLI 会话** | 常规的 23333–23337 范围不可用时，Clawd 会使用已保存的动态端口提示，或由系统分配端口。新启动的原生客户端通过 `~/.clawd/runtime.json` 发现它。Claude / CodeBuddy 的 HTTP hook 写的是固定 URL，端口变化后，已在运行的 CLI 可能需要新开会话或重新加载 hook。已保存的端口提示能减少漂移，但无法杜绝。runtime 文件写入失败会关闭动态监听；请检查 runtime 目录的权限后重启。 |
+| **CodeBuddy 原生交互范围** | 答题、计划、反馈与会话信任使用已审阅的本机 runtime 合约（2.188 族从 2.188.1 起，以及 2.189 族）。未知版本、Remote SSH/WSL 原生交互留在 CodeBuddy；macOS CLI/IDE 已做真实消费者验证，Windows/Linux 原生消费者未实测。原生卡不提供旧 Telegram/飞书决定；送达未确认时为只读卡，不自动重发。见 [CodeBuddy 原生交互](codebuddy-native-interactions.md)。 |
+| **CodeBuddy IDE 进程退出与信任** | 若记录的终端/App 来源仍存活，IDE 会话行可能按现有空闲超时保留；native worker 退出仍立即撤销信任并收起原生未决卡，死进程不能消费旧 grant。Windows 实验性 b1a-authoritative 模式缺 hook-side PID metadata 时不启动原生 worker。 |
 | **动态端口：WSL、手动隧道与旧版本** | 使用独立 home 的 WSL 客户端只扫描 23333–23337，发现不了范围之外的 Windows 端口；Pair 会报告这个限制，这与 NAT / mirrored 网络配置无关。Windows Node interop 可以读取 Windows 的 runtime。手写死端口的 SSH 转发必须跟着实际端口走；托管的 Remote SSH 保持原有的固定远端 identity 端口。旧版客户端和降级后的卸载器可能不认识新的 `/permission/clawd-on-desk` URL；降级前请先用当前版本修复。手机预览使用独立的 23334–23338 局域网监听，这次改动没有给它加动态端口兜底。 |
 | **Remote SSH 跳板机模式** | 托管 Remote SSH 默认使用 `ssh -R`。如果经过禁止 `ssh -R` 或拒绝多行命令的 POSIX 跳板机，请手动选择 **跳板机模式**，保存后重新 **部署 / 修复 Hook**；Clawd 不会自动切换模式。跳板机模式需要并行 SSH 会话，不支持 Windows 远端或 serialized 传输（包括自动识别的 Codespaces）。跳板机必须原样转发字节，不能强制分配 PTY，桥启动后不能再往 stdout 插入文字。 |
 | **本地审批 URL 沿用现有的同用户信任边界** | 动态 URL 路径只用来识别 Clawd 自己写入的配置，不是 token，也不是认证上的改进。Clawd 退出后，本机其他进程可能占用静态 hook URL 对应的端口；runtime 里的所有者 PID 检查也排除不了 PID 复用。现有的严格权限读取和远程 nonce 校验保持不变。 |

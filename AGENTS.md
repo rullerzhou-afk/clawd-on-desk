@@ -90,6 +90,7 @@ Copilot CLI 同步走 `<COPILOT_HOME 或 ~/.copilot>/hooks/hooks.json`，marker-
 - `docs/project/release-process.md`：发版 checklist、release note 核对、tag 触发 GitHub 打包和资产确认
 - `docs/guides/copilot-setup.md`：Copilot CLI 自动同步说明、`COPILOT_HOME` 兼容性、手动配置备选模板
 - `docs/guides/dsh-setup.md`：DeepSeek Harness web profile 与桌面版的实验性 plugin 集成状态与普通审批集成
+- `docs/guides/codebuddy-native-interactions.md`：CodeBuddy 普通 HTTP 审批、原生答题/计划反馈、精确会话信任与支持/验证边界
 - `docs/guides/state-mapping.md`：状态 → 动画权威表
 - `docs/guides/guide-theme-creation.md`：主题作者指南
 - `docs/guides/setup-guide.md`：安装、远程 SSH、各 agent 接入
@@ -198,7 +199,7 @@ Copilot CLI 同步走 `<COPILOT_HOME 或 ~/.copilot>/hooks/hooks.json`，marker-
 - `agents/registry.js` 的 capabilities 是权限、subagent、session-end 等路由/gate 的权威来源；不得另写名单代替 capability 判定。但 permission automation eligibility 由更窄的 `isKnownPermissionAgent()` 显式判定（`KNOWN_PERMISSION_AGENTS` + explicit opencode-family membership），不得从 `permissionApproval` 自动派生或合并回 registry capabilities
 - 小结的指标能力例外地只认 `src/recap-metrics.js` 的显式逐 Agent 口径，不得从 registry capabilities 或标准化 event 名推导。只统计已通过 gate、Codex source/replay fence、subagent 与完成仲裁的 accepted activity；DND 继续记录且不切 coverage，suspend/退出/关闭记录才切。`null` 是不支持，绝不能渲染或汇总成 `0`
 - 小结持久层固定为 `~/.clawd/recap-v1/` 下 14 个本地日的最小 HMAC 小票与 400 个本地日的 daily/coverage；不得落 prompt/回复/命令/工具内容、路径/项目、原始 event/session/profile/turn/tool ID，不得增加网络、导出或分享。首版不做 Token、金额、模型、推理强度、Skill、人的工作/编码时长、streak、峰值/最长项、排行榜或生产力评分
-- Claude Code / CodeBuddy 的阻塞式权限审批走 `POST /permission` HTTP hook；普通状态事件走 command hook（CodeBuddy command hook 对所有事件输出 `{}`，不做工具或权限决定）
+- Claude Code / CodeBuddy 的普通阻塞式审批走 `POST /permission` HTTP hook；CodeBuddy managed local HTTP entry 用 `X-Clawd-Agent-Id` 路由缺 agent_id 的 body，不是认证。普通状态走 command hook；CodeBuddy command hook stdout 始终 `{}`，原生答题/计划/IDE 工具决定由独立 bounded worker 走本机 `/codebuddy/interaction`，不能用 PermissionRequest 名称猜原生协议。
 - Claude 桌面版（Code 分页）靠 hook 环境里的 `CLAUDE_CODE_ENTRYPOINT=claude-desktop` 识别（hook 只转发合法 token，服务端校验并记在会话上）：桌面 App 为每个打开过的会话常驻一个 `claude` 进程，所以 idle 超过「会话超时」的桌面版会话会被删除，HUD 和 Dashboard 里都不再有；有未处理完的 Claude 卡片、未响的提问提醒，或可回复的 Telegram 完成映射时先保留。点 HUD 那一行不会重新计时，发下一条消息时会重新出现
 - permission automation（off / auto-tools / unattended）和 per-session grant 会在 bubble 渲染前产生真实 allow/answer。agent/family eligibility 是显式白名单；工具分类则因 mode/adapter 而异：auto-tools 对 Claude/Qwen 的未知 built-in fail closed，但其他已知 adapter 不都使用逐工具白名单，unattended 还会有意自动放行可作 Allow/Deny 的未知请求。新增 agent、工具或交互类型必须审查 policy + tests，不能从 `permissionApproval` 推导资格或笼统假设“未知请求都会 defer”
 - Telegram / 飞书 Lark 与本地 bubble 是并行决策通道。远程通道超时、断连、未配置或发送失败不得产生远程决定，更不得转成 deny；有本地 bubble 时请求继续 pending，只有 remote-only 且所有可用 client 都无决定时，整体请求才 no-decision 并回到 agent 原生流程
@@ -233,6 +234,9 @@ Copilot CLI 同步走 `<COPILOT_HOME 或 ~/.copilot>/hooks/hooks.json`，marker-
 - Mobile Preview 是独立的 LAN listener，候选范围为 `0.0.0.0:23334-23338`；它不写 `runtime.json`，不得把该范围误写成 hook / custom-agent HTTP ingress 范围
 - 自定义 HTTP Agent 的 sender 必须读取 `~/.clawd/runtime.json`，不能把 23333 写死；注册不等于已连接。custom v1 只支持 `/state`，不支持 `/permission`
 - CodeBuddy PermissionRequest hook 的所有权只认本机 managed URL 或 marker `clawd-on-desk.permission.v1`；纯 `name:"clawd"` 不能触发改写/删除。裸 CLI 和 WSL 默认 preserve，Settings/startup/repair 必须显式传 local/custom permission target
+- CodeBuddy 原生决定必须绑定精确 session/client/transcript/generation/tool，提交与计划反馈发送前重查 request-bound token 和实时 gate。CLI replay 与 writerOccupied 不证明 pending；IDE 只从已核实共同 App 祖先的 endpoints 查精确 SID，不能按 cwd/标题选。CLI 计划拒绝会丢弃旧 turn steer buffer，必须等拒绝落盘后经 live-session reply 单次发送；IDE 等同一 subscribed turn settled 后单次 prompt/submit。Notification hook 不得长等待，否则宿主无法完成拒绝持久化。
+- CodeBuddy 已提交卡片由 native receipt/timeout 收尾，不得进入旧 generic singleton/exact lifecycle sweep；同 turn PostToolUse/Stop 等待 receipt，新 prompt/start/end 或身份/gate 变化撤权。旧 turn terminal event 不撤新卡。问题/计划始终人工，session trust 只放普通工具，精确活 PID 消费前重查；IDE worker 退出即撤 trust，即使旧会话行按原 timeout 保留。Remote SSH/WSL/未知协议版本保持原生；Windows/Linux native 真机验收不可由 macOS 或 unit 结果推断。支持矩阵和 smoke 见专门指南。
+- CodeBuddy generation 不同本身不证明事件过期：漏掉 UserPromptSubmit 后，首次收到的新回合 Stop 仍是真实完成。只阻挡本会话有界历史已确认被后继回合替代的 generation，SessionStart 重置历史；测试必须同时覆盖漏 prompt 的新 Stop 和退役回合的 late Stop，不能用“所有不等于当前回合的 Stop 都丢弃”实现保护。
 - CodeBuddy IDE 会话（hook payload `client: "CodeBuddyIDE"`）在 macOS / Windows 本机返回 `codebuddy-ide` 目标；点击时按会话记录的进程链核验正在运行的 CodeBuddy（macOS bundle 或 Windows 安装目录下的 `resources\app\product.json`），支持 `/conversation/open` 的构建用深链跳到对话。macOS 否则激活该 bundle；Windows 没有单独的应用激活，直接走既有的按 PID 窗口聚焦；都失败退回终端聚焦。Windows 可从 harness 路径向上定位安装目录；harness 退出而 sourcePid 存活时按会话超时退场，不立即删。Linux、WSL、远程走原有路径；Telegram 直发对 IDE 会话退回剪贴板
 - Remote SSH 的远端 Node 探测要求 Node >= 14；Node discovery/version validation 只在 `src/remote-ssh-node.js`，ordinary tunnel health 与 serialized readiness 在 `src/remote-ssh-runtime.js`，不得互相复制或从已停用脚本另起实现
 - 注册 Claude Code hook 必须 marker-scoped merge：只可更新/删除含 `clawd-hook.js` / `auto-start.js` marker 的 Clawd-owned entry，不得整体覆盖数组或改动无 marker 的用户 entry

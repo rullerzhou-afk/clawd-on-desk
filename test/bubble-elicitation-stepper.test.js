@@ -82,8 +82,8 @@ describe("AskUserQuestion bubble stepper", () => {
   it("keeps terminal fallback separate from Back/Next/Submit controls", () => {
     const body = functionBody("renderElicitationTerminalFallback");
     assert.match(body, /btn\.className = "btn-suggestion";/);
-    assert.match(body, /btn\.textContent = bubbleText\(currentLang, "goToTerminal"\);/);
-    assert.match(body, /data && \(data\.isHermes \|\| data\.isZcode\) \? "deny-and-focus" : "deny"/);
+    assert.match(body, /btn\.textContent = bubbleText\(currentLang, data\?\.isCodebuddyNative \? "goToCodebuddy" : "goToTerminal"\);/);
+    assert.match(body, /data && \(data\.isHermes \|\| data\.isZcode \|\| data\.isCodebuddyNative\)\s*\? "deny-and-focus" : "deny"/);
   });
 
   it("does not recalculate submit state twice when a non-Other radio hides the Other textarea", () => {

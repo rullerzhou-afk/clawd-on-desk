@@ -68,12 +68,12 @@ describe("session automation identity", () => {
     }
   });
 
-  it("keeps every adapter except the audited conditional Codex path closed", () => {
+  it("keeps all adapters closed except conditional Codex and CodeBuddy identities", () => {
     for (const [agentId, policy] of Object.entries(ADAPTER_POLICY)) {
       const assessed = assess(agentId, `${agentId}:stable-looking-id`);
-      assert.strictEqual(policy.eligible, agentId === "codex", agentId);
+      assert.strictEqual(policy.eligible, ["codex", "codebuddy"].includes(agentId), agentId);
       assert.strictEqual(assessed.eligible, false, agentId);
-      if (agentId !== "codex") {
+      if (!["codex", "codebuddy"].includes(agentId)) {
         assert.strictEqual(assessed.reason, policy.reason, agentId);
       }
     }

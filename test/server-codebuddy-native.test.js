@@ -1,0 +1,284 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const Module = require("node:module");
+const { test } = require("node:test");
+const originalLoad = Module._load;
+Module._load = function (name) {
+  if (name === "electron") return { BrowserWindow: { fromWebContents: sender => sender.__window },
+    globalShortcut: { register: () => true, unregister() {}, isRegistered: () => false } };
+  return originalLoad.apply(this, arguments);
+};
+const { createPermissionIngressHarness, postPermission, waitUntil } = require("./helpers/permission-ingress-harness");
+const { resolveSessionIdentity } = require("../src/session-key");
+const { ROUTE, PROTOCOL } = require("../hooks/codebuddy-native-wire");
+const { assessSessionAutomationIdentity } = require("../src/session-automation-identity");
+const initState = require("../src/state");
+const themeLoader = require("../src/theme-loader");
+const { createTranslator } = require("../src/i18n");
+Module._load = originalLoad;
+const sid = "019f9c87-23a9-7d03-a7ac-c11e3270c3b8";
+const turn = "a".repeat(32);
+const sessionId = resolveSessionIdentity(sid, "local").sessionId;
+function payload(extra = {}) {
+  return { agent_id: "codebuddy", hook_source: "codebuddy-native", interaction_protocol: PROTOCOL,
+    version: "2.189.0", codebuddy_client: "CLI", session_id: sid, generation_id: turn,
+    transcript_path: "/test/" + sid + ".jsonl", tool_use_id: "call1", tool_name: "AskUserQuestion",
+    tool_input: { questions: [{ header: "Pick", question: "Which?", options: [{ label: "中文", description: "Exact label" }] }] }, ...extra };
+}
+async function harness(t, extra = {}, realState = false) {
+  const sessions = new Map([[sessionId, { agentId: "codebuddy", rawSessionId: sid, profileId: "local",
+    codebuddyClient: "CLI", codebuddyGenerationId: turn, transcriptPath: "/test/" + sid + ".jsonl" }]]);
+  let state, stateCtx;
+  if (realState) {
+    themeLoader.init(require("node:path").join(__dirname, "../src"));
+    stateCtx = { theme: themeLoader.loadTheme("clawd"), t: createTranslator(() => "en"),
+      lang: "en", pendingPermissions: [], playSound() {}, sendToRenderer() {}, sendToHitWin() {},
+      syncHitWin() {}, buildContextMenu() {}, buildTrayMenu() {} };
+    state = initState(stateCtx);
+    state.updateSession(sessionId, "thinking", "UserPromptSubmit", sessions.get(sessionId));
+  }
+  const h = await createPermissionIngressHarness({ ctxOverrides: {
+    sessions: state ? state.sessions : sessions,
+    ...(state ? { updateSession: state.updateSession, theme: stateCtx.theme, STATE_SVGS: state.STATE_SVGS } : {}),
+    focusTerminalForSession() {}, ...extra } });
+  if (stateCtx) {
+    stateCtx.pendingPermissions = h.permission.pendingPermissions;
+    stateCtx.resolvePermissionEntry = h.permission.resolvePermissionEntry;
+  }
+  t.after(async () => { await h.close(); state?.cleanup(); }); return h;
+}
+function decide(h, entry, action) {
+  entry.bubble = { isDestroyed: () => false };
+  h.permission.handleDecide({ sender: { __window: entry.bubble } }, action);
+}
+
+test("native question keeps its card until CodeBuddy acknowledges exact answers", async t => {
+  const h = await harness(t);
+  const pending = postPermission(h.port, payload(), {}, ROUTE);
+  await waitUntil(() => h.shown.length === 1, "native question should show");
+  const entry = h.shown[0];
+  assert.equal(entry.interaction.capabilities.answerQuestions, true);
+  assert.equal(entry.interaction.automationEligibility.unattended, false);
+  decide(h, entry, { type: "elicitation-submit", answers: { 0: "中文" } });
+  const response = await pending.response;
+  assert.equal(response.status, 200);
+  const value = JSON.parse(response.body);
+  assert.deepEqual(value.decision, { behavior: "allow", answers: { "Which?": ["中文"] } });
+  assert.equal(h.permission.pendingPermissions.length, 1);
+  assert.equal(entry.questionAwaitingDelivery, true);
+  const authorization = await postPermission(h.port, { ...payload(), interaction_check: true,
+    confirmation_token: value.confirmation_token }, {}, ROUTE).response;
+  assert.deepEqual(JSON.parse(authorization.body), { authorized: true });
+  const session = h.ctx.sessions.get(sessionId);
+  session.codebuddyGenerationId = "b".repeat(32);
+  assert.equal((await postPermission(h.port, { ...payload(), interaction_check: true,
+    confirmation_token: value.confirmation_token }, {}, ROUTE).response).status, 204);
+  session.codebuddyGenerationId = turn;
+  await postPermission(h.port, { ...payload(), interaction_result: "accepted", confirmation_token: "b".repeat(64) }, {}, ROUTE).response;
+  assert.equal(h.permission.pendingPermissions.length, 1, "a different token cannot resolve this card");
+  await postPermission(h.port, { ...payload(), transcript_path: "/another/" + sid + ".jsonl",
+    interaction_result: "accepted", confirmation_token: value.confirmation_token }, {}, ROUTE).response;
+  assert.equal(h.permission.pendingPermissions.length, 1, "a different transcript cannot acknowledge this card");
+  await postPermission(h.port, { ...payload(), interaction_result: "accepted", confirmation_token: value.confirmation_token }, {}, ROUTE).response;
+  assert.equal(h.permission.pendingPermissions.length, 0);
+});
+
+test("native question close and malformed answers preserve the original native question", async t => {
+  const h = await harness(t);
+  for (const action of ["deny", "deny-and-focus", { type: "elicitation-submit", answers: {} }]) {
+    const pending = postPermission(h.port, payload(), {}, ROUTE);
+    await waitUntil(() => h.permission.pendingPermissions.length === 1, "native question should show");
+    decide(h, h.permission.pendingPermissions[0], action);
+    assert.equal((await pending.response).status, 204);
+    assert.equal(h.permission.pendingPermissions.length, 0);
+  }
+});
+
+test("plan feedback uses a native decision and unknown delivery disables repeat submission", async t => {
+  const h = await harness(t);
+  const data = payload({ tool_name: "ExitPlanMode", tool_input: { allowedPrompts: [] }, plan_preview: "## Plan\nVerify the change." });
+  const pending = postPermission(h.port, data, {}, ROUTE);
+  await waitUntil(() => h.shown.length === 1, "native plan should show");
+  const entry = h.shown[0];
+  assert.match(entry.detailText, /Verify the change/);
+  decide(h, entry, { type: "plan-feedback", feedback: "Add a rollback step" });
+  const value = JSON.parse((await pending.response).body);
+  assert.deepEqual(value.decision, { behavior: "deny", message: "Add a rollback step" });
+  await postPermission(h.port, { ...data, interaction_result: "unknown", confirmation_token: value.confirmation_token }, {}, ROUTE).response;
+  assert.equal(entry.questionDeliveryUnconfirmed, true);
+  assert.equal(entry.interaction.capabilities.planFeedback, false);
+  assert.equal(entry.interaction.capabilities.allowDeny, false);
+  assert.equal(h.permission.pendingPermissions.length, 1);
+});
+
+test("DND, opt-out, unknown protocol, remote identity and stale turn remain native", async t => {
+  const h = await harness(t);
+  for (const extra of [{ version: "2.190.0" }, { host: "remote" }, { generation_id: "b".repeat(32) },
+    { codebuddy_client: "unknown" }, { transcript_path: "/other.jsonl" }, { tool_name: "UnreviewedTool" }]) {
+    assert.equal((await postPermission(h.port, payload(extra), {}, ROUTE).response).status, 204);
+  }
+  const dnd = await harness(t, { doNotDisturb: true });
+  assert.equal((await postPermission(dnd.port, payload(), {}, ROUTE).response).status, 204);
+  assert.equal(h.shown.length, 0);
+});
+
+test("ordinary HTTP CodeBuddy question still uses the existing native fallback", async t => {
+  const h = await harness(t);
+  const response = await postPermission(h.port, { ...payload(), hook_source: "codebuddy-hook" }, {}, "/permission/clawd-on-desk").response;
+  assert.ok(response.error);
+  assert.equal(h.shown.length, 0);
+});
+
+test("a native answer completed in CodeBuddy is cleaned without sending a second decision", async t => {
+  const h = await harness(t);
+  const data = payload({ tool_name: "ExitPlanMode", tool_input: { allowedPrompts: [] } });
+  const pending = postPermission(h.port, data, {}, ROUTE);
+  await waitUntil(() => h.shown.length === 1, "native plan should show");
+  const response = await postPermission(h.port, { agent_id: "codebuddy", session_id: sid,
+    state: "working", event: "PostToolUse", tool_name: "ExitPlanMode", tool_use_id: "call1",
+    hook_source: "codebuddy-hook", codebuddy_client: "CLI", codebuddy_generation_id: turn }, {}, "/state").response;
+  assert.equal(response.status, 200);
+  assert.equal((await pending.response).status, 204, "lifecycle cleanup must never encode allow or deny");
+  assert.equal(h.permission.pendingPermissions.length, 0);
+});
+
+test("submitted native decisions survive exact tool results and Stop until their receipt", async t => {
+  for (const event of ["PostToolUse", "PostToolUseFailure", "Stop"]) {
+    const h = await harness(t, {}, true);
+    const data = payload({ tool_name: "ExitPlanMode", tool_input: { allowedPrompts: [] } });
+    const pending = postPermission(h.port, data, {}, ROUTE);
+    await waitUntil(() => h.shown.length === 1, "native plan should show");
+    decide(h, h.shown[0], { type: "plan-feedback", feedback: "Add a rollback step" });
+    const token = JSON.parse((await pending.response).body).confirmation_token;
+    await postPermission(h.port, { agent_id: "codebuddy", session_id: sid,
+      state: event === "Stop" ? "attention" : "working", event,
+      tool_name: "ExitPlanMode", tool_use_id: "call1", hook_source: "codebuddy-hook",
+      codebuddy_client: "CLI", codebuddy_generation_id: turn }, {}, "/state").response;
+    assert.equal(h.permission.pendingPermissions.length, 1, event + " must preserve the delivery receipt");
+    const authorization = await postPermission(h.port, { ...data, interaction_check: true,
+      confirmation_token: token }, {}, ROUTE).response;
+    assert.equal(authorization.status, 200, "plan feedback must still be authorized after " + event);
+    await postPermission(h.port, { ...data, interaction_result: "accepted",
+      confirmation_token: token }, {}, ROUTE).response;
+    assert.equal(h.permission.pendingPermissions.length, 0);
+  }
+});
+
+test("late terminal events from another turn cannot dismiss or invalidate a new native card", async t => {
+  const h = await harness(t, {}, true);
+  const currentTurn = "c".repeat(32);
+  for (const generation of ["b".repeat(32), currentTurn]) {
+    await postPermission(h.port, { agent_id: "codebuddy", session_id: sid, state: "thinking",
+      event: "UserPromptSubmit", hook_source: "codebuddy-hook", codebuddy_client: "CLI",
+      codebuddy_generation_id: generation }, {}, "/state").response;
+  }
+  const data = payload({ generation_id: currentTurn });
+  const pending = postPermission(h.port, data, {}, ROUTE);
+  await waitUntil(() => h.shown.length === 1, "native question should show");
+  for (const event of ["Stop", "PostToolUse", "PostToolUseFailure"]) {
+    const response = await postPermission(h.port, { agent_id: "codebuddy", session_id: sid, state: "attention", event,
+      tool_name: "AskUserQuestion", tool_use_id: "call1", hook_source: "codebuddy-hook",
+      codebuddy_client: "CLI", codebuddy_generation_id: "b".repeat(32) }, {}, "/state").response;
+    assert.ok([200, 204].includes(response.status), "the lifecycle event must reach the state owner");
+    assert.equal(h.permission.pendingPermissions.length, 1, "a different turn must not clear the current card");
+    assert.equal(h.ctx.sessions.get(sessionId).codebuddyGenerationId, currentTurn);
+  }
+  decide(h, h.shown[0], { type: "elicitation-submit", answers: { 0: ["中文"] } });
+  const value = JSON.parse((await pending.response).body);
+  assert.equal((await postPermission(h.port, { ...data, interaction_check: true,
+    confirmation_token: value.confirmation_token }, {}, ROUTE).response).status, 200);
+});
+
+test("a completion from an unseen generation survives a missed prompt event", async t => {
+  const h = await harness(t, {}, true);
+  const newTurn = "b".repeat(32);
+  const completed = await postPermission(h.port, { agent_id: "codebuddy", session_id: sid,
+    state: "attention", event: "Stop", hook_source: "codebuddy-hook", codebuddy_client: "CLI",
+    codebuddy_generation_id: newTurn }, {}, "/state").response;
+  assert.equal(completed.status, 200, "a previously unseen turn is not proven stale");
+  assert.equal(h.ctx.sessions.get(sessionId).codebuddyGenerationId, newTurn);
+  const stale = await postPermission(h.port, { agent_id: "codebuddy", session_id: sid,
+    state: "attention", event: "Stop", hook_source: "codebuddy-hook", codebuddy_client: "CLI",
+    codebuddy_generation_id: turn }, {}, "/state").response;
+  assert.equal(stale.status, 204, "the superseded generation is now proven stale");
+  assert.equal(h.ctx.sessions.get(sessionId).codebuddyGenerationId, newTurn);
+});
+
+test("session lifecycle boundaries revoke a submitted native choice before another commit", async t => {
+  for (const event of ["UserPromptSubmit", "SessionStart", "SessionEnd"]) {
+    const h = await harness(t, {}, true);
+    const pending = postPermission(h.port, payload(), {}, ROUTE);
+    await waitUntil(() => h.shown.length === 1, "native question should show");
+    decide(h, h.shown[0], { type: "elicitation-submit", answers: { 0: ["中文"] } });
+    const token = JSON.parse((await pending.response).body).confirmation_token;
+    await postPermission(h.port, { agent_id: "codebuddy", session_id: sid,
+      state: event === "SessionEnd" ? "sleeping" : "thinking", event,
+      hook_source: "codebuddy-hook", codebuddy_client: "CLI",
+      codebuddy_generation_id: "b".repeat(32) }, {}, "/state").response;
+    assert.equal(h.permission.pendingPermissions.length, 0, event + " must revoke the submitted choice");
+    assert.equal((await postPermission(h.port, { ...payload(), interaction_check: true,
+      confirmation_token: token }, {}, ROUTE).response).status, 204);
+  }
+});
+
+test("ordered multiple answers preserve commas and custom choices", async t => {
+  const h = await harness(t);
+  const data = payload({ tool_input: { questions: [{ question: "Which checks?", header: "Checks", multiSelect: true,
+    options: [{ label: "A, B", description: "One exact label" }, { label: "UI", description: "Second option" }] }] } });
+  const pending = postPermission(h.port, data, {}, ROUTE);
+  await waitUntil(() => h.shown.length === 1, "native question should show");
+  decide(h, h.shown[0], { type: "elicitation-submit", answers: { 0: ["A, B", "UI", "native custom"] } });
+  const value = JSON.parse((await pending.response).body);
+  assert.deepEqual(value.decision.answers, { "Which checks?": ["A, B", "UI", "native custom"] });
+  await postPermission(h.port, { ...data, interaction_result: "accepted", confirmation_token: value.confirmation_token }, {}, ROUTE).response;
+});
+
+test("native tool automation obeys the destructive reminder and the external review", async t => {
+  const sessions = new Map([[sessionId, { agentId: "codebuddy", rawSessionId: sid, profileId: "local",
+    agentPid: process.pid, codebuddyClient: "CodeBuddyIDE", codebuddyGenerationId: turn,
+    transcriptPath: "/test/" + sid + ".jsonl", sessionAutomationIdentity: assessSessionAutomationIdentity({
+      agentId: "codebuddy", channel: "state", rawSessionId: sid, hookSource: "codebuddy-hook",
+      codebuddyClient: "CodeBuddyIDE", transcriptPath: "/test/" + sid + ".jsonl", agentPid: process.pid }) }]]);
+  const h = await harness(t, { sessions, getEffectivePermissionAutomationMode: () => "auto-tools",
+    isDestructiveReminderEnabled: () => true,
+    getPermissionReviewConfig: () => ({ command: [process.execPath, "-e", "process.exit(1)"], timeoutMs: 3000 }) });
+  const dangerous = payload({ codebuddy_client: "CodeBuddyIDE", tool_name: "Bash", tool_input: { command: "rm -rf /test/data" } });
+  const pending = postPermission(h.port, dangerous, {}, ROUTE);
+  await waitUntil(() => h.shown.length === 1, "reminder-held native approval should show");
+  assert.equal(h.shown[0].permissionReminder.hold, true);
+  assert.equal(h.permission.canAutoResolvePendingPermission(h.shown[0], { mode: "auto-tools" }), false);
+  h.permission.resolvePermissionEntry(h.shown[0], "no-decision"); await pending.response;
+  const ordinary = postPermission(h.port, { ...dangerous, tool_use_id: "call2", tool_input: { command: "npm test" } }, {}, ROUTE);
+  await waitUntil(() => h.shown.length === 2, "external review should return to the human");
+  assert.equal(h.shown[1].permissionReview.hold, true);
+  assert.equal(h.permission.canAutoResolvePendingPermission(h.shown[1], { mode: "auto-tools" }), false);
+  h.permission.resolvePermissionEntry(h.shown[1], "no-decision"); await ordinary.response;
+});
+
+test("an opt-out after selection revokes the native commit check", async t => {
+  let enabled = true;
+  const h = await harness(t, { isAgentEnabled: () => enabled });
+  const pending = postPermission(h.port, payload(), {}, ROUTE);
+  await waitUntil(() => h.shown.length === 1, "native question should show");
+  decide(h, h.shown[0], { type: "elicitation-submit", answers: { 0: ["中文"] } });
+  const token = JSON.parse((await pending.response).body).confirmation_token;
+  enabled = false;
+  assert.equal((await postPermission(h.port, { ...payload(), interaction_check: true,
+    confirmation_token: token }, {}, ROUTE).response).status, 204);
+  h.permission.dismissPermissionsForDnd();
+  assert.equal(h.permission.pendingPermissions.length, 0);
+});
+
+test("a dead native process cannot commit a selected answer before the next cleanup tick", async t => {
+  let alive = true;
+  const h = await harness(t, { isProcessAlive: () => alive });
+  h.ctx.sessions.get(sessionId).agentPid = process.pid;
+  const pending = postPermission(h.port, payload(), {}, ROUTE);
+  await waitUntil(() => h.shown.length === 1, "native question should show");
+  decide(h, h.shown[0], { type: "elicitation-submit", answers: { 0: ["中文"] } });
+  const token = JSON.parse((await pending.response).body).confirmation_token;
+  alive = false;
+  assert.equal((await postPermission(h.port, { ...payload(), interaction_check: true,
+    confirmation_token: token }, {}, ROUTE).response).status, 204);
+});

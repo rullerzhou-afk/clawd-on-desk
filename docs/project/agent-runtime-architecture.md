@@ -382,7 +382,13 @@ CodeBuddy 状态同步（Claude Code 兼容 hook，command）：
     → hooks/codebuddy-hook.js（PascalCase 事件 → agents/codebuddy.js 映射 → HTTP POST）
     → 同上状态机（agent_id: codebuddy）
   Hook 注册到 ~/.codebuddy/settings.json，格式与 Claude Code 完全兼容。
-  command hook 对所有事件都输出 `{}`，不做工具或权限决定；阻塞式审批只走 PermissionRequest HTTP hook。
+  command hook 对所有事件都输出 `{}`，只上报状态和启动有界原生 worker；普通阻塞式审批沿用 PermissionRequest HTTP hook。
+  HTTP body 可能缺 agent_id，managed local hook 通过 X-Clawd-Agent-Id: codebuddy 路由，foreign/custom URL 不被接管。
+  原生问题/计划/IDE 工具走独立本机 /codebuddy/interaction，复用 permission owner 与 canonical Dashboard session。
+  CLI 使用 exact transcript/generation + live SID + 短 ACP resolveInterruption；IDE 使用 private socket、核实共同 App 祖先与 exact conversation subscription。
+  request-bound commit check、native receipt 与专用 lifecycle fence 防止旧 turn 或 generic sweep 撤掉等待送达卡片。
+  普通工具的 session trust 复用现有两步确认/coordinator；问题/计划不自动回答，身份/进程/会话/gate 变化撤权。
+  协议、版本/平台支持、反馈顺序和真实验收见 docs/guides/codebuddy-native-interactions.md。
   Windows 点击时从深层 agent-harness.exe 路径向上定位安装目录；harness 退出而 sourcePid 仍活时，
   会话按普通会话超时退场，不立即删除。
 
@@ -926,7 +932,7 @@ Claude Code 用 `CLAUDE_CONFIG_DIR` 选择配置目录（settings、会话、登
 
 ## Permission Bubble
 
-- Claude Code / CodeBuddy 的 PermissionRequest 用 HTTP hook（阻塞式），其他事件用 command hook（非阻塞式）
+- Claude Code / CodeBuddy 的普通 PermissionRequest 用 HTTP hook（阻塞式），其他事件用 command hook；CodeBuddy 原生交互另走本机 /codebuddy/interaction + bounded worker，不在 command stdout 返回决定
 - `agents/registry.js` 的 capability 声明是 agent 是否进入权限、interactive bubble、subagent 等路径的权威来源；文档里的 agent 名单只是说明，不可替代 capability gate。automation 的 agent/family eligibility 另有显式白名单，故意不能从 `permissionApproval` 自动推导；工具 eligibility 是 mode/adapter-specific，不是单一逐工具 allowlist
 - 动态 custom HTTP Agent v1 是 state-only：`/permission` 恒不返回 Allow/Deny，也不创建权限 bubble
 - WorkBuddy 不进入 `/permission`：权限请求只以 Notification 驱动提醒，Allow / Deny 决策留在 WorkBuddy 原生 GUI
