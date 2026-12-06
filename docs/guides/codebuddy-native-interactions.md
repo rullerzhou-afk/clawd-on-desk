@@ -134,6 +134,10 @@ Native interactions use the separate local `POST /codebuddy/interaction`:
    `initialize` and `_codebuddy.ai/resolveInterruption` for the exact
    session/tool, then deletes the connection. It never calls `session/load` or
    takes a writer.
+   Plan feedback rechecks the latest exact-session user generation after live
+   discovery and authorization, using that same transcript read as its receipt
+   baseline. Failed, empty or generation-less reads leave the feedback native;
+   a newer persisted prompt prevents the previous plan's feedback from sending.
 3. IDE discovery reads private `~/.codebuddy/ide-acp/<pid>.json` endpoints from
    the observed ancestry. For a shared harness, it verifies the common
    CodeBuddy application ancestor and each candidate's ancestry. It checks

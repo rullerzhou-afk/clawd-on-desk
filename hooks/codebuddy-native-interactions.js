@@ -156,7 +156,14 @@ async function deliverPlanFeedback(origin, payload, interaction, feedback, { req
   const live = await requestFn(origin, "/api/v1/sessions/live", { signal });
   if (live.status !== 200 || JSON.parse(live.text)?.data?.sessionId !== payload.session_id) return false;
   if (!await authorize() || signal?.aborted) return false;
-  const baseline = new Set((readRecords() || []).map(item => item.id).filter(Boolean));
+  // Both requests above can outlive the rejected turn. This fresh snapshot
+  // owns the generation check and receipt baseline; failed reads cannot send.
+  const currentRecords = readRecords();
+  if (!currentRecords) return false;
+  const ownerPrompt = currentRecords.filter(item => item.sessionId === payload.session_id
+    && item.type === "message" && item.role === "user").at(-1);
+  if (ownerPrompt?.providerData?.conversationRequestId !== payload.generation_id) return false;
+  const baseline = new Set(currentRecords.map(item => item.id).filter(Boolean));
   const controller = new AbortController();
   const abort = () => controller.abort();
   signal?.addEventListener("abort", abort, { once: true });

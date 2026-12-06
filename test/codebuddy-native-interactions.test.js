@@ -5,8 +5,10 @@ const { test } = require("node:test");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
+const http = require("node:http");
+const { once } = require("node:events");
 const { nativeOrigin, readNativeInteraction, resolveNativeInteraction,
-  bridgeNativeInteraction, rpcResult } = require("../hooks/codebuddy-native-interactions");
+  bridgeNativeInteraction, rpcResult, deliverPlanFeedback, request } = require("../hooks/codebuddy-native-interactions");
 const { PROTOCOL, ROUTE, supportedVersion, prepareNativeRequest, validateNativeDecision, matchesNativeQuestionReceipt } = require("../hooks/codebuddy-native-wire");
 const { isCodebuddyAgentCommandLine } = require("../hooks/codebuddy-hook");
 const sid = "019f9c87-23a9-7d03-a7ac-c11e3270c3b8";
@@ -110,7 +112,8 @@ test("plan feedback replies to the rejected live conversation and never retries"
   const interaction = { toolName: "ExitPlanMode", toolUseId: "plan1", toolInput: {} };
   assert.equal(await resolveNativeInteraction("http://127.0.0.1:4444", { session_id: sid, generation_id: turn }, interaction,
     { behavior: "deny", message: "Add verification" }, { ...server, readInteraction: () => interaction,
-      readRecords: () => [{ type: "function_call_result", callId: "plan1", sessionId: sid,
+      readRecords: () => [{ type: "message", role: "user", sessionId: sid,
+        providerData: { conversationRequestId: turn } }, { type: "function_call_result", callId: "plan1", sessionId: sid,
         status: "incomplete", providerData: { conversationRequestId: turn, skipRun: true } }] }), true);
   assert.deepEqual(server.calls.filter(c => c.body?.method).map(c => c.body.method), ["initialize", "_codebuddy.ai/resolveInterruption"]);
   assert.equal(server.calls.filter(c => c.pathname.endsWith("/reply")).length, 1);
@@ -121,6 +124,55 @@ test("plan feedback replies to the rejected live conversation and never retries"
     { behavior: "allow" }, { ...staleServer, readInteraction: () => ++reads === 1 ? interaction : null }), false);
   assert.equal(staleServer.calls.some(c => c.body?.method === "_codebuddy.ai/resolveInterruption"), false);
 });
+
+for (const outcome of ["live-advance", "authorization-advance", "read-failure", "empty-records",
+  "missing-generation", "authorization-denied", "other-session", "stable"]) {
+  test(`CLI feedback ${outcome} revalidates its transcript after asynchronous authorization`, async t => {
+    const user = { id: "owner-message", type: "message", role: "user", sessionId: sid, content: "Original plan",
+      providerData: { conversationRequestId: turn } };
+    const rejected = { type: "function_call_result", callId: "plan1", sessionId: sid,
+      status: "incomplete", providerData: { conversationRequestId: turn, skipRun: true } };
+    const payload = transcript(t, [user, rejected]);
+    const calls = [];
+    let changed = false;
+    const advance = () => {
+      if (outcome === "read-failure") fs.appendFileSync(payload.transcript_path, "{incomplete");
+      else if (outcome === "empty-records") fs.writeFileSync(payload.transcript_path, "");
+      else if (outcome === "missing-generation") fs.appendFileSync(payload.transcript_path, JSON.stringify({
+        ...user, id: "unknown-generation", providerData: {} }) + "\n");
+      else fs.appendFileSync(payload.transcript_path, JSON.stringify({ ...user, id: "next-message",
+        sessionId: outcome === "other-session" ? "029f9c87-23a9-7d03-a7ac-c11e3270c3b8" : sid,
+        providerData: { conversationRequestId: "b".repeat(32) } }) + "\n");
+      changed = true;
+    };
+    const server = http.createServer((req, res) => {
+      calls.push(req.url);
+      if (req.url === "/api/v1/sessions/live") {
+        if (outcome === "live-advance") advance();
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ data: { sessionId: sid } }));
+      } else if (req.url === "/fixture/authorize") {
+        if (!["live-advance", "authorization-denied", "stable"].includes(outcome)) advance();
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ authorized: outcome !== "authorization-denied" }));
+      } else {
+        res.writeHead(200, { "Content-Type": "application/json" }); res.end(JSON.stringify({ data: { delivered: true } }));
+      }
+    });
+    server.listen(0, "127.0.0.1"); await once(server, "listening");
+    t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+    const origin = "http://127.0.0.1:" + server.address().port;
+    const delivered = await deliverPlanFeedback(origin, payload, { toolUseId: "plan1" }, "Refine this plan", {
+      authorize: async () => { const response = await request(origin, "/fixture/authorize", { method: "POST" });
+        return JSON.parse(response.text).authorized; },
+    });
+    const accepted = ["other-session", "stable"].includes(outcome);
+    t.diagnostic(`CLI feedback ${outcome}: changed=${changed}, replies=${calls.filter(value => value.endsWith('/reply')).length}, delivered=${delivered}`);
+    assert.equal(delivered, accepted);
+    assert.equal(calls.filter(value => value.endsWith("/reply")).length, accepted ? 1 : 0);
+    if (!["authorization-denied", "stable"].includes(outcome)) assert.equal(changed, true);
+  });
+}
 
 test("a CLI with writerOccupied=false still reaches Clawd and confirms native delivery", async t => {
   const payload = { ...transcript(t, [call()]), hook_event_name: "Notification", notification_type: "permission_prompt", version: "2.189.0", client: "CLI" };

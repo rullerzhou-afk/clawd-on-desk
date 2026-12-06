@@ -410,3 +410,27 @@ asset audit passed; both source/test hashes matched their freeze and all 117
 production files stayed unchanged. This closes the observed local subscription
 race; the upstream conversation-only submit RPC does not offer an atomic
 generation-bound mutation guarantee.
+
+## PR bot feedback: CLI transcript changes during feedback authorization
+
+The review of a0d17a95 identified the equivalent CLI race: a new prompt could
+be persisted while live-session lookup or authorization awaited a reply. The
+next transcript read was only a receipt baseline and did not revalidate its
+generation. The production helper, real loopback HTTP and real transcript
+writes reproduced stale feedback submission after both waits. Failed, empty
+and generation-less transcript rereads also sent feedback. The eight-case
+baseline retained five expected failures and three controls.
+
+CLI feedback now requires one fresh post-authorization read whose last exact
+SID user message still owns the original generation. Missing/invalid evidence
+does not fall back to an empty baseline or old rejection result. Receipt IDs
+come from that same read, with no new await between validation and reply.
+New-prompt, read-failure and unknown-generation controls send no reply; stable
+and unrelated-session controls send exactly once. Focused checks passed
+**292/292**, including existing IDE and server receipts. No desktop/model or
+production configuration was changed; the session-only upstream reply still
+does not offer an atomic generation-bound mutation guarantee.
+The frozen macOS full suite passed with **16,872 tests: 16,773 passed, zero
+failed and 99 skipped**. Electron verification and the zero-error/zero-warning
+asset audit passed; both CLI source/test hashes matched their freeze, the prior
+IDE turn files were unchanged, and all 117 production files retained their hashes.
