@@ -2,6 +2,8 @@
 const { readCodexClientEphemeral } = require("./codex-session-persistence");
 const { normalizeCodebuddyGenerationId, isStaleCodebuddyTerminalEvent,
   isDuplicateCodebuddyIdeStart } = require("./codebuddy-native-lifecycle");
+const { HEADER: CODEBUDDY_HANDOFF_HEADER, buildNativeHandoffResponse } = require("../hooks/codebuddy-native-handoff");
+const { arePermissionBubblesEnabled } = require("./server-route-permission");
 
 const path = require("path");
 const { resolveSessionIdentity } = require("./session-key");
@@ -1394,7 +1396,24 @@ function handleStatePost(req, res, options) {
             });
           } catch {}
         }
-        res.writeHead(200, { [CLAWD_SERVER_HEADER]: CLAWD_SERVER_ID });
+        let nativeHandoff = null;
+        if (agentId === "codebuddy" && codebuddyClient === "CodeBuddyIDE" && sessionUpdateApplied
+          && !svg && !agentIdentity.defaulted && !subagentId && !subagentType
+          && !remoteProfile && !wslSourced && data.wsl_sourced !== true && !effHost && !effWslDistro && !effHeadless
+          && processChainAssessment.eligible && processChainAssessment.mode === "b1a-authoritative"
+          && processChainResult?.status === "ok" && !shouldDropForDnd()
+          && ctx.isAgentEnabled?.("codebuddy") === true && ctx.isAgentPermissionsEnabled?.("codebuddy") === true
+          && arePermissionBubblesEnabled(ctx)) {
+          nativeHandoff = buildNativeHandoffResponse(requestHeaders[CODEBUDDY_HANDOFF_HEADER.toLowerCase()], {
+            body: data, runtime: windowsProcessChainRuntime, hookPid: processChainAssessment.hookPid,
+            ownerPid: process.pid, port: req.socket?.localPort, metadata: effectiveProcessMetadata,
+            processResult: processChainResult,
+            session: ctx.sessions?.get(sid),
+            isAlive: pid => { try { (ctx.processKill || process.kill)(pid, 0); return true; } catch { return false; } },
+          });
+        }
+        res.writeHead(200, { [CLAWD_SERVER_HEADER]: CLAWD_SERVER_ID,
+          ...(nativeHandoff ? { [CODEBUDDY_HANDOFF_HEADER]: nativeHandoff } : {}) });
         res.end("ok");
       } else {
         res.writeHead(400);

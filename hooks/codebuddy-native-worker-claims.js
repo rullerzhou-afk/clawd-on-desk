@@ -60,6 +60,26 @@ function createNativeWorkerClaims(options = {}) {
       && Number.isInteger(value.port) && value.port > 0 && value.port <= 65535
       && (value.generation === null || (typeof value.generation === "string" && value.generation.length <= 128 && BIRTH.test(value.generation))));
   }
+  function validAuthority(value) {
+    const runtime = value?.runtime;
+    return !!(runtime && pidValid(runtime.ownerPid) && Number.isInteger(runtime.port) && runtime.port > 0 && runtime.port <= 65535
+      && typeof runtime.instanceGeneration === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(runtime.instanceGeneration)
+      && ["hook", "agent", "source"].every(name => pidValid(value[name]?.pid)
+        && typeof value[name].birth === "string" && /^[1-9][0-9]{0,18}$/.test(value[name].birth)));
+  }
+  const authorityPids = value => value ? [value.agent.pid, value.source.pid] : [];
+  function authorityRuntimeMatches(value, identity) {
+    return value === undefined || (validAuthority(value) && identity?.ownerPid === value.runtime.ownerPid
+      && identity.port === value.runtime.port && identity.windowsProcessChain?.version === 1
+      && identity.windowsProcessChain.instanceGeneration === value.runtime.instanceGeneration
+      && identity.windowsProcessChain.agents?.codebuddy === "b1a-authoritative");
+  }
+  function authorityProcessesMatch(value, facts, includeHook = false) {
+    return !value || ["agent", "source", ...(includeHook ? ["hook"] : [])].every(name => {
+      const expected = value[name], observed = facts[expected.pid];
+      return observed?.status === "alive" && observed.birth === expected.birth;
+    });
+  }
   function validRecord(value) {
     return !!(value && value.version === 1 && ["reserved", "worker"].includes(value.stage)
       && value.runtime === runtimePath && HASH.test(value.namespace || "") && HASH.test(value.key || "") && HASH.test(value.token || "")
@@ -67,6 +87,8 @@ function createNativeWorkerClaims(options = {}) {
       && value.namespace === digest(value.runtimeOwner)
       && pidValid(value.hookPid) && typeof value.hookBirth === "string" && BIRTH.test(value.hookBirth)
       && pidValid(value.pid) && typeof value.birth === "string" && BIRTH.test(value.birth)
+      && (value.nativeAuthority === undefined || (validAuthority(value.nativeAuthority)
+        && value.nativeAuthority.hook.pid === value.hookPid && value.nativeAuthority.hook.birth === value.hookBirth))
       && (value.stage !== "reserved" || (value.pid === value.hookPid && value.birth === value.hookBirth)));
   }
   function readRecord(claim) {
@@ -78,16 +100,20 @@ function createNativeWorkerClaims(options = {}) {
       if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 8192) return null;
       const value = JSON.parse(fsApi.readFileSync(file, "utf8"));
       return validRecord(value) && value.token === claim.token && value.namespace === claim.namespace && value.key === claim.key
-        && value.hookPid === claim.hookPid && value.hookBirth === claim.hookBirth ? value : null;
+        && value.hookPid === claim.hookPid && value.hookBirth === claim.hookBirth
+        && JSON.stringify(value.nativeAuthority) === JSON.stringify(claim.nativeAuthority) ? value : null;
     } catch { return null; }
   }
-  function runtimeMatches(claim, known) {
+  function runtimeMatches(claim, known, knownFacts) {
     if (!validRecord(claim)) return false;
     const identity = readRuntime();
     if (!identity?.ok || identity.ownerPid !== claim.runtimeOwner.pid || identity.port !== claim.runtimeOwner.port
-      || (identity.windowsProcessChain?.instanceGeneration || null) !== claim.runtimeOwner.generation) return false;
-    const observed = known || identities([identity.ownerPid])[identity.ownerPid];
-    return observed?.status === "alive" && observed.birth === claim.runtimeOwner.birth;
+      || (identity.windowsProcessChain?.instanceGeneration || null) !== claim.runtimeOwner.generation
+      || !authorityRuntimeMatches(claim.nativeAuthority, identity)) return false;
+    const facts = knownFacts || identities([identity.ownerPid, ...authorityPids(claim.nativeAuthority)]);
+    const observed = known || facts[identity.ownerPid];
+    return observed?.status === "alive" && observed.birth === claim.runtimeOwner.birth
+      && authorityProcessesMatch(claim.nativeAuthority, facts);
   }
   function takeGuard(claim) {
     try { fsApi.mkdirSync(path.join(claim.dir, ".transition")); return true; }
@@ -105,14 +131,18 @@ function createNativeWorkerClaims(options = {}) {
     } catch { return false; }
   }
 
-  function reserve(payload) {
+  function reserve(payload, nativeAuthority) {
     if (!payload || payload.client !== "CodeBuddyIDE" || !SESSION_RE.test(payload.session_id || "")
       || !TURN_RE.test(payload.generation_id || "") || typeof payload.transcript_path !== "string"
       || !path.isAbsolute(payload.transcript_path) || path.basename(payload.transcript_path) !== payload.session_id + ".jsonl") return null;
     const identity = readRuntime();
-    if (!identity?.ok || !pidValid(identity.ownerPid)) return null;
-    const facts = identities([currentPid, identity.ownerPid]), self = facts[currentPid], owner = facts[identity.ownerPid];
-    if (self?.status !== "alive" || owner?.status !== "alive") return null;
+    if (!identity?.ok || !pidValid(identity.ownerPid) || !authorityRuntimeMatches(nativeAuthority, identity)
+      || (nativeAuthority && nativeAuthority.hook.pid !== currentPid)) return null;
+    // Authoritative handoff pins the old runtime and the exact process births
+    // in the existing identity batch. It does not add a hook ancestry snapshot.
+    const facts = identities([currentPid, identity.ownerPid, ...authorityPids(nativeAuthority)]);
+    const self = facts[currentPid], owner = facts[identity.ownerPid];
+    if (self?.status !== "alive" || owner?.status !== "alive" || !authorityProcessesMatch(nativeAuthority, facts, true)) return null;
     selfBirth = self.birth;
     const runtimeOwner = { pid: identity.ownerPid, birth: owner.birth, port: identity.port,
       generation: identity.windowsProcessChain?.instanceGeneration || null };
@@ -133,7 +163,8 @@ function createNativeWorkerClaims(options = {}) {
     try { fsApi.mkdirSync(dir, { mode: 0o700 }); }
     catch { return null; }
     const claim = { version: 1, runtime: runtimePath, namespace, key, dir, token: crypto.randomBytes(32).toString("hex"),
-      stage: "reserved", pid: currentPid, birth: self.birth, hookPid: currentPid, hookBirth: self.birth, runtimeOwner };
+      stage: "reserved", pid: currentPid, birth: self.birth, hookPid: currentPid, hookBirth: self.birth, runtimeOwner,
+      ...(nativeAuthority ? { nativeAuthority: JSON.parse(JSON.stringify(nativeAuthority)) } : {}) };
     try { fsApi.writeFileSync(path.join(dir, "owner.json"), JSON.stringify(claim), { flag: "wx", mode: 0o600 }); return claim; }
     catch { try { fsApi.rmdirSync(dir); } catch {} return null; }
   }
@@ -144,10 +175,11 @@ function createNativeWorkerClaims(options = {}) {
     try {
       const before = readRecord(claim);
       if (!before || before.stage !== "reserved") return false;
-      const facts = identities([currentPid, before.hookPid, before.runtimeOwner.pid]);
+      const facts = identities([currentPid, before.hookPid, before.runtimeOwner.pid, ...authorityPids(before.nativeAuthority)]);
       const self = facts[currentPid], hook = facts[before.hookPid];
       if (self?.status !== "alive" || hook?.status !== "alive" || hook.birth !== before.hookBirth
-        || !runtimeMatches(before, facts[before.runtimeOwner.pid])) return false;
+        || !runtimeMatches(before, facts[before.runtimeOwner.pid], facts)
+        || !authorityProcessesMatch(before.nativeAuthority, facts, true)) return false;
       const current = readRecord(claim);
       if (!current || current.stage !== "reserved" || current.pid !== before.pid || current.birth !== before.birth) return false;
       selfBirth = self.birth;

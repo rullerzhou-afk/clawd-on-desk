@@ -269,3 +269,51 @@ The two production source files and regression test remained byte-identical
 to the bot-fix freeze during these checks; production configuration/theme
 hashes were compared separately. This is validation of the new local patch,
 not a replacement for CI or a completed review of a newly pushed head.
+
+## PR bot feedback: authoritative Windows IDE handoff
+
+The review of commit 3f93deac identified that explicitly enabled
+b1a-authoritative hooks omit process fields by design. The state server
+successfully derived a live IDE identity, but the hook passed its unchanged
+PID-less body to native worker startup. A baseline-hook reproduction confirmed
+this on both Start and Prompt: the real HTTP state owner held the valid
+identity while the worker eligibility check failed, with no hook-side process
+query.
+
+The fix adds an opt-in bounded header on the same state request/response,
+binding a per-request nonce, complete request tuple and runtime owner/port/
+instance. Only a successful existing FFI result applied to matching live
+canonical state and current gates may provide metadata. The hook validates
+the response and current runtime, then hands it only to the original worker.
+Body PID claims are ignored; cache/canonical fields are not rewritten.
+
+Tests use createServerWindowsProcessMetadataResolver with an injected query
+graph, the real HTTP state/transport path, spawned CodeBuddy hooks and the
+original claim reservation gate. That resolver returns ancestry without the
+hook; only the response prepends the hook for worker discovery, leaving
+canonical ancestry unchanged. Existing FFI FILETIME births convert to .NET
+ticks with BigInt, and a pinned runtime plus hook/agent/source births are
+checked in the existing claim identity batch and activation/liveness guard.
+Two hook PIDs still contend for one exact turn; missing/unknown births, live
+PID reuse, runtime changes and malformed/stale/oversized handoff data fail
+closed. The actual worker process/ACK/release regressions also remain covered.
+
+Focused checks passed **429/429**, including state, transport, PID cache,
+native claims/processes and deployment closure. This is Windows behavior
+represented by injected OS contracts on macOS, not a Windows GUI/model run.
+Windows remained shut down; no user configuration, native model or desktop
+profile was changed. Electron verification passed and the asset audit reported
+zero errors and warnings.
+
+The first frozen full run ended with **16,823 tests: 16,723 passed, one failed
+and 99 skipped**. Its Orca source check classified every literal pid_chain
+assignment as a state producer, including this worker-only metadata helper.
+Only that exact helper is now exempted; actual hook producers remain checked.
+The spawned real-hook regression verifies that Start and Prompt retain the
+Orca pane key in both the outgoing state body and merged worker metadata.
+This establishes the consumer contract without adding environment reads or
+focus fields to the handoff response. Handoff and Orca checks passed **66/66**;
+the production source was unchanged by this test correction.
+The subsequent frozen full run passed with **16,823 tests: 16,724 passed,
+zero failed and 99 skipped**. The initial failing run remains part of the
+validation record; this rerun followed the documented test correction.

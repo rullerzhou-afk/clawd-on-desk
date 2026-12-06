@@ -857,6 +857,10 @@ Codex、Cursor Agent、Kiro CLI、CodeBuddy 和 Reasonix 的本地 Windows hook 
 
 CodeBuddy direct HTTP `PermissionRequest` 不经过 Clawd command hook，因此没有可信 hook PID。B1a 当前只覆盖其 command state；permission-first 仍需真实协议/session identity 证据，不得伪造或从别的 session 猜测 PID。
 
+本机 CodeBuddy IDE 的受支持 Start/Prompt 可对同次 state 请求显式申请有界 `X-Clawd-CodeBuddy-Native-Handoff` 响应。仅已通过 b1a-authoritative assessment、成功 FFI 解析、实际 canonical update 接受且精确会话/回合/transcript/client/PID 与当前 gates 一致时返回；不反射 body PID。header 绑定一次随机 nonce、hook PID、server 自身 runtime owner/端口/instance。shared transport 只在 opt-in、200 和正确 server marker 时透传第三个 callback 值，旧调用保持原快路径；hook 重新核 runtime/tuple/liveness 后仅给 worker，不写回 canonical/cache。
+
+FFI 祖先链不含 hook PID，handoff 只在响应链 prepend 当前 hook，canonical 保持原链。已有 FILETIME 创建时间用 BigInt 加 .NET epoch 偏移转换；claims 在既有一次批查询核 hook/agent/source 出生并 pin 原 runtime，activate/runtime guard 保留此可选 authority。legacy/shadow、CLI、其它 event、Remote SSH/WSL、坏包或拒绝状态不获取此路径。prompt 在 hook 中仍零新快照，server 复用原单次 FFI，不新增服务或全机扫描。
+
 ## Multi-Agent Registry
 
 每个 agent 定义为一个配置模块，导出事件映射、进程名、能力声明（`capabilities` 含 `httpHook` / `permissionApproval` / `mobilePermissionObservation` / `sessionEnd` / `subagent`）：

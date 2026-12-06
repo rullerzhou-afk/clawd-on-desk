@@ -54,6 +54,46 @@ test("reserved ownership and birth must stay live throughout handoff",t=>{
  f.births.set(20,"reused-hook");assert.equal(worker.activate(claim),false);assert.equal(f.manager(20).releaseReserved(claim),false);
  assert.equal(fs.existsSync(path.join(claim.dir,"owner.json")),true);
 });
+test("authoritative handoff pins the runtime tuple and all observed births in one reservation batch",t=>{
+ const f=fixture(t);f.setRuntime({windowsProcessChain:{version:1,instanceGeneration:"runtime-A",agents:{codebuddy:"b1a-authoritative"}}});
+ const observed={10:"639321734567890010",20:"639321734567890020",30:"639321734567890030",31:"639321734567890031"};
+ for(const [id,birth] of Object.entries(observed))f.births.set(Number(id),birth);
+ const authority={runtime:{ownerPid:10,port:49200,instanceGeneration:"runtime-A"},hook:{pid:20,birth:observed[20]},
+  agent:{pid:30,birth:observed[30]},source:{pid:31,birth:observed[31]}};
+ const batches=[];const hook=f.manager(20,{processIdentities:ids=>{batches.push(ids);return Object.fromEntries(ids.map(id=>
+  [id,f.births.has(id)?{status:"alive",birth:f.births.get(id)}:{status:"dead"}]));}});
+ for(const patch of [{ownerPid:11},{port:49201},{instanceGeneration:"runtime-B"}]){
+  assert.equal(hook.reserve(payload,{...authority,runtime:{...authority.runtime,...patch}}),null);
+ }
+ assert.equal(hook.reserve(payload,null),null,"a malformed authority cannot fall back to the legacy unpinned path");
+ for(const name of ["hook","agent","source"]){
+  assert.equal(hook.reserve(payload,{...authority,[name]:{...authority[name],birth:"639321734567899999"}}),null);
+ }
+ const claim=hook.reserve(payload,authority);assert.ok(claim);assert.deepEqual(batches.at(-1),[20,10,30,31]);
+ assert.equal(hook.reserve(payload,authority),null,"Start/prompt duplicates still contend for one exact worker");
+ f.births.set(21,"639321734567890021");
+ assert.equal(f.manager(21).reserve(payload,{...authority,hook:{pid:21,birth:f.births.get(21)}}),null,
+  "another real hook authority still competes for the same runtime and exact turn");
+ assert.equal(hook.releaseReserved(claim),true);
+ f.setRuntime({port:49201});assert.equal(hook.reserve(payload,authority),null,"a runtime change after header validation cannot mint a new namespace");
+});
+test("authoritative claims refuse live PID reuse during activation and the worker liveness guard",t=>{
+ const f=fixture(t);f.setRuntime({windowsProcessChain:{version:1,instanceGeneration:"runtime-A",agents:{codebuddy:"b1a-authoritative"}}});
+ const ticks={10:"639321734567890010",20:"639321734567890020",21:"639321734567890021",30:"639321734567890030",31:"639321734567890031"};
+ for(const [id,birth] of Object.entries(ticks))f.births.set(Number(id),birth);
+ const authority={runtime:{ownerPid:10,port:49200,instanceGeneration:"runtime-A"},hook:{pid:20,birth:ticks[20]},
+  agent:{pid:30,birth:ticks[30]},source:{pid:31,birth:ticks[31]}};
+ const hook=f.manager(20),worker=f.manager(21),claim=hook.reserve(payload,authority);assert.ok(claim);
+ assert.equal(f.manager(20).reserve({...payload,generation_id:"b".repeat(32)},
+  {...authority,agent:{pid:30,birth:undefined}}),null,"missing birth is not legacy fallback");
+ f.births.delete(30);assert.equal(worker.activate(claim),false,"unknown or dead agent birth cannot activate");
+ f.births.set(30,ticks[30]);
+ f.births.set(30,"639321734567899999");assert.equal(worker.activate(claim),false,"alive but newly born agent is not the original handoff");
+ f.births.set(30,ticks[30]);assert.equal(worker.activate(claim),true);assert.equal(worker.runtimeAlive(claim),true);
+ f.births.set(31,"639321734567899998");assert.equal(worker.runtimeAlive(claim),false);
+ f.births.set(31,ticks[31]);f.setRuntime({windowsProcessChain:{version:1,instanceGeneration:"runtime-B",agents:{codebuddy:"b1a-authoritative"}}});
+ assert.equal(worker.runtimeAlive(claim),false);assert.equal(worker.releaseWorker(claim),true);
+});
 test("actual Windows ticks are accepted while control-character birth records are rejected",t=>{
  const f=fixture(t);f.births.set(20,"639321734567890000");f.births.set(10,"639321734567891001");f.births.set(30,"639321734567892002");
  const hook=f.manager(20),worker=f.manager(30),claim=hook.reserve(payload);assert.equal(worker.activate(claim),true);

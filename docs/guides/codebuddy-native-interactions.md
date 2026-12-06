@@ -102,10 +102,15 @@ CLI termination and normal owned-app close are separate evidence. See the
 [Windows validation record](../investigations/codebuddy-native-windows-evidence.md)
 for the deterministic matrix, installation, live check and remaining limits.
 
-The experimental Windows
-`b1a-authoritative` command-hook mode does not start the IDE native worker when
-hook-side PID metadata is absent; it fails closed without a legacy process
-snapshot. Default `legacy` mode retains the implemented native path.
+The experimental Windows `b1a-authoritative` mode can hand off the server's
+validated process metadata through the same `/state` response. The hook makes
+no fresh process walk or PowerShell snapshot, including on prompts; the server
+reuses its existing single per-request FFI walk. Only an accepted local IDE
+session with matching runtime, request and live process identity gets this
+handoff. Missing, stale, malformed or unavailable evidence stays native.
+Default `legacy` mode and the `shadow` path keep their existing behavior.
+This addition has injected Windows contracts on macOS, not a new Windows GUI
+or real-model acceptance run; see the validation record for that distinction.
 
 ## Ownership and delivery
 
@@ -153,6 +158,17 @@ identity, port and instance namespace. Concurrent Start/prompt hooks may
 reserve only one worker. A guarded reservation-to-worker handoff publishes a
 separate ready acknowledgement; the parent consumes only its own worker's
 acknowledgement. The worker releases only its role-bound claim when it exits.
+Authoritative-mode handoff uses a bounded response header correlated by a
+per-request nonce and the exact session/client/transcript/generation/event,
+hook PID and current runtime owner/port/instance. Metadata comes only from the
+server's successful authoritative result after canonical state acceptance.
+The response prepends the hook PID to the verified ancestry for worker
+discovery without changing the canonical chain. Existing FFI process creation
+times are converted precisely from FILETIME to .NET UTC ticks and checked in
+the claim's existing process-identity batch. The reservation remains pinned
+to the original runtime and observed hook/agent/source births. This is a
+correlation/liveness check within the existing loopback boundary, not a
+credential; it does not bypass native session/endpoint or decision gates.
 Dead, malformed or partially published claims and orphaned ready files are
 not automatically reclaimed for that same turn. That turn can therefore
 remain in native CodeBuddy after an interrupted handoff; a new generation or

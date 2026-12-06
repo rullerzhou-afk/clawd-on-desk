@@ -17,6 +17,7 @@ const {
   processAlive,
 } = require("./shared-process");
 const { startNativeInteractionWorker } = require("./codebuddy-native-interactions");
+const { createNativeHandoffRequest, encode: encodeNativeHandoff, readNativeHandoffResponse } = require("./codebuddy-native-handoff");
 
 // CodeBuddy hook event → { state, event } for the Clawd state machine
 const HOOK_MAP = {
@@ -316,10 +317,24 @@ function run() {
           legacyCacheSource: pidMetadata.cacheSource || "none",
         };
       }
-      postStateToRunningServer(JSON.stringify(body), postOptions, async (ok) => {
+      const nativeHandoff = authoritativeProcessChain && !body.host && !body.wsl_sourced && !body.wsl_distro
+        && !body.headless ? createNativeHandoffRequest(payload, runtimeObservation, process.pid) : null;
+      if (nativeHandoff) postOptions.codebuddyNativeHandoff = encodeNativeHandoff(nativeHandoff);
+      postStateToRunningServer(JSON.stringify(body), postOptions, async (ok, confirmedPort, rawHandoff) => {
         if (ok && !remote && ((hookName === "Notification" && payload.notification_type === "permission_prompt")
           || (["SessionStart", "UserPromptSubmit"].includes(hookName) && payload.client === "CodeBuddyIDE"))) {
-          try { await startNativeInteractionWorker(payload, body); } catch {}
+          try {
+            let nativeMetadata = body;
+            let nativeAuthority;
+            if (authoritativeProcessChain && payload.client === "CodeBuddyIDE") {
+              const currentRuntime = readWindowsProcessChainHookContext("codebuddy").observation;
+              const effective = readNativeHandoffResponse(rawHandoff, nativeHandoff, currentRuntime, confirmedPort, processAlive);
+              nativeMetadata = effective ? { ...body, ...effective.metadata } : null;
+              nativeAuthority = effective?.authority;
+            }
+            if (nativeMetadata) await startNativeInteractionWorker(payload, nativeMetadata,
+              nativeAuthority ? { nativeAuthority } : undefined);
+          } catch {}
         }
         finish(outLine);
       });

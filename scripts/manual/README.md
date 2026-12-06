@@ -123,6 +123,15 @@ Windows real SessionEnd and normal CLI exit UI are still unverified. This
 live check supplements the deterministic question/plan/trust matrix. See the
 [Windows evidence](../../docs/investigations/codebuddy-native-windows-evidence.md).
 
+The experimental authoritative-mode handoff has a separate code-only contract
+in `test/codebuddy-native-handoff.test.js`. It uses the real state HTTP path,
+server resolver with an injected Windows process graph, spawned hooks and claim
+reservation. It verifies zero hook-side snapshots, a single existing server
+walk, request/runtime correlation, exact birth checks and native fallback for
+bad or missing evidence. This contract does not add Windows GUI/model coverage.
+Keep the default legacy/shadow consumer matrix and later authoritative tests
+separate in validation reports.
+
 ## Reasonix Windows hook budget (#1198)
 
 [Native consumer check](reasonix-hook-budget/README.md) runs the official

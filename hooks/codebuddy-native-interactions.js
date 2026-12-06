@@ -184,7 +184,7 @@ async function deliverPlanFeedback(origin, payload, interaction, feedback, { req
   }
 }
 
-async function startNativeInteractionWorker(payload, metadata) {
+async function startNativeInteractionWorker(payload, metadata, { nativeAuthority } = {}) {
   if (process.env.CLAWD_REMOTE || process.env.WSL_DISTRO_NAME || !supportedVersion(payload?.version, payload?.client)
     || !["CLI", "CodeBuddyIDE"].includes(payload.client)) return false;
   const ide = payload.client === "CodeBuddyIDE";
@@ -198,7 +198,7 @@ async function startNativeInteractionWorker(payload, metadata) {
   // SessionStart can carry the real fresh PID even when its cwd is missing and
   // the subsequent prompt must remain cache-only. Reserve the same exact turn
   // for both hooks before spawning; an uncertain reservation remains native.
-  const claim = ide ? workerClaims.reserve(payload) : null;
+  const claim = ide ? workerClaims.reserve(payload, nativeAuthority) : null;
   if (ide && !claim) return false;
   try {
     const child = spawn(process.execPath, [...process.execArgv, path.join(__dirname, "codebuddy-native-worker.js")], { stdio: ["pipe", "ignore", "ignore"],
