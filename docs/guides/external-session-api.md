@@ -121,8 +121,8 @@ process/timeout cleanup behavior.
 
 | Harness group | State distribution | Validation for this interface |
 | --- | --- | --- |
-| CodeBuddy CLI | Existing states, titles, client marker, sources and lifecycle snapshots | Real macOS CLI with a deterministic local provider: start, prompt, tool/result and completion; end/removal and reconnect through protocol fixtures |
-| CodeBuddy IDE 5.x | Same projection, with `codebuddyClient: CodeBuddyIDE` | Native-shaped events and actual Electron example rendering; fresh IDE end-to-end not tested |
+| CodeBuddy CLI | Existing states, titles, client marker, sources and lifecycle snapshots | Real macOS/Linux CLI with a deterministic local provider; Linux native notification, completion, SessionEnd, removal and reconnect verified. Windows native CLI still awaits official authentication |
+| CodeBuddy IDE 5.x | Same projection, with `codebuddyClient: CodeBuddyIDE` | Real Windows IDE 5.0.0 with an authenticated provider, native tool/question results, Dashboard/WS agreement, reconnect, focus and existing idle cleanup verified |
 | CodeBuddy Remote SSH / WSL | Existing source/profile identity and normalized state | Protocol fixtures; live remote harness not tested in this PR, deployment remains #1454 |
 | Claude Code | Existing states and metadata | Real CLI with a deterministic local provider in the earlier interface smoke, plus protocol fixtures |
 | Codex, DeepSeek Harness, Copilot, Gemini, Antigravity, Cursor, Kiro CLI/IDE/Crew, Kimi, Qwen, ZCode, CodeWhale, OpenCode, MiMo, Pi, OMP, OpenClaw, Hermes, Qoder, Reasonix, QoderWork, QwenWork, WorkBuddy, TraeCode, Grok Build and MiniMax | Existing Dashboard states, with only known metadata | Projection contracts for all registered harnesses; real harnesses not tested for this interface |
@@ -479,6 +479,39 @@ official Codex payload through the real route/coordinator.
 `/exercise-state-distribution` creates a state/focus-only client and verifies
 CodeBuddy CLI/IDE labels and stored states in the real example at narrow and wide
 sizes; it does not run the IDE or enable additional interaction types.
+
+### Cross-platform acceptance
+
+Runtime acceptance used commit `509bc846` on the user's existing Windows 11
+desktop and TencentOS Server 4 / GNOME X11 desktop. Private QA profiles used the
+production Settings, Dashboard, state owner, WS listener and pet renderer/player.
+The QA adapters made windows visible, paced input, used the real clipboard and
+redirected test hooks to their own runtime owner; they did not alter product
+state semantics, authorization or harness capabilities.
+
+| Check | Windows | Linux |
+| --- | --- | --- |
+| Native CodeBuddy state path | IDE 5.0.0 tool/results, native question, completion and same-session Dashboard/WS comparison passed; CLI pending authentication | CLI 2.146.0 with deterministic local provider: start, prompt, tool/results, native notification and completion passed |
+| Reconnect and existing lifecycle | IDE reconnect passed; after normal test-window close, its dead agent/live shared IDE pair was removed by the production owner at the existing 600,000 ms idle cutoff | Same-session reconnect and native SessionEnd after normal `/exit` removed the row from both renderers; CLI and test terminal exited |
+| Client authorization | Visible Settings creation, real clipboard copy, edits, rotation and withdrawing one client while another stayed connected passed | Same checks passed |
+| Existing session navigation | External browser button activated the exact native test IDE workspace | External browser button activated the native XTerm using the original distribution `wmctrl` binary on the QA process PATH |
+| On-demand pet screen | Real APNG/SVG/strip playback, pause, resume, theme switch and withdrawal passed | Same checks passed |
+| Unused/preparation cost | Sharing off and board-only: zero source reads/workers; pause/withdrawal: zero cache, no preparation and stable counts; playing added no renderer | Same checks passed |
+
+Paired pixel hashes confirmed moving APNG/strip frames and identical paused
+frames. Visibility and page-cache recovery signals in the fixture were explicitly
+synthetic; physical device suspend/resume and energy use were not measured.
+These X11 results do not establish native Wayland rendering or navigation.
+Linux initially lacked `wmctrl`/`xdotool`; the existing focus prerequisite remains
+documented in the setup guide. No VM was created, global hooks were preserved,
+and completed test helper processes were stopped.
+
+Linux's targeted run passed 104 tests. Windows passed 177 of 178; the remaining
+test failed with `EPERM` while creating a symlink fixture, before the product
+asset reader was invoked. No Developer Mode or elevation was used. The same
+runtime commit's CI passed all 16 checks. Windows CLI inference, notification,
+completion and lifecycle remain unverified until its official login succeeds;
+a login-failure Stop is not accepted as successful task completion.
 
 `scripts/manual/external-api-native-claude.js` uses the actual Claude Code CLI
 against a deterministic loopback Anthropic provider, with a new private CLI
