@@ -2,10 +2,30 @@
 
 const assert = require("node:assert/strict");
 const Module = require("node:module");
+const { EventEmitter } = require("node:events");
 const { test } = require("node:test");
+class NativeTestWindow extends EventEmitter {
+  constructor() {
+    super(); this.destroyed = false; this.visible = false;
+    this.webContents = new EventEmitter();
+    this.webContents.send = () => {};
+    this.webContents.isDestroyed = () => this.destroyed;
+  }
+  static fromWebContents(sender) { return sender.__window; }
+  isDestroyed() { return this.destroyed; }
+  isVisible() { return this.visible; }
+  setAlwaysOnTop() {}
+  setSkipTaskbar() {}
+  setBounds(bounds) { this.bounds = bounds; }
+  getBounds() { return this.bounds; }
+  loadFile() {}
+  showInactive() { this.visible = true; }
+  hide() { this.visible = false; }
+  destroy() { if (!this.destroyed) { this.destroyed = true; this.emit("closed"); } }
+}
 const originalLoad = Module._load;
 Module._load = function (name) {
-  if (name === "electron") return { BrowserWindow: { fromWebContents: sender => sender.__window },
+  if (name === "electron") return { BrowserWindow: NativeTestWindow,
     globalShortcut: { register: () => true, unregister() {}, isRegistered: () => false } };
   return originalLoad.apply(this, arguments);
 };
@@ -111,6 +131,121 @@ test("plan feedback uses a native decision and unknown delivery disables repeat 
   assert.equal(entry.interaction.capabilities.planFeedback, false);
   assert.equal(entry.interaction.capabilities.allowDeny, false);
   assert.equal(h.permission.pendingPermissions.length, 1);
+});
+
+for (const toolName of ["AskUserQuestion", "ExitPlanMode", "Bash"]) {
+  test("native " + toolName + " receipt deadline survives permission auto-close changes", async t => {
+    let policy = { enabled: true, autoCloseMs: 1000 };
+    const h = await harness(t, { getBubblePolicy: () => policy });
+    const client = toolName === "Bash" ? "CodeBuddyIDE" : "CLI";
+    h.ctx.sessions.get(sessionId).codebuddyClient = client;
+    const data = payload({ codebuddy_client: client, tool_name: toolName,
+      ...(toolName === "AskUserQuestion" ? {} : { tool_input: toolName === "Bash" ? { command: "npm test" } : { allowedPrompts: [] } }) });
+    const pending = postPermission(h.port, data, {}, ROUTE);
+    await waitUntil(() => h.shown.length === 1, "native request should show before submission");
+    const entry = h.shown[0];
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    h.permission.refreshPermissionAutoCloseForPolicy();
+    decide(h, entry, toolName === "AskUserQuestion" ? { type: "elicitation-submit", answers: { 0: ["中文"] } } : "allow");
+    const selected = JSON.parse((await pending.response).body);
+    const deadline = entry.nativeReceiptTimer;
+    assert.ok(deadline);
+    assert.equal(entry.autoCloseTimer, null, "submission retires any earlier generic tool timer");
+    for (const autoCloseMs of [20, 0, 600000]) {
+      policy = { enabled: true, autoCloseMs };
+      h.permission.refreshPermissionAutoCloseForPolicy();
+      assert.equal(entry.nativeReceiptTimer, deadline, "the settings effect cannot cancel or extend native delivery");
+      assert.equal(entry.autoCloseTimer, null, "a submitted native tool is not a generic auto-close request");
+    }
+    t.mock.timers.tick(11999);
+    assert.equal(h.permission.pendingPermissions.length, 1);
+    assert.equal(entry.questionAwaitingDelivery, true);
+    t.mock.timers.tick(1);
+    assert.equal(entry.nativeReceiptTimer, null);
+    assert.equal(entry.questionAwaitingDelivery, false);
+    assert.equal(entry.questionDeliveryUnconfirmed, true);
+    assert.deepEqual(entry.interaction.capabilities, { answerQuestions: false, allowDeny: false, planFeedback: false, nativeFallback: true });
+    const check = await postPermission(h.port, { ...data, interaction_check: true,
+      confirmation_token: selected.confirmation_token }, {}, ROUTE).response;
+    assert.equal(check.status, 204, "expired delivery is not native commit authority");
+    h.permission.refreshPermissionAutoCloseForPolicy();
+    t.mock.timers.tick(12000);
+    assert.equal(h.permission.pendingPermissions.length, 1, "unconfirmed native tools remain read-only until handoff/lifecycle cleanup");
+    assert.equal(entry.autoCloseTimer, null);
+  });
+}
+
+for (const finish of ["accepted", "resolved-elsewhere", "unknown", "session-end", "handoff", "remove", "cleanup", "dnd", "disabled"]) {
+  test("native receipt deadline is cleared on " + finish, async t => {
+    const h = await harness(t, {}, true), data = payload();
+    const pending = postPermission(h.port, data, {}, ROUTE);
+    await waitUntil(() => h.shown.length === 1, "native card should show");
+    const entry = h.shown[0];
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    decide(h, entry, { type: "elicitation-submit", answers: { 0: ["中文"] } });
+    const selected = JSON.parse((await pending.response).body);
+    assert.ok(entry.nativeReceiptTimer);
+    if (["accepted", "resolved-elsewhere", "unknown"].includes(finish)) {
+      await postPermission(h.port, { ...data, interaction_result: finish,
+        confirmation_token: selected.confirmation_token }, {}, ROUTE).response;
+    } else if (finish === "session-end") {
+      await postPermission(h.port, { agent_id: "codebuddy", session_id: sid, state: "sleeping", event: "SessionEnd",
+        hook_source: "codebuddy-hook", codebuddy_client: "CLI", codebuddy_generation_id: turn }, {}, "/state").response;
+    } else if (finish === "handoff") h.permission.dismissPermissionForTerminal(entry);
+    else if (finish === "remove") h.permission.removePendingPermission(entry);
+    else if (finish === "dnd") h.permission.dismissPermissionsForDnd();
+    else if (finish === "disabled") h.permission.dismissPermissionsByAgent("codebuddy");
+    else h.permission.cleanup();
+    assert.equal(entry.nativeReceiptTimer, null);
+    const beforeTick = entry.questionDeliveryUnconfirmed === true;
+    t.mock.timers.tick(12000);
+    assert.equal(entry.questionDeliveryUnconfirmed === true, beforeTick, "a retired deadline cannot publish a late unconfirmed result");
+    assert.equal(h.permission.pendingPermissions.length, finish === "unknown" ? 1 : 0);
+    const check = await postPermission(h.port, { ...data, interaction_check: true,
+      confirmation_token: selected.confirmation_token }, {}, ROUTE).response;
+    assert.equal(check.status, 204);
+  });
+}
+
+test("only explicit native plan feedback carries user text for CLI and IDE", async t => {
+  for (const client of ["CLI", "CodeBuddyIDE"]) {
+    for (const action of ["allow", "deny", "diagnostic-deny", "feedback", "handoff"]) {
+      const h = await harness(t);
+      h.ctx.sessions.get(sessionId).codebuddyClient = client;
+      const data = payload({ codebuddy_client: client, tool_name: "ExitPlanMode", tool_input: { allowedPrompts: [] },
+        ...(client === "CodeBuddyIDE" ? { approval_label: "Yes, and bypass permissions" } : {}) });
+      const pending = postPermission(h.port, data, {}, ROUTE);
+      await waitUntil(() => h.shown.length === 1, "native plan should show");
+      const entry = h.shown[0];
+      if (action === "diagnostic-deny") h.permission.resolvePermissionEntry(entry, "deny", "Bubble window closed by user");
+      else if (action === "handoff") h.permission.dismissPermissionForTerminal(entry);
+      else decide(h, entry, action === "feedback" ? { type: "plan-feedback", feedback: "Add a rollback step" } : action);
+      const response = await pending.response;
+      if (action === "handoff") assert.equal(response.status, 204);
+      else assert.deepEqual(JSON.parse(response.body).decision, action === "feedback"
+        ? { behavior: "deny", message: "Add a rollback step" } : { behavior: action === "allow" ? "allow" : "deny" });
+    }
+  }
+});
+
+test("the native plan window closed handler cancels without native denial or fabricated feedback", async t => {
+  for (const client of ["CLI", "CodeBuddyIDE"]) {
+    const h = await harness(t, { win: { isDestroyed: () => false } }, true);
+    h.ctx.sessions.get(sessionId).codebuddyClient = client;
+    const pending = postPermission(h.port, payload({ codebuddy_client: client, tool_name: "ExitPlanMode", tool_input: { allowedPrompts: [] },
+      ...(client === "CodeBuddyIDE" ? { approval_label: "Yes, and bypass permissions" } : {}) }), {}, ROUTE);
+    await waitUntil(() => h.shown.length === 1, "native plan should show");
+    const entry = h.shown[0];
+    h.permission.showPermissionBubble(entry);
+    assert.ok(entry.bubble instanceof NativeTestWindow);
+    entry.bubble.destroy();
+    const response = await pending.response;
+    assert.equal(response.status, 204);
+    assert.equal(response.body, "");
+    assert.equal(entry.nativeDecision, undefined);
+    assert.equal(entry.questionAwaitingDelivery, undefined);
+    assert.equal(h.permission.pendingPermissions.length, 0);
+  }
 });
 
 test("DND, opt-out, unknown protocol, remote identity and stale turn remain native", async t => {

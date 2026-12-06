@@ -30,6 +30,8 @@ only. Existing third-party hooks and custom permission URLs remain intact.
   read-only card with **Go to CodeBuddy**; Clawd does not resend the choice.
 - Closing or handing off a native question makes no answer and does not use
   CodeBuddy's “skip question” decision.
+  Closing a native plan card also cancels without generating revision feedback;
+  only **Suggest changes** submits user feedback as a new prompt.
 
 Turning off CodeBuddy, its permission bubbles, the global permission bubble
 switch, or entering DND keeps native interactions in CodeBuddy. Clawd does not
@@ -138,6 +140,12 @@ Native interactions use the separate local `POST /codebuddy/interaction`:
 5. A confirmed native receipt closes the card. IDE question receipts require
    the exact completed question/answer pairs. A socket ACK alone is insufficient.
    Unknown delivery disables all decision controls and never retries.
+
+The native receipt deadline is separate from permission auto-close settings.
+Changing those settings cannot prolong Sending or dismiss an unconfirmed
+native tool/question/plan card. A missing receipt becomes read-only after
+12 seconds and further commit checks fail. Receiving a result or removing the
+pending entry clears the delivery timer.
 
 IDE worker ownership uses a private claim keyed by client, exact session,
 transcript and generation, under the current runtime owner's PID/start

@@ -84,7 +84,7 @@ function handleCodebuddyInteractionPost(req, res, { ctx, remoteProfile }) {
           res.writeHead(200, { "Content-Type": "application/json", [CLAWD_SERVER_HEADER]: CLAWD_SERVER_ID });
           res.end(JSON.stringify({ authorized: true })); return;
         }
-        clearTimeout(entry.autoCloseTimer); entry.autoCloseTimer = null;
+        clearTimeout(entry.nativeReceiptTimer); entry.nativeReceiptTimer = null;
         if (data.interaction_result === "unknown") markUnconfirmed(entry, ctx);
         else ctx.resolvePermissionEntry(entry,
           data.interaction_result === "accepted" ? entry.nativeDecision.behavior : "no-decision",
@@ -129,7 +129,7 @@ function handleCodebuddyInteractionPost(req, res, { ctx, remoteProfile }) {
         ...detail, createdAt: Date.now(), bubble: null,
         interaction };
       createdEntry = entry;
-      entry.submitNativeDecision = (behavior, message) => {
+      entry.submitNativeDecision = (behavior, feedback) => {
         if (!ctx.pendingPermissions.includes(entry) || entry.questionAwaitingDelivery
           || entry.questionDeliveryUnconfirmed || res.writableEnded || res.destroyed) return;
         const currentSession = ctx.sessions.get(sessionId);
@@ -139,16 +139,16 @@ function handleCodebuddyInteractionPost(req, res, { ctx, remoteProfile }) {
         }
         const decision = validateNativeDecision(wire, { behavior,
           ...(entry.resolvedUpdatedInput?.answers ? { answers: entry.resolvedUpdatedInput.answers } : {}),
-          ...(message ? { message } : {}) });
+          ...(feedback ? { message: feedback } : {}) });
         if (!decision) { ctx.resolvePermissionEntry(entry, "no-decision", "Invalid native decision"); return; }
         entry.nativeDecision = decision;
         entry.questionSubmissionToken = randomBytes(32).toString("hex");
         entry.questionAwaitingDelivery = true;
-        clearTimeout(entry.autoCloseTimer);
-        entry.autoCloseTimer = setTimeout(() => {
-          entry.autoCloseTimer = null; markUnconfirmed(entry, ctx);
+        clearTimeout(entry.autoCloseTimer); entry.autoCloseTimer = null;
+        entry.nativeReceiptTimer = setTimeout(() => {
+          entry.nativeReceiptTimer = null; markUnconfirmed(entry, ctx);
         }, 12000);
-        entry.autoCloseTimer.unref?.();
+        entry.nativeReceiptTimer.unref?.();
         res.writeHead(200, { "Content-Type": "application/json", [CLAWD_SERVER_HEADER]: CLAWD_SERVER_ID });
         res.end(JSON.stringify({ decision, confirmation_token: entry.questionSubmissionToken }));
         ctx.syncPermissionBubbleContent?.(entry);

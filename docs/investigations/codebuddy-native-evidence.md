@@ -235,3 +235,37 @@ registry/opencode-family helpers. Its failed logs remain preserved; rerunning
 the complete source snapshot passed without changing production code. These
 code-only results verify the review patch and do not reclassify the earlier
 native/live action matrix as GUI evidence for this later revision.
+
+## PR bot feedback: native delivery and plan cancellation
+
+The review of commit f23dbfc reported two additional concrete issues. A real
+HTTP/permission-owner reproduction confirmed that changing permission
+auto-close policy erased the shared native receipt deadline: after 12 seconds
+the card still said Sending and interaction_check still authorized the token.
+A second reproduction showed that the plan window-close diagnostic became
+decision.message, which the bridges interpreted as revision feedback.
+
+The fix gives native delivery its own nativeReceiptTimer. Submitted and
+unconfirmed native tools, questions and plans are excluded from generic timer
+rearming; actual pending detachment clears the native deadline. Expiry keeps
+the card read-only and refuses later commit checks. Only an explicit
+plan-feedback call can pass user text to the native decision; window-close
+cancels without a decision, and other diagnostic denial reasons never become
+new user prompts. Ordinary HTTP and other agents retain their timer/wire rules.
+
+Focused regressions passed **139/139**. They exercise 12-second expiry after
+short/zero/long policy changes for questions, plans and IDE tools; successful,
+resolved-elsewhere and unknown receipts; lifecycle, handoff, removal, DND,
+disable and shutdown cleanup; and real closed-handler callbacks for CLI/IDE
+plan cards. Explicit feedback remains intact while allow/plain-deny/diagnostic
+denial/handoff do not fabricate feedback. CLI/IDE bridge contracts and the
+ordinary permission/notification regressions passed in the same run. These
+code-only checks do not add new GUI/model claims to the earlier platform matrix.
+
+The final bot-fix macOS full suite completed with **16,812 tests: 16,713
+passed, zero failed and 99 skipped**, using concurrency 2. Electron 41.10.4
+verification, asset audit (zero errors/warnings), syntax and diff checks passed.
+The two production source files and regression test remained byte-identical
+to the bot-fix freeze during these checks; production configuration/theme
+hashes were compared separately. This is validation of the new local patch,
+not a replacement for CI or a completed review of a newly pushed head.

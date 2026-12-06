@@ -1173,6 +1173,10 @@ function retractMobilePermissionEntry(entry, disposition) {
 function detachPendingPermission(entry, disposition) {
   const idx = pendingPermissions.indexOf(entry);
   if (idx === -1) return false;
+  if (entry.isCodebuddyNative && entry.nativeReceiptTimer) {
+    clearTimeout(entry.nativeReceiptTimer);
+    entry.nativeReceiptTimer = null;
+  }
   pendingPermissions.splice(idx, 1);
   retractMobilePermissionEntry(entry, disposition);
 
@@ -3000,8 +3004,8 @@ function showPermissionBubble(permEntry) {
         // built-in terminal or Desktop prompt wins. Hermes has no native
         // permission UI, so its opt-in plugin gate treats this as a retryable
         // block. In every case we avoid fabricating a user denial.
-        // Claude Code / CodeBuddy still get an explicit deny for this user-close
-        // action.
+        // Native CodeBuddy questions/plans cancel without a decision. Ordinary
+        // Claude Code / CodeBuddy HTTP requests retain explicit user-close deny.
         const behavior = (
           permEntry.isCodex
           || permEntry.isQwenCode
@@ -3009,6 +3013,7 @@ function showPermissionBubble(permEntry) {
           || permEntry.isHermes
           || permEntry.isZcode
           || permEntry.isDsh
+          || permEntry.isCodebuddyNative
           || isOpencodeFamilyEntry(permEntry)
         ) ? "no-decision" : "deny";
         resolvePermissionEntry(
@@ -3137,6 +3142,9 @@ function armPermissionAutoCloseTimer(permEntry) {
     clearTimeout(permEntry.autoCloseTimer);
     permEntry.autoCloseTimer = null;
   }
+  // Native submission has a separate receipt deadline. Generic settings may
+  // neither cancel that deadline nor dismiss submitted/unconfirmed tool cards.
+  if (permEntry.isCodebuddyNative && (permEntry.questionAwaitingDelivery || permEntry.questionDeliveryUnconfirmed)) return;
   if (!pendingPermissions.includes(permEntry)) return;
   if (permEntry.trustConfirming === true || isDecisionInteraction(permEntry.interaction)) return;
   const policy = getPolicy(ctx, "permission");
@@ -4383,7 +4391,8 @@ function applyPermissionSuggestion(perm, index, options = {}) {
   if (idx === -1) return;
   if (permEntry.isCodebuddyNative && options.nativeConfirmed !== true
     && (behavior === "allow" || behavior === "deny")) {
-    permEntry.submitNativeDecision?.(behavior, message);
+    permEntry.submitNativeDecision?.(behavior,
+      options.nativePlanFeedback === true && behavior === "deny" ? message : undefined);
     return;
   }
   let planReviewUpdatedInput = null;
@@ -5593,7 +5602,8 @@ function handleDecide(event, behavior) {
       );
       return;
     }
-    resolvePermissionEntry(perm, "deny", feedback, resolvedDecisionOptions);
+    resolvePermissionEntry(perm, "deny", feedback, perm.isCodebuddyNative
+      ? { ...resolvedDecisionOptions, nativePlanFeedback: true } : resolvedDecisionOptions);
     return;
   }
   // opencode-family "Always" button — map to reply="always" via resolvePermissionEntry
