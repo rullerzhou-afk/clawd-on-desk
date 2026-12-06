@@ -148,6 +148,9 @@ Native interactions use the separate local `POST /codebuddy/interaction`:
    A confirmed plan rejection does not confirm its feedback prompt. Feedback
    is accepted only after a nonempty submit request ID and queued=false response;
    RPC errors, timeouts and disconnects stay unconfirmed and are not retried.
+   After feedback authorization returns, the bridge rechecks the exact owner
+   turn, connection, settled state and absence of inflight/pending work directly
+   before submission. A superseded or resumed turn cannot receive old feedback.
 4. Clawd validates the protocol, version, session/client/transcript/turn,
    current gates, and the submitted decision. A request-bound random token
    enables a second `interaction_check` immediately before native mutation.

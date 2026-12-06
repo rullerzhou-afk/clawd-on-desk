@@ -56,6 +56,7 @@ async function socketOwner(t, options = {}) {
     await new Promise(resolve => server.close(resolve));
   });
   return { calls, reads,
+    disconnect: () => { for (const socket of sockets) socket.destroy(); },
     send: frames => { for (const socket of sockets) socket.write(frames.map(frame => JSON.stringify(frame) + "\n").join("")); },
     connectFn: (endpoint, callbacks) => connectIdeBridge(endpoint, { ...callbacks, connect: () => {
       const socket = net.connect(server.address().port, "127.0.0.1"); clients.add(socket); socket.setNoDelay(true);
@@ -333,6 +334,65 @@ for (const outcome of ["error", "timeout", "disconnect", "queued", "missing-id",
     const prompts = owner.calls.filter(frame => frame.method === "prompt/submit");
     assert.equal(prompts.length, outcome === "plain-reject" ? 0 : 1);
     if (prompts.length) assert.equal(prompts[0].params.prompt, "Refine the plan");
+    assert.equal(requests.filter(body => body.interaction_result).length, 1);
+  });
+}
+
+for (const change of ["new-turn", "same-turn-inflight", "same-turn-pending", "same-turn-question", "disconnect", "authorization-denied", "stable"]) {
+  test(`IDE feedback rechecks ${change} after its second authorization`, async t => {
+    const next = change === "new-turn" ? { ...modelState, currentRequestId: "b".repeat(32) }
+      : change === "same-turn-inflight" ? { ...settledState, hasInflight: true }
+      : change === "same-turn-pending" ? { ...settledState, pendingPermissions: pendingStateFor("Bash").pendingPermissions }
+      : change === "same-turn-question" ? { ...settledState, pendingQuestion: pendingStateFor("AskUserQuestion").pendingQuestion }
+      : settledState;
+    const owner = await socketOwner(t, { snapshot: pendingStateFor("ExitPlanMode"), onRpc: (frame, socket) => {
+      if (frame.method === "prompt/submit") {
+        socket.write(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: { requestId: "b".repeat(32), queued: false } }) + "\n");
+        return false;
+      }
+      if (frame.method !== "permission/respond") return;
+      socket.write(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: {} }) + "\n"
+        + JSON.stringify(updateFrame(settledState)) + "\n");
+      return false;
+    } });
+    let checks = 0, closed = false, changedObserved = false, release;
+    const requests = [];
+    const result = await bridgeIdeNative({ session_id: sid, generation_id: turn, version: "2.188.1" }, {}, {
+      endpoint: { socket: "isolated-loopback-fixture", token: "fixture" }, port: 4444, waitMs: 120, pollMs: 5,
+      readInteraction: () => interactionFor("ExitPlanMode"),
+      connectFn: (endpoint, callbacks) => owner.connectFn(endpoint, {
+        onUpdate(value) {
+          callbacks.onUpdate(value);
+          if (checks === 2) { changedObserved = true; release?.(); }
+        },
+        onClose() { closed = true; callbacks.onClose(); release?.(); },
+      }),
+      requestFn: async (_origin, _route, options) => {
+        requests.push(options.body);
+        if (options.body.interaction_check) {
+          checks++;
+          if (checks === 2 && change !== "authorization-denied") {
+            await new Promise(resolve => {
+              release = resolve;
+              if (change === "disconnect") owner.disconnect();
+              else owner.send([updateFrame(next)]);
+            });
+          }
+          return { status: 200, headers: { "x-clawd-server": "clawd-on-desk" },
+            text: JSON.stringify({ authorized: checks !== 2 || change !== "authorization-denied" }) };
+        }
+        if (options.body.interaction_result) return { status: 204, text: "" };
+        return { status: 200, headers: { "x-clawd-server": "clawd-on-desk" }, text: JSON.stringify({
+          confirmation_token: "c".repeat(64), decision: { behavior: "deny", message: "Refine the plan" } }) };
+      },
+    });
+    assert.equal(checks, 2);
+    if (!["disconnect", "authorization-denied"].includes(change)) assert.equal(changedObserved, true, "the actual parser consumed the change before authorization returned");
+    if (change === "disconnect") assert.equal(closed, true);
+    const submitted = owner.calls.filter(frame => frame.method === "prompt/submit");
+    assert.equal(submitted.length, change === "stable" ? 1 : 0, "superseded feedback must never be sent");
+    assert.equal(result, change === "stable");
+    assert.equal(requests.at(-1).interaction_result, change === "stable" ? "accepted" : "unknown");
     assert.equal(requests.filter(body => body.interaction_result).length, 1);
   });
 }

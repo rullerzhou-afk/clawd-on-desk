@@ -386,3 +386,27 @@ failed and 99 skipped**. Electron verification and the zero-error/zero-warning
 asset audit passed. All seven modified source/test hashes matched their freeze;
 117 production files were unchanged. Ten earlier handoff files retained their
 hashes; its state route changed only for the reassessment call described above.
+
+## PR bot feedback: turn changes during feedback authorization
+
+The review of d8789dad found that state/turn checks before feedback
+authorization could become stale while that request awaited a response. Real
+socket parsing reproduced a new turn, same-turn inflight work and a pending
+approval arriving before authorization returned; all three still submitted
+the previous plan's feedback. The baseline six-case run retained those three
+expected failures.
+
+Feedback now shares one predicate before and immediately after authorization,
+requiring the original turn, a live connection, settled idle/completed state,
+no inflight work and no question/permission. Submission follows the second
+check without another await. Seven race controls cover those changes, a
+pending question, disconnect, denied authorization and a stable successful
+submission; each reports accepted/unknown correctly and sends feedback at most
+once. Focused checks passed **284/284**. This is real socket-contract evidence,
+with no desktop/model run or production configuration change.
+The frozen macOS full suite passed with **16,864 tests: 16,765 passed, zero
+failed and 99 skipped**. Electron verification and the zero-error/zero-warning
+asset audit passed; both source/test hashes matched their freeze and all 117
+production files stayed unchanged. This closes the observed local subscription
+race; the upstream conversation-only submit RPC does not offer an atomic
+generation-bound mutation guarantee.
