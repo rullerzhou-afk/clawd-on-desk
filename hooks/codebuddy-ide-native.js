@@ -103,14 +103,14 @@ function findIdeEndpoint(metadata, options = {}) {
   return findIdeEndpoints(metadata, options)[0] || null;
 }
 
-function connectIdeBridge(endpoint, { connect = net.connect, onUpdate = () => {} } = {}) {
+function connectIdeBridge(endpoint, { connect = net.connect, onUpdate = () => {}, onClose = () => {} } = {}) {
   return new Promise((resolve, reject) => {
     const socket = connect(endpoint.socket);
     socket.setEncoding("utf8");
     let sequence = 0, buffer = "", closed = false;
     const pending = new Map();
     const fail = error => {
-      closed = true;
+      if (!closed) { closed = true; try { onClose(); } catch {} }
       for (const waiter of pending.values()) { clearTimeout(waiter.timer); waiter.reject(error); }
       pending.clear();
     };
@@ -188,7 +188,7 @@ async function bridgeIdeNative(payload, metadata, { readInteraction, readRecords
   if (!readInteraction || !requestFn) return false;
   const candidates = endpoints || (endpoint ? [endpoint] : findIdeEndpoints(metadata));
   if (!candidates.length) return false;
-  let bridge, state, subscription;
+  let bridge, state, subscription, selectedUpdates;
   const ownerTurn = payload.generation_id;
   const controllers = new Set();
   const tasks = new Set();
@@ -197,27 +197,60 @@ async function bridgeIdeNative(payload, metadata, { readInteraction, readRecords
   let seenTurn = false;
   let idleSince = null;
   let previousState = "";
+  const validState = value => value && typeof value === "object" && !Array.isArray(value);
+  const validSubscription = value => typeof value === "string" && value.length > 0 && value.length <= 128;
+  const clearEarly = updates => { updates.early.clear(); updates.bytes = 0; };
+  const abandon = updates => { updates.active = false; updates.attaching = false; clearEarly(updates); };
   try {
-    const onUpdate = value => {
-      if (value?.conversationId === payload.session_id && value.subscriptionId === subscription) state = value.state;
-    };
     // A shared IDE main process can have several native-chat workers. Ask each
     // verified endpoint for the exact SID before subscribing or mutating it.
     for (const candidate of candidates) {
       let connection;
+      const updates = { active: true, attaching: false, subscription: null, early: new Map(), bytes: 0 };
+      const onUpdate = value => {
+        // Both state and messages notifications can carry state. Keep only
+        // that object, never message bodies, and isolate each connection.
+        if (!updates.active || value?.conversationId !== payload.session_id
+          || !validSubscription(value.subscriptionId) || !validState(value.state)) return;
+        if (updates.subscription) {
+          if (updates === selectedUpdates && value.subscriptionId === updates.subscription) state = value.state;
+          return;
+        }
+        if (!updates.attaching) return;
+        let bytes;
+        try { bytes = Buffer.byteLength(JSON.stringify(value.state), "utf8"); }
+        catch { abandon(updates); return; }
+        const old = updates.early.get(value.subscriptionId);
+        const total = updates.bytes + bytes - (old?.bytes || 0);
+        // Exceeding either bound cancels attachment rather than falling back
+        // to a snapshot that may predate a resolved or cancelled prompt.
+        if ((!old && updates.early.size >= 16) || total > MAX_BODY_BYTES) { abandon(updates); return; }
+        updates.early.set(value.subscriptionId, { state: value.state, bytes });
+        updates.bytes = total;
+      };
       try {
-        connection = await connectFn(candidate, { onUpdate });
+        connection = await connectFn(candidate, { onUpdate, onClose: () => abandon(updates) });
         const list = await connection.rpc("conversation/list", {});
-        if (list?.conversations?.some(item => item.conversationId === payload.session_id)) {
-          bridge = connection; break;
+        if (updates.active && !connection.closed && list?.conversations?.some(item => item.conversationId === payload.session_id)) {
+          bridge = connection; selectedUpdates = updates; break;
         }
       } catch {}
+      abandon(updates);
       if (connection && connection !== bridge) connection.close();
     }
     if (!bridge) return false;
+    selectedUpdates.attaching = true;
     const attached = await bridge.rpc("conversation/attach", { conversationId: payload.session_id });
-    if (attached?.snapshot?.conversationId !== payload.session_id || !attached.subscriptionId) return false;
+    if (!selectedUpdates.active || bridge.closed || attached?.snapshot?.conversationId !== payload.session_id
+      || !validSubscription(attached.subscriptionId) || !validState(attached.snapshot.state)) return false;
     subscription = attached.subscriptionId; state = attached.snapshot.state;
+    selectedUpdates.subscription = subscription; selectedUpdates.attaching = false;
+    // The socket parser can dispatch notifications from the attach reply's
+    // same read before this awaiting continuation installs the subscription.
+    // Latest includes settled/cancelled states and new turns, not just pending.
+    const early = selectedUpdates.early.get(subscription);
+    if (early) state = early.state;
+    clearEarly(selectedUpdates);
     trace?.({ stage: "attached", state });
     if (!port) port = await new Promise(resolve => discoverClawdPort({ timeoutMs: 200 }, resolve));
     if (!port) return false;
@@ -351,6 +384,7 @@ async function bridgeIdeNative(payload, metadata, { readInteraction, readRecords
   } catch { return false; }
   finally {
     for (const controller of controllers) controller.abort();
+    if (selectedUpdates) abandon(selectedUpdates);
     if (subscription && bridge && !bridge.closed) {
       try { await bridge.rpc("conversation/detach", { subscriptionId: subscription }); } catch {}
     }

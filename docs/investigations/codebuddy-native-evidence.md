@@ -317,3 +317,36 @@ the production source was unchanged by this test correction.
 The subsequent frozen full run passed with **16,823 tests: 16,724 passed,
 zero failed and 99 skipped**. The initial failing run remains part of the
 validation record; this rerun followed the documented test correction.
+
+## PR bot feedback: state notifications during IDE attachment
+
+The review of bbc4bb08 found that the socket parser may handle an attach reply
+and its following state notification before the awaiting consumer installs
+the subscription. A real loopback-socket reproduction wrote both frames
+together: question, plan and ordinary tool cases all saw zero interaction
+requests and zero transcript reads despite pending streamed state.
+
+The fix keeps latest early state per candidate connection and exact
+conversation/subscription, then applies it after validating the attach
+snapshot. Both state and messages notifications can carry valid state;
+message-only frames cannot erase it. Newer resolved/cancelled/new-turn states
+supersede stale pending snapshots. Unselected or disconnected callbacks cannot
+affect the selected connection. Early buffering is bounded by subscription
+count and aggregate state bytes; overflow or an unbounded value cancels
+attachment and clears the buffer instead of reviving an older snapshot.
+
+Real socket regressions cover both notification methods and all three pending
+types, latest terminal state, wrong identity/subscription, message-only frames,
+live updates, abandoned candidates, attachment failure/disconnect and buffer
+limits. The six original-race cases assert the reply and update share one
+actual parser read. Overflow controls put updates before the reply: a large
+single socket write may span reads and therefore does not itself prove an
+early-buffer condition. The initial overflow fixture failure is retained in
+the QA record; the corrected focused run passed **434/434**, and the final
+deterministic overflow control passed separately. No desktop or model was
+started; this is socket-contract validation on macOS, separate from historical
+Windows/Linux GUI acceptance.
+The frozen macOS full suite passed with **16,838 tests: 16,739 passed, zero
+failed and 99 skipped**. Electron verification passed and the asset audit
+reported zero errors and warnings. The previously frozen handoff files and
+117 production configuration/theme files retained their recorded hashes.

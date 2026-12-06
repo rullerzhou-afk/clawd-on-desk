@@ -139,6 +139,12 @@ Native interactions use the separate local `POST /codebuddy/interaction`:
    CodeBuddy application ancestor and each candidate's ancestry. It checks
    `conversation/list` for the exact session before attaching. Question IDs,
    text, options, and multi-select shape must agree with the transcript.
+   State notifications arriving during attachment are buffered per connection
+   and subscription; the latest matching state supersedes the attach snapshot.
+   Both state and messages frames may carry state, but message-only frames are
+   ignored and message bodies are not retained. Resolved, cancelled and new-turn
+   updates prevent stale pending choices. Failed/disconnected attachments and
+   bounded-buffer overflow discard the early state and leave decisions native.
 4. Clawd validates the protocol, version, session/client/transcript/turn,
    current gates, and the submitted decision. A request-bound random token
    enables a second `interaction_check` immediately before native mutation.
