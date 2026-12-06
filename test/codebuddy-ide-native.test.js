@@ -290,6 +290,53 @@ test("IDE disconnect still rejects pending RPCs when a close observer throws", a
   assert.equal(bridge.closed, true); assert.equal(closes, 1);
 });
 
+for (const outcome of ["error", "timeout", "disconnect", "queued", "missing-id", "blank-id", "wrong-id", "success", "plain-reject"]) {
+  test(`IDE plan feedback ${outcome} reports only its confirmed delivery and never retries`, async t => {
+    const owner = await socketOwner(t, { snapshot: pendingStateFor("ExitPlanMode"), onRpc: (frame, socket) => {
+      if (frame.method === "permission/respond") {
+        socket.write(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: {} }) + "\n"
+          + JSON.stringify(updateFrame(settledState)) + "\n");
+        return false;
+      }
+      if (frame.method !== "prompt/submit") return;
+      if (outcome === "timeout") return false;
+      if (outcome === "disconnect") { socket.destroy(); return false; }
+      const response = outcome === "error" ? { error: { code: -32000 } }
+        : { result: { ...(outcome === "missing-id" ? {} : { requestId: outcome === "blank-id" ? " "
+          : outcome === "wrong-id" ? 17 : "b".repeat(32) }), queued: outcome === "queued" } };
+      socket.write(JSON.stringify({ jsonrpc: "2.0", id: frame.id, ...response }) + "\n");
+      return false;
+    } });
+    const requests = [];
+    const result = await bridgeIdeNative({ session_id: sid, generation_id: turn, version: "2.188.1" }, {}, {
+      endpoint: { socket: "isolated-loopback-fixture", token: "fixture" }, port: 4444, waitMs: 120, pollMs: 5,
+      readInteraction: () => interactionFor("ExitPlanMode"),
+      connectFn: async (endpoint, callbacks) => {
+        const connection = await owner.connectFn(endpoint, callbacks), rpc = connection.rpc;
+        connection.rpc = (method, params, timeoutMs) => rpc(method, params, method === "prompt/submit" ? 30 : timeoutMs);
+        return connection;
+      },
+      requestFn: async (_origin, _route, options) => {
+        requests.push(options.body);
+        if (options.body.interaction_check) return { status: 200, headers: { "x-clawd-server": "clawd-on-desk" },
+          text: JSON.stringify({ authorized: true }) };
+        if (options.body.interaction_result) return { status: 204, text: "" };
+        return { status: 200, headers: { "x-clawd-server": "clawd-on-desk" }, text: JSON.stringify({
+          confirmation_token: "c".repeat(64), decision: { behavior: "deny",
+            ...(outcome === "plain-reject" ? {} : { message: "Refine the plan" }) } }) };
+      },
+    });
+    const accepted = ["success", "plain-reject"].includes(outcome);
+    assert.equal(requests.at(-1).interaction_result, accepted ? "accepted" : "unknown");
+    assert.equal(result, accepted);
+    assert.equal(owner.calls.filter(frame => frame.method === "permission/respond").length, 1);
+    const prompts = owner.calls.filter(frame => frame.method === "prompt/submit");
+    assert.equal(prompts.length, outcome === "plain-reject" ? 0 : 1);
+    if (prompts.length) assert.equal(prompts[0].params.prompt, "Refine the plan");
+    assert.equal(requests.filter(body => body.interaction_result).length, 1);
+  });
+}
+
 test("IDE question answers use native field IDs and tool completion, never replay an ACK", async () => {
   const interaction = { toolName: "AskUserQuestion", toolUseId: "call1", toolInput: {
     questions: [{ question: "Which?", options: [{ label: "中文", description: "Chinese" }] }] } };

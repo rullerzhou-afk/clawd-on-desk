@@ -11,6 +11,7 @@ const { codexProfileIdentity, resolveExtraCodexHookProfile } = require("./codex-
 const { normalizeOpencodeAttachUrl } = require("./opencode-attach-target");
 const {
   assessSessionAutomationIdentity,
+  assessCodebuddyStateUpdateIdentity,
 } = require("./session-automation-identity");
 const {
   CLAWD_SERVER_HEADER,
@@ -973,6 +974,16 @@ function handleStatePost(req, res, options) {
             profileId: trustedProfileId, hookSource, codebuddyClient, transcriptPath,
             agentPid: effectiveProcessMetadata.agentPid, host: effHost,
             wslDistro: effWslDistro, headless: effHeadless,
+          });
+        }
+        if (agentId === "codebuddy") {
+          sessionAutomationIdentity = assessCodebuddyStateUpdateIdentity({
+            assessment: sessionAutomationIdentity, data, session: existingSession, event, profileId: trustedProfileId,
+            agentPid: effectiveProcessMetadata.agentPid, sourcePid: effectiveProcessMetadata.sourcePid, replaceProcessMetadata,
+            processChainMode: processChainAssessment.mode,
+            authoritativeProcessAccepted: processChainAssessment.eligible && processChainResult?.status === "ok",
+            host: effHost, wslDistro: effWslDistro, headless: effHeadless,
+            isProcessAlive: pid => { try { (ctx.processKill || process.kill)(pid, 0); return true; } catch { return false; } },
           });
         }
         const duplicateCodebuddyStart = isDuplicateCodebuddyIdeStart(existingSession, event, {

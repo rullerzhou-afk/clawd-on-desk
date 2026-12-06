@@ -6,6 +6,7 @@ const assert = require("node:assert");
 const {
   ADAPTER_POLICY,
   assessSessionAutomationIdentity,
+  assessCodebuddyStateUpdateIdentity,
 } = require("../src/session-automation-identity");
 const {
   CODEX_PLACEHOLDER_SESSION_IDS,
@@ -28,6 +29,60 @@ const CODEX_LOCAL_CLI = Object.freeze({
   codexOriginator: "codex-tui",
   codexSource: "cli",
   agentPid: 1234,
+});
+
+describe("CodeBuddy partial state identity", () => {
+  const raw = "019f9c87-23a9-7d03-a7ac-c11e3270c3b8";
+  const transcript = require("node:path").join(require("node:os").tmpdir(), raw + ".jsonl");
+  const verified = assessSessionAutomationIdentity({ agentId: "codebuddy", channel: "state", rawSessionId: raw,
+    profileId: "local", hookSource: "codebuddy-hook", agentPid: 123, codebuddyClient: "CodeBuddyIDE", transcriptPath: transcript });
+  const session = { agentId: "codebuddy", profileId: "local", rawSessionId: raw, sourcePid: 456, agentPid: 123,
+    codebuddyClient: "CodeBuddyIDE", transcriptPath: transcript, sessionAutomationIdentity: verified };
+  const assessment = Object.freeze({ eligible: false, reason: "unknown-codebuddy-client" });
+  const options = { assessment, data: { agent_id: "codebuddy", hook_source: "codebuddy-hook", session_id: raw },
+    session, event: "PreToolUse", profileId: "local", agentPid: null, sourcePid: null, isProcessAlive: () => true };
+
+  it("merges only the same verified ordinary session and honors successful authoritative metadata", () => {
+    assert.deepStrictEqual(assessCodebuddyStateUpdateIdentity(options), verified);
+    assert.deepStrictEqual(assessCodebuddyStateUpdateIdentity({ ...options, replaceProcessMetadata: true,
+      agentPid: 123, sourcePid: 456 }), verified);
+    assert.deepStrictEqual(assessCodebuddyStateUpdateIdentity({ ...options, processChainMode: "b1a-authoritative",
+      authoritativeProcessAccepted: true, replaceProcessMetadata: true, agentPid: 123, sourcePid: 456 }), verified);
+    for (const patch of [{ replaceProcessMetadata: true }, { replaceProcessMetadata: true, agentPid: 123 },
+      { processChainMode: "b1a-authoritative", authoritativeProcessAccepted: false },
+      { replaceProcessMetadata: true, agentPid: 789, sourcePid: 456 }, { session: null },
+      { session: { ...session, sessionAutomationIdentity: { eligible: false } } },
+      { session: { ...session, agentPid: 789 } }, { event: "SessionStart" }, { event: "PermissionRequest" },
+      { event: "UserPromptSubmit" }, { event: "SessionEnd" }, { profileId: "ssh:fixture" },
+      { host: "remote" }, { wslDistro: "Ubuntu" }, { headless: true }]) {
+      assert.equal(assessCodebuddyStateUpdateIdentity({ ...options, ...patch }).eligible, false, JSON.stringify(patch));
+    }
+    assert.equal(assessCodebuddyStateUpdateIdentity({ ...options, isProcessAlive: () => false }).eligible, false);
+    for (const raw of [{ headless: "false" }, { host: 17 }, { wsl_distro: 17 }, { wsl_sourced: true }]) {
+      assert.equal(assessCodebuddyStateUpdateIdentity({ ...options, assessment: verified,
+        processChainMode: "b1a-authoritative", authoritativeProcessAccepted: true, replaceProcessMetadata: true,
+        agentPid: 123, sourcePid: 456, data: { ...options.data, ...raw } }).eligible, false);
+    }
+    for (const reason of ["nonlocal-codebuddy-identity", "untrusted-codebuddy-hook-source", "invalid-route-assessment",
+      "non-authoritative-codebuddy-session-id"]) {
+      const failed = { eligible: false, reason };
+      assert.equal(assessCodebuddyStateUpdateIdentity({ ...options, assessment: failed }), failed);
+    }
+  });
+
+  it("wire presence and explicit adapter identity cannot be overridden by sender flags", () => {
+    for (const patch of [{ agent_id: undefined }, { agent_id: "claude-code" }, { hook_source: "unknown" },
+      { session_id: "029f9c87-23a9-7d03-a7ac-c11e3270c3b8" }, { subagent_id: "child" }, { wsl_sourced: true },
+      { codebuddy_client: null }, { codebuddy_client: "" }, { transcript_path: null }, { agent_pid: null },
+      { source_pid: 0 }, { agent_pid: 123, cursor_pid: "123" }]) {
+      const data = { ...options.data, ...patch, codebuddy_field_presence: { codebuddy_client: false },
+        sessionAutomationIdentity: verified };
+      assert.equal(assessCodebuddyStateUpdateIdentity({ ...options, data }).eligible, false, JSON.stringify(patch));
+    }
+    assert.equal(assessCodebuddyStateUpdateIdentity({ ...options, data: { ...options.data,
+      codebuddy_client: "CLI", transcript_path: transcript, agent_pid: 123 }, assessment: verified }), verified,
+      "complete state packets keep their original assessment; no partial merge grants fresh authority");
+  });
 });
 
 describe("session automation identity", () => {

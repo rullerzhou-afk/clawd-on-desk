@@ -145,6 +145,9 @@ Native interactions use the separate local `POST /codebuddy/interaction`:
    ignored and message bodies are not retained. Resolved, cancelled and new-turn
    updates prevent stale pending choices. Failed/disconnected attachments and
    bounded-buffer overflow discard the early state and leave decisions native.
+   A confirmed plan rejection does not confirm its feedback prompt. Feedback
+   is accepted only after a nonempty submit request ID and queued=false response;
+   RPC errors, timeouts and disconnects stay unconfirmed and are not retried.
 4. Clawd validates the protocol, version, session/client/transcript/turn,
    current gates, and the submitted decision. A request-bound random token
    enables a second `interaction_check` immediately before native mutation.
@@ -175,6 +178,12 @@ the claim's existing process-identity batch. The reservation remains pinned
 to the original runtime and observed hook/agent/source births. This is a
 correlation/liveness check within the existing loopback boundary, not a
 credential; it does not bypass native session/endpoint or decision gates.
+Ordinary tool/Stop updates may omit client, transcript or process fields. Only
+the same previously verified local live session can supply those missing
+identity facts; explicit invalid fields and real identity/lifecycle changes
+remain fail-closed. Windows authoritative mode also needs the current accepted
+request and successful process result. Partial activity preserves explicit off
+or auto-tools settings and pending confirmation instead of clearing them.
 Dead, malformed or partially published claims and orphaned ready files are
 not automatically reclaimed for that same turn. That turn can therefore
 remain in native CodeBuddy after an interrupted handoff; a new generation or

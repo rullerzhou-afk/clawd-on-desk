@@ -102,6 +102,50 @@ function matchesCodebuddySessionIdentity(session, assessment) {
     && session.transcriptPath === assessment.transcriptPath);
 }
 
+function assessCodebuddyStateUpdateIdentity({ assessment, data, session, event, profileId,
+  agentPid, sourcePid, replaceProcessMetadata, processChainMode, authoritativeProcessAccepted,
+  host, wslDistro, headless, isProcessAlive } = {}) {
+  if (!["PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "Notification", "PreCompact"].includes(event)) return assessment;
+  const pidFields = ["agent_pid", "claude_pid", "cursor_pid"].filter(key => Object.hasOwn(data, key));
+  if (pidFields.some(key => !Number.isSafeInteger(data[key]) || data[key] <= 0)
+    || (Object.hasOwn(data, "source_pid") && (!Number.isSafeInteger(data.source_pid) || data.source_pid <= 0))) {
+    return result(false, "invalid-codebuddy-process-identity");
+  }
+  // Presence is checked on the original route-owned wire object. Normalized
+  // null/empty fields must never be confused with genuinely omitted metadata.
+  const clientMissing = !Object.hasOwn(data, "codebuddy_client");
+  const transcriptMissing = !Object.hasOwn(data, "transcript_path");
+  const pidMissing = pidFields.length === 0;
+  if ((clientMissing || transcriptMissing || pidMissing)
+    && (data.headless || data.host || data.wsl_distro || data.wsl_sourced === true)) {
+    return result(false, "nonlocal-codebuddy-identity");
+  }
+  if ((!clientMissing && !["CLI", "CodeBuddyIDE"].includes(data.codebuddy_client))
+    || (!transcriptMissing && (typeof data.transcript_path !== "string" || !path.isAbsolute(data.transcript_path)
+      || path.basename(data.transcript_path) !== data.session_id + ".jsonl"
+      || /[\u0000-\u001f\u007f]/.test(data.transcript_path)))) return result(false, "invalid-codebuddy-state-metadata");
+  if (!clientMissing && !transcriptMissing && !pidMissing) return assessment;
+  if (processChainMode === "b1a-authoritative" && authoritativeProcessAccepted !== true) return assessment;
+  if (assessment?.eligible !== true && !["unknown-codebuddy-client", "missing-codebuddy-transcript-identity",
+    "missing-codebuddy-process-lifecycle"].includes(assessment?.reason)) return assessment;
+  if (data.agent_id !== "codebuddy" || data.hook_source !== "codebuddy-hook"
+    || data.subagent_id || data.subagent_type || data.subagentId || data.subagentType
+    || !session || data.session_id !== session.rawSessionId
+    || profileId !== "local" || host || wslDistro || headless
+    || !matchesCodebuddySessionIdentity(session, session.sessionAutomationIdentity)) return assessment;
+  const currentAgentPid = replaceProcessMetadata || !pidMissing ? agentPid : session.agentPid;
+  const currentSourcePid = replaceProcessMetadata || Object.hasOwn(data, "source_pid") ? sourcePid : session.sourcePid;
+  if (currentAgentPid !== session.agentPid || currentSourcePid !== session.sourcePid) return assessment;
+  try {
+    if (typeof isProcessAlive !== "function" || !isProcessAlive(currentAgentPid)
+      || (currentSourcePid && !isProcessAlive(currentSourcePid))) return result(false, "codebuddy-process-exit");
+  } catch { return result(false, "codebuddy-process-exit"); }
+  return assessSessionAutomationIdentity({ agentId: "codebuddy", channel: "state", event,
+    rawSessionId: data.session_id, profileId, hookSource: data.hook_source, agentPid: currentAgentPid,
+    codebuddyClient: clientMissing ? session.codebuddyClient : data.codebuddy_client,
+    transcriptPath: transcriptMissing ? session.transcriptPath : data.transcript_path, host, wslDistro, headless });
+}
+
 function assessCodebuddyIdentity({ channel, rawSessionId, profileId, hookSource, agentPid,
   codebuddyClient, transcriptPath, host, wslDistro, headless, session }) {
   if (profileId !== "local" || host || wslDistro || headless) return result(false, "nonlocal-codebuddy-identity");
@@ -231,5 +275,6 @@ function assessSessionAutomationIdentity({
 module.exports = {
   ADAPTER_POLICY,
   assessSessionAutomationIdentity,
+  assessCodebuddyStateUpdateIdentity,
   matchesCodebuddySessionIdentity,
 };

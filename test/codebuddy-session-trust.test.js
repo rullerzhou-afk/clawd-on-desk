@@ -6,10 +6,28 @@ const path = require("node:path");
 const os = require("node:os");
 const Module = require("node:module");
 const { spawn } = require("node:child_process");
-const { once } = require("node:events");
+const { once, EventEmitter } = require("node:events");
+class TrustTestWindow extends EventEmitter {
+  constructor() {
+    super(); this.destroyed = false; this.visible = false;
+    this.webContents = new EventEmitter(); this.webContents.send = () => {};
+    this.webContents.isDestroyed = () => this.destroyed;
+  }
+  static fromWebContents(sender) { return sender.__window; }
+  isDestroyed() { return this.destroyed; }
+  isVisible() { return this.visible; }
+  setAlwaysOnTop() {}
+  setSkipTaskbar() {}
+  setBounds(bounds) { this.bounds = bounds; }
+  getBounds() { return this.bounds; }
+  loadFile() {}
+  showInactive() { this.visible = true; }
+  hide() { this.visible = false; }
+  destroy() { if (!this.destroyed) { this.destroyed = true; this.emit("closed"); } }
+}
 const originalLoad = Module._load;
 Module._load = function(name) {
-  if (name === "electron") return { BrowserWindow: { fromWebContents: sender => sender.__window },
+  if (name === "electron") return { BrowserWindow: TrustTestWindow,
     globalShortcut: { register: () => true, unregister() {}, isRegistered: () => false } };
   return originalLoad.apply(this, arguments);
 };
@@ -72,6 +90,132 @@ async function ownedCarrier(t) {
   });
   return child;
 }
+
+async function liveStateTrustHarness(t, { mode = "off", client = "CodeBuddyIDE",
+  warning = async () => ({ confirmed: true }) } = {}) {
+  loader.init(path.join(__dirname, "../src"));
+  const lifecycle = [], store = createSessionAutomationStore();
+  let coordinator;
+  const ctx = { theme: loader.loadTheme("clawd"), t: createTranslator(() => "en"), lang: "en", pendingPermissions: [],
+    playSound() {}, sendToRenderer() {}, sendToHitWin() {}, syncHitWin() {}, buildContextMenu() {}, buildTrayMenu() {},
+    onSessionAutomationLifecycleEnd(event) { lifecycle.push(event); coordinator.onSessionLifecycleEnd(event); } };
+  const state = initState(ctx);
+  const h = await createPermissionIngressHarness({ render: true, ctxOverrides: { sessions: state.sessions, theme: ctx.theme, t: ctx.t,
+    updateSession: state.updateSession, setState: state.setState, STATE_SVGS: state.STATE_SVGS,
+    getEffectivePermissionAutomationMode: entry => coordinator.getEffectiveMode(entry),
+    hasSessionAutomationOverride: entry => !!coordinator.getRecordForEntry(entry),
+  } });
+  ctx.pendingPermissions = h.permission.pendingPermissions;
+  ctx.resolvePermissionEntry = h.permission.resolvePermissionEntry;
+  coordinator = createSessionAutomationCoordinator({ store, getSession: id => state.sessions.get(id),
+    listPending: () => h.permission.pendingPermissions, getGlobalMode: () => "unattended",
+    canAutoResolvePendingPermission: h.permission.canAutoResolvePendingPermission,
+    resolvePermissionEntry: h.permission.resolvePermissionEntry, showWarning: warning,
+  });
+  t.after(async () => { state.cleanup(); await h.close(); });
+  const packet = { agent_id: "codebuddy", hook_source: "codebuddy-hook", session_id: sid,
+    codebuddy_client: client, transcript_path: transcript(sid), source_pid: process.pid, agent_pid: process.pid,
+    pid_chain: [process.pid], cwd: os.tmpdir() };
+  const send = async (event, patch = {}, omitted = []) => {
+    const body = { ...packet, state: event === "Stop" ? "idle" : "working", event, ...patch };
+    for (const key of omitted) delete body[key];
+    const response = await postPermission(h.port, body, {}, "/state").response;
+    assert.equal(response.status, 200);
+  };
+  const request = () => postPermission(h.port, { session_id: sid, client, transcript_path: transcript(sid),
+    tool_name: "Write", tool_input: { file_path: "isolated-fixture.txt", content: "fixture" } },
+    { "X-Clawd-Agent-Id": "codebuddy" }, "/permission/clawd-on-desk");
+  await send("UserPromptSubmit");
+  assert.equal((await coordinator.setSessionAutomationOverride({ sessionId: canonical(sid), mode })).status, "applied");
+  return { h, state, store, coordinator, lifecycle, packet, send, request };
+}
+
+for (const client of ["CLI", "CodeBuddyIDE"]) {
+  test(`partial ${client} tool state cannot remove an explicit off before the next HTTP Write`, async t => {
+    const h = await liveStateTrustHarness(t, { client });
+    const before = h.state.sessions.get(canonical(sid));
+    await h.send("PreToolUse", { cwd: path.join(os.tmpdir(), "new-object") }, ["codebuddy_client"]);
+    assert.notEqual(h.state.sessions.get(canonical(sid)), before);
+    const request = h.request();
+    await waitUntil(() => request.settled || (h.h.shown.length === 1 && h.h.permission.pendingPermissions.length === 1),
+      "next Write must complete or reach its manual card");
+    t.diagnostic(`partial state store mode=${h.store.list()[0]?.mode}, lifecycle=${h.lifecycle.length}, Write settled=${request.settled}`);
+    assert.equal(request.settled, false, "global unattended cannot allow a session explicitly set to off");
+    assert.equal(h.store.list()[0]?.mode, "off", "partial activity preserves the user's stricter override");
+    assert.equal(h.lifecycle.length, 0);
+    assert.equal(h.coordinator.getEffectiveMode(h.h.permission.pendingPermissions[0]), "off");
+    h.h.permission.resolvePermissionEntry(h.h.permission.pendingPermissions[0], "no-decision");
+    await request.response;
+  });
+}
+
+test("ordinary partial CodeBuddy updates preserve off and auto-tools for every omitted metadata combination", async t => {
+  const keys = ["codebuddy_client", "transcript_path", "agent_pid"];
+  for (const mode of ["off", "auto-tools"]) {
+    const h = await liveStateTrustHarness(t, { mode });
+    const grant = h.store.list()[0].grantId;
+    for (let mask = 1; mask < 8; mask++) {
+      const omitted = keys.filter((_key, index) => mask & (1 << index));
+      const event = mask % 2 ? "PostToolUse" : "Stop";
+      await h.send(event, {}, omitted);
+      const current = h.state.sessions.get(canonical(sid));
+      assert.equal(current.sessionAutomationIdentity.eligible, true, mode + " / " + omitted);
+      assert.equal(h.store.list()[0]?.mode, mode); assert.equal(h.store.list()[0]?.grantId, grant);
+      assert.equal(h.lifecycle.length, 0);
+    }
+  }
+});
+
+test("explicit invalid CodeBuddy state fields cannot inherit verified metadata", async t => {
+  const patches = [{ codebuddy_client: null }, { codebuddy_client: "" }, { codebuddy_client: " " },
+    { codebuddy_client: 17 }, { codebuddy_client: "unsupported" }, { transcript_path: null }, { transcript_path: "" },
+    { transcript_path: 17 }, { transcript_path: "relative.jsonl" }, { agent_pid: null }, { agent_pid: "" },
+    { agent_pid: String(process.pid) }, { agent_pid: 0 }, { agent_pid: 1.5 }, { source_pid: null }, { source_pid: "" }];
+  for (const patch of patches) {
+    const h = await liveStateTrustHarness(t);
+    await h.send("PreToolUse", patch);
+    assert.equal(h.store.list().length, 0, JSON.stringify(patch));
+    assert.equal(h.state.sessions.get(canonical(sid)).sessionAutomationIdentity.eligible, false, JSON.stringify(patch));
+    assert.equal(h.lifecycle.length, 1, JSON.stringify(patch));
+  }
+});
+
+test("partial updates keep pending Dashboard confirmation while explicit identity changes cancel it", async t => {
+  for (const boundary of [null, { codebuddy_client: "CLI" }, { transcript_path: path.join(os.tmpdir(), "other-source", sid + ".jsonl") },
+    { agent_pid: process.ppid }, { source_pid: process.ppid }, { host: "remote" }, { wsl_distro: "Ubuntu" }, { headless: true }]) {
+    let release;
+    const h = await liveStateTrustHarness(t, { warning: () => new Promise(resolve => { release = resolve; }) });
+    const granting = h.coordinator.setSessionAutomationOverride({ sessionId: canonical(sid), mode: "auto-tools" });
+    await h.send("PreToolUse", boundary || {}, boundary ? [] : ["codebuddy_client", "transcript_path", "agent_pid"]);
+    release({ confirmed: true });
+    assert.equal((await granting).status, boundary ? "unavailable" : "applied", JSON.stringify(boundary));
+    assert.equal(h.store.list()[0]?.mode, boundary ? undefined : "auto-tools");
+  }
+});
+
+test("partial state cannot initialize authority for a fresh session and transient permission keeps off", async t => {
+  const h = await liveStateTrustHarness(t);
+  await h.send("PreToolUse", { session_id: otherSid }, ["codebuddy_client", "transcript_path", "agent_pid"]);
+  assert.equal(h.state.sessions.get(canonical(otherSid)).sessionAutomationIdentity.eligible, false);
+  assert.equal(h.store.list()[0]?.mode, "off", "a sibling cannot clear the original session's override");
+  await h.send("PermissionRequest", {}, ["codebuddy_client", "transcript_path", "agent_pid"]);
+  assert.equal(h.store.list()[0]?.mode, "off"); assert.equal(h.lifecycle.length, 0);
+  await h.send("PostToolUse", {}, ["codebuddy_client", "transcript_path", "agent_pid"]);
+  assert.equal(h.store.list()[0]?.mode, "off"); assert.equal(h.lifecycle.length, 0);
+  const request = h.request();
+  await waitUntil(() => request.settled || h.h.permission.pendingPermissions.length === 1, "transient follow-up permission should arrive");
+  assert.equal(h.coordinator.getEffectiveMode(h.h.permission.pendingPermissions[0]), "off");
+  h.h.permission.resolvePermissionEntry(h.h.permission.pendingPermissions[0], "no-decision"); await request.response;
+});
+
+test("partial raw WSL and nonboolean headless state cannot regain local authority", async t => {
+  for (const patch of [{ wsl_sourced: true }, { headless: "false" }]) {
+    const h = await liveStateTrustHarness(t);
+    await h.send("PreToolUse", patch, ["codebuddy_client"]);
+    assert.equal(h.state.sessions.get(canonical(sid)).sessionAutomationIdentity.eligible, false, JSON.stringify(patch));
+    assert.equal(h.store.list().length, 0); assert.equal(h.lifecycle.length, 1);
+  }
+});
 
 test("Dashboard warning cannot authorize the same CodeBuddy SID after replacement by another live process", async t => {
   const first = await ownedCarrier(t), replacement = await ownedCarrier(t);

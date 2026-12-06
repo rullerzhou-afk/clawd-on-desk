@@ -349,13 +349,16 @@ async function bridgeIdeNative(payload, metadata, { readInteraction, readRecords
               await new Promise(resolve => setTimeout(resolve, 100));
             }
             if (accepted && decision.message) {
+              // Rejection only confirms the first stage. Feedback delivery
+              // stays unknown until prompt/submit returns a verified receipt.
+              accepted = false;
               for (let index = 0; index < 30 && (state?.hasInflight === true
                 || !["idle", "completed"].includes(state?.activityState)); index++) await new Promise(resolve => setTimeout(resolve, 100));
               if (state?.hasInflight === true || !["idle", "completed"].includes(state?.activityState)
                 || state.currentRequestId?.replace(/-/g, "") !== ownerTurn || bridge.closed) { accepted = false; return; }
               if (!await authorizeNativeDecision(port, body, confirmation, requestFn)) { accepted = false; return; }
               const response = await bridge.rpc("prompt/submit", { conversationId: payload.session_id, prompt: decision.message });
-              accepted = typeof response?.requestId === "string" && response.queued === false;
+              accepted = typeof response?.requestId === "string" && response.requestId.trim().length > 0 && response.queued === false;
             }
             acted = acted || accepted;
           } catch {}

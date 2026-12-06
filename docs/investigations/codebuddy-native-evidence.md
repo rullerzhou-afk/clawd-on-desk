@@ -350,3 +350,39 @@ The frozen macOS full suite passed with **16,838 tests: 16,739 passed, zero
 failed and 99 skipped**. Electron verification passed and the asset audit
 reported zero errors and warnings. The previously frozen handoff files and
 117 production configuration/theme files retained their recorded hashes.
+
+## PR bot feedback: partial session state and plan feedback receipts
+
+The review of 94188c39 identified two separate failures. Real HTTP state and
+permission routing, the actual automation owner/coordinator/store and mock
+windows reproduced an off setting being removed by a same-PID tool update
+without client metadata, then a Write being automatically allowed under global
+unattended mode. Both CLI and IDE cases failed the expected manual guard. A
+real socket plan consumer also reported accepted after a confirmed rejection
+when feedback submission failed with an RPC error, timeout or disconnect.
+
+The state route now reassesses only ordinary updates against the same already
+verified local live canonical identity, using original wire field presence to
+distinguish omitted client/transcript/PID from explicit empty or invalid data.
+Windows authoritative mode additionally requires the current accepted request
+and successful resolver result; missing/stale headers cannot borrow an old PID.
+Raw remote/WSL/headless indicators stay ineligible even if normalized metadata
+drops them. The state lifecycle invalidation logic is unchanged: real process,
+source, client, transcript or lifecycle changes still revoke authority.
+
+IDE feedback clears acceptance before waiting, reauthorization and submission.
+Only a nonempty request ID with queued=false confirms feedback delivery.
+Failure remains unknown with one submission at most; plain rejection without
+feedback still acknowledges its own confirmed result.
+
+Focused checks passed **302/302**; after tightening raw nonlocal inputs, the
+identity/state-route checks passed **185/185**. These include every omitted-field
+combination, off/auto-tools preservation, pending Dashboard confirmation,
+explicit invalid values, different identities, transient/sibling controls,
+current authoritative success/failure, and real socket feedback outcomes.
+No desktop, model or production configuration was changed.
+The frozen macOS full suite passed with **16,857 tests: 16,758 passed, zero
+failed and 99 skipped**. Electron verification and the zero-error/zero-warning
+asset audit passed. All seven modified source/test hashes matched their freeze;
+117 production files were unchanged. Ten earlier handoff files retained their
+hashes; its state route changed only for the reassessment call described above.

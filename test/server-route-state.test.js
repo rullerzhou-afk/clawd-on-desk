@@ -3604,6 +3604,43 @@ describe("server-route-state Windows B1a process metadata", () => {
     }
   });
 
+  it("partial CodeBuddy authoritative state requires current valid headers and a successful process result", async () => {
+    const raw = "019f9c87-23a9-7d03-a7ac-c11e3270c3b8";
+    const transcriptPath = path.join(os.tmpdir(), raw + ".jsonl");
+    const assessment = require("../src/session-automation-identity").assessSessionAutomationIdentity({
+      agentId: "codebuddy", channel: "state", rawSessionId: raw, hookSource: "codebuddy-hook",
+      codebuddyClient: "CodeBuddyIDE", transcriptPath, agentPid: process.pid });
+    const current = { agentId: "codebuddy", profileId: "local", rawSessionId: raw, agentPid: process.pid,
+      sourcePid: process.pid, codebuddyClient: "CodeBuddyIDE", transcriptPath, sessionAutomationIdentity: assessment };
+    const body = { state: "working", event: "PreToolUse", agent_id: "codebuddy", session_id: raw, hook_source: "codebuddy-hook" };
+    const cases = [{ headers: {}, expected: false, calls: 0 },
+      { headers: { [CLAWD_HOOK_PID_HEADER.toLowerCase()]: "4321" }, expected: false, calls: 0 },
+      { headers: { ...headers, [CLAWD_PROCESS_INSTANCE_HEADER.toLowerCase()]: "old-instance" }, expected: false, calls: 0 },
+      { headers: { ...headers, [CLAWD_HOOK_PID_HEADER.toLowerCase()]: "invalid" }, expected: false, calls: 0 },
+      { headers, result: { status: "unavailable" }, expected: false, calls: 1 },
+      { headers, result: { status: "ok", agentPid: process.pid, sourcePid: process.pid, pidChain: [process.pid] }, expected: true, calls: 1 }];
+    for (const entry of cases) {
+      let calls = 0;
+      const response = await callStatePost(JSON.stringify({ ...body, ...(entry.patch || {}) }), { headers: entry.headers,
+        ctx: { sessions: new Map([[localSessionKey(raw), current]]) }, options: {
+          isWinHost: true, windowsProcessChainRuntime: runtime("codebuddy", "b1a-authoritative"),
+          resolveWindowsProcessMetadata: () => { calls++; return entry.result; },
+        } });
+      assert.equal(response.calls.updateSession[0][3].sessionAutomationIdentity.eligible, entry.expected, JSON.stringify(entry));
+      assert.equal(calls, entry.calls);
+    }
+    for (const patch of [{ headless: "false" }, { host: 17 }, { wsl_distro: 17 }, { wsl_sourced: true }]) {
+      let calls = 0;
+      const response = await callStatePost(JSON.stringify({ ...body, ...patch }), { headers,
+        ctx: { sessions: new Map([[localSessionKey(raw), current]]) }, options: {
+          isWinHost: true, windowsProcessChainRuntime: runtime("codebuddy", "b1a-authoritative"),
+          resolveWindowsProcessMetadata: () => { calls++; return { status: "ok", agentPid: process.pid, sourcePid: process.pid, pidChain: [process.pid] }; },
+        } });
+      assert.equal(response.calls.updateSession[0][3].sessionAutomationIdentity.eligible, false, JSON.stringify(patch));
+      if (patch.headless || patch.host || patch.wsl_distro) assert.equal(calls, 1);
+    }
+  });
+
   it("resolves every interleaved Kiro default event from its own hook PID", async () => {
     const resolverCalls = [];
     const resolver = ({ agentId, hookPid }) => {
