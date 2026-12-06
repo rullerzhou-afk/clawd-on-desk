@@ -38,7 +38,10 @@ make a choice on behalf of the user in those cases.
 Native compatibility is checked using the **hook runtime version**, which is
 different from the IDE's displayed application version. The current reviewed
 contracts accept runtime `2.188.x` from `2.188.1` and `2.189.x` from `2.189.0`.
-Unknown versions keep using CodeBuddy's native controls; tracking continues.
+The frozen source also accepts exactly `2.185.0` with the
+`CodeBuddyIDE` client marker after private native-contract checks. That
+exception does not accept a CLI or another `2.185` patch. Unknown versions
+keep using CodeBuddy's native controls; tracking continues.
 
 | Feature | Local CLI | Local IDE | Remote SSH / WSL |
 | --- | --- | --- | --- |
@@ -53,11 +56,49 @@ The native IDE tool bridge currently accepts `Bash`, `PowerShell`, `Read`,
 the existing HTTP approval adapter retains its own tool policy. Native
 questions/plans do not travel over legacy Telegram/Feishu actionable cards.
 
-macOS real-consumer validation covers CLI and IDE questions, plans, feedback,
-and tool trust through visible Electron controls. Windows named-pipe and
-same-app sibling discovery have contract coverage, but no native Windows
-real-consumer validation in this change. Linux native interaction has no
-real-consumer validation either. The experimental Windows
+Real-consumer validation is recorded by carrier and platform:
+
+| Carrier / platform | Observed runtime | Verification |
+| --- | --- | --- |
+| macOS CLI | `2.189.0` | Questions, plan approval/feedback, tool trust and uncertain receipts through visible Electron controls. |
+| macOS IDE | `2.188.1` | Questions, plan approval/feedback and tool trust through the real conversation bridge and visible Electron controls. |
+| Windows CLI | `2.189.0` | Core native interactions through ConPTY and visible Electron controls in the interactive desktop session; the detached worker continues after its command hook exits. |
+| Linux CLI | `2.189.0` | Five visible core cases, DND/opt-out/handoff and lifecycle cleanup, plus remote state/ordinary HTTP approval regression. Old CLI `2.146.0` retains its native question. |
+| Windows IDE, earlier runtime | Exact `2.185.0` IDE client | Reviewed client-specific exception: private first/follow-up questions, plan approval/feedback, native Allow/Deny, trust and app-exit checks passed. |
+| Windows IDE, UserCN app `5.0.0.45672353` | Hook `2.188.1` | The installed build's private profile passed frozen-source concurrent-hook question, plan feedback and trust/app-exit checks. Answers/feedback reached subsequent model requests; normal owned-app close left zero cards, grants and claims. |
+| Linux IDE | Official app `4.12.0.37847260` | This package lacks the reviewed conversation bridge. Private startup did not complete authentication/webview readiness, and no hook runtime was measured; native interactions remain unverified. |
+
+Linux terminal navigation was not verified: a bounded owned-window probe did
+not establish a session in its state owner and never called the focus owner.
+The Linux remote checks used private forwarding and nonce ingress; they do not
+establish remote native support or a newly deployed production SSH tunnel.
+See the [Linux validation record](../investigations/codebuddy-native-linux-evidence.md)
+for its case matrix, source hashes and full-suite environment failures.
+
+The Windows UserCN app reports outer version `5.0.0.45672353` (commit
+`8b8ba8e6`); its hook actually reports `2.188.1`. The new-package tests
+used the frozen production source and an isolated profile in the interactive
+desktop session. The runtime fits the original reviewed family and required
+no additional version-gate change. These selected new-package regressions
+do not mean every earlier IDE case was repeated on that build.
+
+A separately authorized Windows live check reused the default signed-in
+UserCN profile with `hy4flash`, `craft` mode and default permissions. One
+read-only prompt produced a real response with zero tools. One navigation
+attempt opened only that new conversation through the existing URL owner
+and a separately verified live-app ancestry fallback; native readback and
+the selected UI tab confirmed the conversation, reply and model.
+
+The live fixture's initial runtime reader did not supply hook PID metadata.
+Its incomplete first report was retained, and the navigation fallback did
+not modify canonical PID fields. This verifies the URL fallback for that
+conversation, not a complete live hook-PID navigation path. Real Windows
+SessionEnd delivery and normal CLI exit UI remain unverified; controlled
+CLI termination and normal owned-app close are separate evidence. See the
+[Windows validation record](../investigations/codebuddy-native-windows-evidence.md)
+for the deterministic matrix, installation, live check and remaining limits.
+
+The experimental Windows
 `b1a-authoritative` command-hook mode does not start the IDE native worker when
 hook-side PID metadata is absent; it fails closed without a legacy process
 snapshot. Default `legacy` mode retains the implemented native path.
@@ -72,7 +113,12 @@ same-user loopback trust boundary, not authentication.
 Native interactions use the separate local `POST /codebuddy/interaction`:
 
 1. The command hook emits state and `{}`. A bounded independent worker waits
-   for native choices; the hook itself does not remain blocked.
+   for native choices; the hook itself does not remain blocked. The worker is
+   detached on every platform so it can continue after the hook exits, and
+   retains its own bounded deadline and native/session cleanup.
+   IDE `SessionStart` may start the worker from its fresh observed PID chain
+   even when the first prompt's cache has no usable PID. `UserPromptSubmit`
+   remains cache-only; this does not add a prompt-time process snapshot.
 2. CLI discovery uses the exact hook transcript and generation, plus the
    loopback service's exact live session ID. Replay is an offline hydrated copy
    and `writerOccupied` is not pending evidence. A short ACP connection calls
@@ -91,6 +137,17 @@ Native interactions use the separate local `POST /codebuddy/interaction`:
    the exact completed question/answer pairs. A socket ACK alone is insufficient.
    Unknown delivery disables all decision controls and never retries.
 
+IDE worker ownership uses a private claim keyed by client, exact session,
+transcript and generation, under the current runtime owner's PID/start
+identity, port and instance namespace. Concurrent Start/prompt hooks may
+reserve only one worker. A guarded reservation-to-worker handoff publishes a
+separate ready acknowledgement; the parent consumes only its own worker's
+acknowledgement. The worker releases only its role-bound claim when it exits.
+Dead, malformed or partially published claims and orphaned ready files are
+not automatically reclaimed for that same turn. That turn can therefore
+remain in native CodeBuddy after an interrupted handoff; a new generation or
+runtime has a separate namespace. This conservative fallback is intentional.
+
 Plan feedback is a two-step native action. CLI rejection must finish and be
 persisted before one exact live-session `/reply` sends the feedback. IDE
 rejection must settle the subscribed turn and remove the pending request before
@@ -99,12 +156,16 @@ The old run's steer buffer is not a reliable feedback channel.
 
 Native cards have dedicated lifecycle cleanup. Exact same-turn tool results or
 Stop close an unsubmitted card answered in CodeBuddy; submitted cards survive
-those events until their receipt or bounded delivery timeout. A new prompt,
-session restart/end, identity change, or gate change revokes further commit.
+those events until their receipt or bounded delivery timeout. A late IDE
+`SessionStart` with the exact same live session/client/transcript/generation/PID
+identity preserves the pending card, delivery receipt and generation history.
+A new prompt, new-generation Start, session end, identity change, or gate
+change revokes further commit.
 Late terminal events from a known superseded local generation cannot retract
 a new card or replace its current turn. A previously unseen generation is
 accepted even when its prompt hook was lost; a bounded private history tracks
-superseded generations and is cleared on SessionStart. An IDE row may remain until the existing
+superseded generations and resets when the session identity is rebuilt. A
+duplicate live IDE Start does not reset it. An IDE row may remain until the existing
 session timeout after its worker exits, but its trust is revoked immediately
 and cannot be consumed by a dead process.
 
@@ -118,3 +179,10 @@ follow-up model observations, and cleanup separately from unit results.
 Raw IDE/harness logs may contain private account or project data; they are not
 repository or PR attachments. See the sanitized
 [validation record](../investigations/codebuddy-native-evidence.md).
+
+Use the normal runtime owner to publish private discovery files, and record
+the Windows session ID or existing Linux display. A Session 0 ConPTY run does
+not prove visible desktop behavior. Test session trust through the real
+permission owner: one card and confirmation must yield two real tool results,
+with the second tool approved without another card. Track native receipt and
+cleanup separately from successful HTTP/IPC calls.

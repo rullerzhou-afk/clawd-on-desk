@@ -32,9 +32,10 @@ tests cover exact native option/answer schemas, unknown ACP protocol rejection,
 live PID checks, two-step trust, destructive reminder holds, external-review
 downgrades, and existing HTTP fallback behavior.
 
-Windows/Linux native real-consumer checks and Remote SSH/WSL native interaction
-are not claimed by this evidence. The source branch is based on upstream main
-and does not deploy the implementation into the user's installed Clawd.
+The macOS results above remain the original validation record. Additional
+Windows/Linux checks are distinguished below; none establishes Remote SSH/WSL
+native interaction. The source branch is based on upstream main and does not
+deploy the implementation into the user's installed Clawd.
 
 Shared-path compatibility was checked with real Claude Code 2.1.259 against
 the same deterministic loopback provider. Its question answer appeared in the
@@ -43,8 +44,152 @@ denied Bash left its proof file absent. Real command hooks reported the
 session lifecycle. The fixture terminated only its owned CLI after Stop;
 this is not a claim about Claude's native exit UI.
 
-Final regression validation: `npm test` completed with **16,666 passed,
+macOS regression validation: `npm test` completed with **16,666 passed,
 99 skipped, zero failed** (16,765 total). `npm run verify:electron` verified
 Electron 41.10.4. `npm run audit:assets` reported zero errors and zero warnings.
 The new hook helpers are included in the Remote SSH dependency closure, while
 remote native interaction remains disabled. `git diff --check` was clean.
+
+## Linux CLI and desktop validation
+
+On 2026-12-07, a real TencentOS Server 4 x86_64 host used CLI runtime 2.189.0
+and Electron 41.10.4 on its existing X11 desktop. Eighteen distinct cases
+produced 23 accepted runs: visible questions, plans/feedback, tool trust,
+uncertain receipts, nine local gate/lifecycle checks, three remote
+state/ordinary-approval checks and the actual old CLI 2.146.0 fallback. One
+card and confirmation allowed the second real tool automatically. Native
+answers/feedback reached subsequent model requests; accepted runs removed
+cards and grants. The abrupt process-exit case is controlled termination.
+
+The final detached-worker helper passed a repeated visible question and trust
+run and 83 focused tests. Electron verification passed. The first full Linux
+suite yielded 16,775 tests, 16,684 passed, 9 failed, 82 skipped. Same-host
+baseline checks identified missing archive Git metadata and host remote
+identity pollution; the AppImage readiness failures passed individually but
+recurred in the full suite. With real Git metadata, private test identity
+paths and concurrency 2, the final full run ended with 16,690 passed, 4 failed
+and 81 skipped. The remaining two command-string fixtures include the explicit
+test environment prefixes, and two AppImage fixtures timed out. This is not a
+zero-failure result or a native feature repair of those integrations.
+
+Official Linux IDE app 4.12 lacks the reviewed conversation bridge; its private
+startup did not complete authentication/webview readiness. Its hook runtime
+and native interaction were not measured. The bounded navigation probe did
+not establish a real state-owner session and supplied no focus evidence.
+See [the Linux record](codebuddy-native-linux-evidence.md) for per-case source
+hashes, baseline comparisons, exact cleanup and non-interference evidence.
+
+## Windows CLI and IDE status
+
+Windows CLI runtime 2.189.0 has real core native-interaction validation through
+ConPTY and visible Electron controls in the interactive desktop session.
+With a non-detached worker, the command hook exited before the worker reached
+its live native RPC. A private A/B check changing only detached:true completed
+the native question, confirmed its receipt and delivered the answers to the
+next model request. The production fix preserves worker detachment on every
+platform and retains its own deadline/cleanup. This evidence does not identify
+a Windows Job Object mechanism as the cause.
+
+Windows named-pipe and same-application sibling discovery retain contract
+coverage. The frozen source now accepts exactly runtime 2.185.0 for the IDE
+client, preserves the existing 2.188/2.189 families, and rejects the 2.185 CLI
+or other patches. Private native checks passed first/follow-up questions,
+plan approval/feedback, ordinary native Allow/Deny and one-confirmation trust
+with two real tool results. Closing the verified owned app removed its pending
+question, grant and worker claim. Those earlier runtime checks are separate
+from the new installed-package regressions below.
+
+IDE SessionStart can start the bounded worker using its real fresh PID chain
+without adding a prompt-time snapshot. Start/prompt contention uses a private
+runtime owner and exact client/SID/transcript/generation claim. Real two-hook
+process contention proved one activation/mutation; malformed, dead or partly
+published owners and orphaned ready ACKs remain native for that same turn.
+Role-bound release clears normal owners, and a new turn/runtime is independent.
+The state owner preserves exact same-turn live-identity duplicate IDE Starts
+and their pending receipts; new generation/end/identity changes still revoke.
+
+The requested Windows UserCN package was installed as app 5.0.0.45672353,
+commit 8b8ba8e62c0e2e0effcd5da3f6b274a08c44effc, with a valid installer signature.
+Its isolated profile emitted real hook runtime 2.188.1; no gate expansion was
+needed for this build. The frozen production source passed these regressions
+in the interactive Windows desktop session:
+
+| New UserCN case | Actual observation |
+| --- | --- |
+| Concurrent-hook question | Two distinct real host command children competed for one worker/card. The native receipt confirmed one answer submission and the next model request contained the exact answers. |
+| Plan feedback | A real Write produced the displayed plan text. The native rejection settled, one prompt/submit delivered the feedback and the following model request contained it. |
+| Trust and app exit | One ordinary card and one confirmation allowed the second actual Bash tool automatically. A subsequent native question remained manual. One grant/card/claim was present before normal WM_CLOSE of the verified owned test app; the app died and grants/cards/claims/ready files reached zero. |
+
+The installed production app, another CodeBuddy distribution and unrelated
+test applications were not used as these test carriers. These are selected
+new-package regressions, not a claim that every earlier case was repeated on
+this build. Installation, runtime measurement and native-interaction outcomes
+are separate evidence. The Windows platform record retains exact per-run
+hashes, GUI screenshots and cleanup; raw logs and tokens remain private.
+
+The [Windows platform record](codebuddy-native-windows-evidence.md) separates
+the runtime 2.185.0 candidate checks, the frozen 2.188.1 installed-build
+regressions and the later user-authorized live check. Windows frozen-source
+contracts ran 170 tests: 152 passed, zero failed and 18 skipped. Controlled
+CLI termination does not prove normal exit UI or actual SessionEnd delivery.
+
+## Authorized Windows logged-in live check
+
+The user authorized the standard already signed-in UserCN profile and
+preferred hy4flash, with hy4 as an alternative. The actual check selected
+hy4flash; native config/get before and after reported the same model,
+craft mode and default permission mode. One read-only prompt in one new
+conversation produced CLAWD_WINDOWS_LIVE_OK, with zero tools and no question
+decisions. Native state completed and real hook events carried the local IDE
+client and selected model through thinking and Stop.
+
+The initial live fixture omitted the private redirect for the internal Windows
+process-chain reader, leaving its canonical source/agent PIDs null. The
+incomplete report and first navigation fallback were kept. A separate
+read-only check verified the actual app image/start identity and native
+endpoint ancestry, supplied a labelled live-ancestry fallback entry to the
+existing conversation URL owner and opened only that same new SID once.
+Exact native SID/title, the selected UI tab, unique prompt/reply and visible
+Hy4 flash confirmed the destination. No second model request or canonical
+PID mutation was used. This proves the URL fallback for the new conversation;
+the full live hook-PID navigation path remains unverified.
+
+The workspace stayed restricted without sandbox changes, workspace trust or
+session trust. Temporary workspace hooks/private runtime/claims were removed,
+QA owners exited, and the official app stayed open and signed in. User hook
+settings, User settings and the production runtime hashes were unchanged.
+The live response and navigation supplement the earlier deterministic native
+interaction matrix and do not replace its answer/feedback/trust receipts.
+
+## Frozen-source regression
+
+The final 21-file source manifest matched local and private Linux copies,
+including native claims, the exact IDE 2.185.0 client gate, duplicate-Start
+lifecycle protection and the POSIX smoke's real private runtime publication.
+Linux passed 213 focused native/claims/process/lifecycle/deploy checks and
+repeated visible CLI question/trust successfully. Both run owners cleared
+their private runtime and left zero cards/grants/test processes. Earlier
+Linux full-suite environment failures remain reported above.
+
+macOS passed the same 213 focused checks. The complete frozen-source
+`npm test` run completed with **16,786 tests: 16,687 passed, zero failed,
+99 skipped**, using concurrency 2. `verify:electron` verified Electron
+41.10.4 and `audit:assets` reported zero errors/warnings. The macOS
+production runtime/hooks/preferences/theme snapshot contained 117 files;
+their SHA-256 values were unchanged after these checks. These are code and
+installation/asset checks, not a new full application GUI acceptance pass.
+
+After the business source freeze, only the real-process test and its helper
+changed to verify intentional-failure/disconnect cleanup and redact claim
+records in failure output. Their two success/failure cases passed on both
+macOS and Linux without another full/native matrix run. The original frozen
+manifest and native business reports were retained; this test-only revision
+is recorded separately and did not change production files.
+
+The staged whitespace check required removing one extra newline byte from the
+worker-claims helper at EOF. Its tested SHA-256
+`0817a20668f5d8ba2be5da8887f82062538bae9eda813d19afa80453c891a2c1`
+therefore becomes
+`9839754c464fac3e62cc66776eac7264ef2deafb4b3c320543546addcddac6de`
+in the final commit. All other helper bytes are identical; original source
+manifests and test evidence retain their original hashes. No behavior changed.

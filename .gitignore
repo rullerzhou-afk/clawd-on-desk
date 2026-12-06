@@ -61,6 +61,8 @@ docs/**
 !docs/investigations/permission-hook-fail-deny-investigation.md
 !docs/investigations/codex-subagent-session-meta.md
 !docs/investigations/codebuddy-native-evidence.md
+!docs/investigations/codebuddy-native-linux-evidence.md
+!docs/investigations/codebuddy-native-windows-evidence.md
 !docs/project/
 !docs/project/agent-runtime-architecture.md
 !docs/project/release-process.md
@@ -149,6 +151,9 @@ scripts/apt/__pycache__/
 scripts/manual/*
 !scripts/manual/README.md
 !scripts/manual/codebuddy-native-smoke.js
+!scripts/manual/codebuddy-native-linux.js
+!scripts/manual/codebuddy-native-linux-gates.js
+!scripts/manual/codebuddy-native-windows-smoke.js
 !scripts/manual/mobile-freeze-e2e.js
 !scripts/manual/remote-ssh-codespaces-546.ps1
 !scripts/manual/remote-ssh-codespaces-546-observe.ps1

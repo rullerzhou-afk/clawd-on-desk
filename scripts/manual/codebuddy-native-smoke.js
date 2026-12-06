@@ -39,6 +39,8 @@ async function main() {
   if (!["accepted", "unknown"].includes(receiptMode)) throw new Error("Unknown receipt mode");
   const output = arg("--out", fs.mkdtempSync(path.join(os.tmpdir(), "clawd-codebuddy-smoke-")));
   const config = path.join(output, "config"), workspace = path.join(output, "workspace");
+  const runtimePath = path.join(output, "home", ".clawd", "runtime.json");
+  const runtimeConfig = require("../../hooks/server-config");
   fs.mkdirSync(config, { recursive: true }); fs.mkdirSync(workspace, { recursive: true });
   let sid = crypto.randomUUID();
   const report = { scenario, carrier: ideBin ? "IDE" : "CLI", renderer: render, receiptMode,
@@ -155,6 +157,15 @@ async function main() {
       screen: require("electron").screen, nativeTheme: require("electron").nativeTheme });
     stateCtx.pendingPermissions = ingress.permission.pendingPermissions;
     stateCtx.resolvePermissionEntry = ingress.permission.resolvePermissionEntry;
+    if (!runtimeConfig.writeRuntimeConfig(ingress.port, { runtimeConfigPath: runtimePath, ownerPid: process.pid })) {
+      throw new Error("The private real ingress owner could not publish runtime");
+    }
+    const identity = runtimeConfig.readRuntimeIdentity({ runtimeConfigPath: runtimePath });
+    if (!identity.ok || identity.ownerPid !== process.pid || identity.port !== ingress.port) {
+      throw new Error("The private runtime does not identify this ingress owner");
+    }
+    report.runtimePublished = true;
+    report.runtimeOwner = { pid: identity.ownerPid, port: identity.port };
     coordinator = createSessionAutomationCoordinator({ store, getSession: id => state.sessions.get(id),
       listPending: () => ingress.permission.pendingPermissions, getGlobalMode: () => "off",
       canAutoResolvePendingPermission: ingress.permission.canAutoResolvePendingPermission,
@@ -181,14 +192,19 @@ async function main() {
         return confirming;
       }, isWarningDismissed: () => false });
     stateCtx.onSessionAutomationLifecycleEnd = value => coordinator.onSessionLifecycleEnd(value);
-    // Preload only redirects this test hook's discovery. Its state payload,
-    // process resolver, native bridge and production routing stay unchanged.
+    // Publish through the real owner above; preload redirects only this run's
+    // standard runtime readers and discovery. Hook/worker claims never consult
+    // the installed Clawd runtime. Native payloads and process checks stay real.
     const preload = path.join(output, "hook-preload.cjs");
     fs.writeFileSync(preload, [
       'const cfg = require(' + JSON.stringify(path.join(root, "hooks/server-config")) + ');',
       'const post = cfg.postStateToRunningServer, discover = cfg.discoverClawdPort;',
-      'cfg.postStateToRunningServer = (body, opts, cb) => post(body, { ...opts, runtimePort: ' + ingress.port + ', preferredPort: ' + ingress.port + ' }, cb);',
-      'cfg.discoverClawdPort = (opts, cb) => discover({ ...opts, runtimePort: ' + ingress.port + ', preferredPort: ' + ingress.port + ' }, cb);',
+      'const readIdentity = cfg.readRuntimeIdentity, readPort = cfg.readRuntimePort;',
+      'cfg.readRuntimeIdentity = opts => readIdentity({ ...opts, runtimeConfigPath: ' + JSON.stringify(runtimePath) + ' });',
+      'cfg.readRuntimePort = opts => readPort({ ...opts, runtimeConfigPath: ' + JSON.stringify(runtimePath) + ' });',
+      'cfg.defaultRuntimeConfigPath = () => ' + JSON.stringify(runtimePath) + ';',
+      'cfg.postStateToRunningServer = (body, opts, cb) => post(body, { ...opts, runtimeConfigPath: ' + JSON.stringify(runtimePath) + ', runtimePort: ' + ingress.port + ', preferredPort: ' + ingress.port + ' }, cb);',
+      'cfg.discoverClawdPort = (opts, cb) => discover({ ...opts, runtimeConfigPath: ' + JSON.stringify(runtimePath) + ', runtimePort: ' + ingress.port + ', preferredPort: ' + ingress.port + ' }, cb);',
       'const native = require(' + JSON.stringify(path.join(root, "hooks/codebuddy-native-interactions")) + ');',
       'const start = native.startNativeInteractionWorker; native.startNativeInteractionWorker = async (p, m) => { const candidate = native.readNativeInteraction(p), result = await start(p, m); require("fs").appendFileSync(' + JSON.stringify(path.join(output, "worker-start.jsonl")) + ', JSON.stringify({ sid: p.session_id, version: p.version, candidate: !!candidate, proxy: !!process.env.CODEBUDDY_SERVICE_PROXY_URL, result, chain: m.pid_chain, agentPid: m.agent_pid, sourcePid: m.source_pid }) + "\\n"); return result; };',
       'const bridge = native.bridgeNativeInteraction;',
@@ -438,6 +454,10 @@ async function main() {
     ipcRegistration?.dispose();
     if (ingress) await ingress.close(); state.cleanup();
     if (model) { model.closeAllConnections(); model.close(); }
+    report.runtimeCleared = runtimeConfig.clearRuntimeConfig(runtimePath, { ownerPid: process.pid });
+    report.runtimeRemaining = fs.existsSync(runtimePath);
+    if (report.runtimeRemaining) { report.completed = false; process.exitCode = 1; }
+    fs.writeFileSync(path.join(output, "report.json"), JSON.stringify(report, null, 2));
   }
 }
 if (render) {

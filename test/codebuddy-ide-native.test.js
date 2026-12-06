@@ -145,6 +145,16 @@ test("several IDE workers sharing an app select the endpoint containing the exac
 });
 
 test("a shared-harness endpoint must belong to the verified CodeBuddy app ancestry", () => {
+  // This fixture deliberately models macOS. Load its path implementation in
+  // that platform's namespace even when the test runner is Windows.
+  const module = { exports: {} };
+  const hookFile = path.join(__dirname, "../hooks/codebuddy-ide-native.js");
+  const hookRequire = require("node:module").createRequire(hookFile);
+  require("node:vm").runInNewContext(fs.readFileSync(hookFile,"utf8"), {
+    module, exports: module.exports, process, Buffer,
+    require: name => name === "path" ? path.posix : hookRequire(name),
+  }, { filename: hookFile });
+  const findPosixIdeEndpoints = module.exports.findIdeEndpoints;
   const regular = { isFile: () => true, isSymbolicLink: () => false, size: 200, mode: 0o600,
     uid: process.getuid?.(), ino: 1, dev: 1 };
   let currentPid;
@@ -164,8 +174,8 @@ test("a shared-harness endpoint must belong to the verified CodeBuddy app ancest
       return JSON.stringify({ pid: currentPid, socket: "/tmp/cb-cli-abcdef/b.sock", token: "a".repeat(36) });
     },
   };
-  const found = findIdeEndpoints({ pid_chain: [10, 5], agent_pid: 10 }, { platform: "darwin", fsApi,
+  const found = findPosixIdeEndpoints({ pid_chain: [10, 5], agent_pid: 10 }, { platform: "darwin", fsApi,
     alive: pid => [5, 11, 22, 33].includes(pid), readImage: () => "/Applications/CodeBuddy CN.app/Contents/MacOS/Electron",
     readChain: pid => [pid, pid === 33 ? 99 : 5] });
-  assert.deepEqual(found.map(endpoint => endpoint.pid), [11, 22]);
+  assert.deepEqual(Array.from(found,endpoint => endpoint.pid), [11, 22]);
 });

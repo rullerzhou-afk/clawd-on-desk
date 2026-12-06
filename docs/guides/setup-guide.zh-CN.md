@@ -76,7 +76,9 @@ Clawd 可以在 Node 的 SQLite 模块可用时读取 Cursor 标准桌面配置�
 
 **CodeBuddy** — 使用与 Claude Code 兼容的 hooks，配置写入 `~/.codebuddy/settings.json`。需要本机 CodeBuddy 追踪时，先到 **Settings → AI 编程工具** 安装；安装且启用后，Clawd 才会在启动时继续同步 hooks。PermissionRequest 条目使用版本化 marker `clawd-on-desk.permission.v1`；注册和卸载不会碰其他 HTTP hook，包括仅仅叫 `clawd` 的第三方条目。裸跑 `node hooks/codebuddy-install.js` 会保留已有、由该 marker 管理的自定义权限 URL；用 `--permission-url local` 可明确恢复本机 Clawd 地址，用 `--permission-url https://example/permission` 可明确设置自定义 HTTP(S) 地址。
 
-本机 CodeBuddy CLI/IDE 的原生问题支持单选、多选和自定义答案；计划卡支持正文预览、原生批准与修改反馈，IDE 按钮保留原生权限模式文案。普通工具卡可通过现有二次确认开启本会话信任，问题和计划继续等待人工选择。提交后卡片等待 CodeBuddy 确认送达；未知版本、Remote SSH/WSL 的原生交互以及送达不确定的情况回到 CodeBuddy 处理。支持的 runtime 版本、平台实测范围和生命周期细节见 [CodeBuddy 原生交互](codebuddy-native-interactions.md)。
+在已审阅的本机 hook runtime 中，CodeBuddy 原生问题支持单选、多选和自定义答案；计划卡支持正文预览、原生批准与修改反馈，IDE 按钮保留原生权限模式文案。普通工具卡可通过现有二次确认开启本会话信任，问题和计划继续等待人工选择。提交后卡片等待 CodeBuddy 确认送达；未知版本、Remote SSH/WSL 的原生交互以及送达不确定的情况回到 CodeBuddy 处理。支持的 runtime 版本、平台实测范围和生命周期细节见 [CodeBuddy 原生交互](codebuddy-native-interactions.md)。
+
+macOS CLI/IDE、Windows CLI/IDE 与 Linux CLI 已完成原生交互实测。已审阅的合约接受仅 IDE 客户端的精确 runtime 2.185.0；Windows UserCN 新包 5.0.0.45672353 实测 hook runtime 2.188.1，已完成指定的冻结源码回归。本次官方 Linux IDE 缺少已审阅的桥接，Linux 会话跳转也尚未验收；CLI 的通过结果不能证明 IDE 支持。[Linux 验证记录](../investigations/codebuddy-native-linux-evidence.md) 列出了实际发行版本与剩余覆盖。
 
 **Grok Build** — 使用与 Claude Code 兼容的 hooks，写入 `~/.grok/hooks/clawd-on-desk.json`（或 `$GROK_HOME/hooks/clawd-on-desk.json`）。需要本机 Grok 追踪时，先到 **Settings → AI 编程工具** 安装；安装且启用后，Clawd 才会在启动时继续同步 hooks。也可以手动执行 `node hooks/grok-install.js`。集成为**仅状态 + 通知**：Grok 没有阻塞式 `PermissionRequest`，因此 Clawd 不会注册 `/permission`。允许/拒绝始终留在 Grok 终端里。权限询问仍可通过 Notification 让桌宠响铃。
 

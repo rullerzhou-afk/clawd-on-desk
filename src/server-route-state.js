@@ -1,6 +1,7 @@
 "use strict";
 const { readCodexClientEphemeral } = require("./codex-session-persistence");
-const { normalizeCodebuddyGenerationId, isStaleCodebuddyTerminalEvent } = require("./codebuddy-native-lifecycle");
+const { normalizeCodebuddyGenerationId, isStaleCodebuddyTerminalEvent,
+  isDuplicateCodebuddyIdeStart } = require("./codebuddy-native-lifecycle");
 
 const path = require("path");
 const { resolveSessionIdentity } = require("./session-key");
@@ -972,6 +973,15 @@ function handleStatePost(req, res, options) {
             wslDistro: effWslDistro, headless: effHeadless,
           });
         }
+        const duplicateCodebuddyStart = isDuplicateCodebuddyIdeStart(existingSession, event, {
+          agentId, agentIdDefaulted: agentIdentity.defaulted, hookSource, codebuddyClient, codebuddyGenerationId,
+          rawSessionId: sessionIdentity.rawSessionId, profileId: trustedProfileId, transcriptPath,
+          agentPid: effectiveProcessMetadata.agentPid, sourcePid: effectiveProcessMetadata.sourcePid,
+          host: effHost, wslDistro: effWslDistro, headless: effHeadless,
+          subagentId, subagentType, sessionAutomationIdentity,
+        }, { isProcessAlive: pid => {
+          try { (ctx.processKill || process.kill)(pid, 0); return true; } catch { return false; }
+        } });
         if (processChainAssessment.eligible && processChainAssessment.mode === "shadow") {
           const shadowRecord = {
             channel: "state",
@@ -1145,7 +1155,7 @@ function handleStatePost(req, res, options) {
           const nativeTurnId = codebuddyGenerationId;
           for (const entry of [...ctx.pendingPermissions]) {
             if (!entry.isCodebuddyNative || entry.agentId !== agentId || entry.sessionId !== sid) continue;
-            const authoritativeEnd = event === "SessionEnd" || event === "SessionStart";
+            const authoritativeEnd = event === "SessionEnd" || (event === "SessionStart" && !duplicateCodebuddyStart);
             const newPrompt = event === "UserPromptSubmit" && nativeTurnId && nativeTurnId !== entry.nativeTurnId;
             const settled = nativeTurnId === entry.nativeTurnId && !entry.questionAwaitingDelivery
               && (event === "Stop" || ((event === "PostToolUse" || event === "PostToolUseFailure")

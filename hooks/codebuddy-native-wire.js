@@ -12,15 +12,17 @@ const TURN_RE = /^[0-9a-f]{32}$/i;
 const MAX_BODY_BYTES = 256 * 1024;
 const NATIVE_TOOL_APPROVAL_NAMES = new Set(["Bash", "Read", "Write", "Edit", "Glob", "Grep", "PowerShell"]);
 
-function supportedVersion(version) {
-  // These native contracts were inspected in CLI 2.189 and IDE 2.188. Unknown
-  // protocol generations must keep using their native controls.
-  return typeof version === "string" && /^2\.(188\.[1-9]\d*|189\.(0|[1-9]\d*))$/.test(version);
+function supportedVersion(version, client) {
+  // The Windows IDE ships an independent 2.185.0 hook runtime. Its exact native
+  // contract has been exercised; that exception does not authorize the CLI or
+  // another 2.185 patch. Keep the established 2.188/2.189 ranges unchanged.
+  return typeof version === "string" && (/^2\.(188\.[1-9]\d*|189\.(0|[1-9]\d*))$/.test(version)
+    || (client === "CodeBuddyIDE" && version === "2.185.0"));
 }
 
 function prepareNativeRequest(data) {
   if (!data || data.agent_id !== "codebuddy" || data.hook_source !== "codebuddy-native"
-    || data.interaction_protocol !== PROTOCOL || !supportedVersion(data.version)
+    || data.interaction_protocol !== PROTOCOL || !supportedVersion(data.version, data.codebuddy_client)
     || !["CLI", "CodeBuddyIDE"].includes(data.codebuddy_client)
     || typeof data.session_id !== "string" || typeof data.generation_id !== "string"
     || !SESSION_RE.test(data.session_id) || !TURN_RE.test(data.generation_id)

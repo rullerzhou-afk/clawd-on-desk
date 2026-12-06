@@ -34,7 +34,8 @@ async function harness(t, extra = {}, realState = false) {
     themeLoader.init(require("node:path").join(__dirname, "../src"));
     stateCtx = { theme: themeLoader.loadTheme("clawd"), t: createTranslator(() => "en"),
       lang: "en", pendingPermissions: [], playSound() {}, sendToRenderer() {}, sendToHitWin() {},
-      syncHitWin() {}, buildContextMenu() {}, buildTrayMenu() {} };
+      syncHitWin() {}, buildContextMenu() {}, buildTrayMenu() {},
+      ...(extra.onSessionAutomationLifecycleEnd ? {onSessionAutomationLifecycleEnd:extra.onSessionAutomationLifecycleEnd} : {}) };
     state = initState(stateCtx);
     state.updateSession(sessionId, "thinking", "UserPromptSubmit", sessions.get(sessionId));
   }
@@ -188,6 +189,70 @@ test("late terminal events from another turn cannot dismiss or invalidate a new 
   const value = JSON.parse((await pending.response).body);
   assert.equal((await postPermission(h.port, { ...data, interaction_check: true,
     confirmation_token: value.confirmation_token }, {}, ROUTE).response).status, 200);
+});
+
+test("a repeated same-turn IDE SessionStart preserves the pending card and its selected receipt", async t => {
+  const h = await harness(t, {}, true);
+  const metadata = { agent_id: "codebuddy", session_id: sid, hook_source: "codebuddy-hook",
+    codebuddy_client: "CodeBuddyIDE", codebuddy_generation_id: turn,
+    transcript_path: "/test/" + sid + ".jsonl", agent_pid: process.pid };
+  await postPermission(h.port, { ...metadata, state: "thinking", event: "UserPromptSubmit" }, {}, "/state").response;
+  const data = payload({ codebuddy_client: "CodeBuddyIDE", version: "2.185.0", agent_pid: process.pid });
+  const pending = postPermission(h.port, data, {}, ROUTE);
+  await waitUntil(() => h.shown.length === 1, "the exact native question should show");
+  await postPermission(h.port, { ...metadata, state: "idle", event: "SessionStart" }, {}, "/state").response;
+  assert.equal(h.permission.pendingPermissions.length, 1, "a duplicate Start is not a new session boundary");
+  decide(h, h.shown[0], { type: "elicitation-submit", answers: { 0: ["中文"] } });
+  const token = JSON.parse((await pending.response).body).confirmation_token;
+  await postPermission(h.port, { ...metadata, state: "idle", event: "SessionStart" }, {}, "/state").response;
+  assert.equal(h.permission.pendingPermissions.length, 1, "a late duplicate Start cannot cancel a selected choice");
+  assert.equal((await postPermission(h.port, { ...data, interaction_check: true,
+    confirmation_token: token }, {}, ROUTE).response).status, 200);
+});
+
+test("an IDE Start missing identity or changing its PID, transcript or generation still revokes the card", async t => {
+  for(const patch of [{agent_pid:undefined},{transcript_path:undefined},{agent_pid:process.pid+100000},
+    {transcript_path:"/another/"+sid+".jsonl"},{codebuddy_client:"CLI"},{codebuddy_generation_id:"b".repeat(32)},
+    {event:"SessionEnd",state:"sleeping"}]){
+    const h=await harness(t,{},true);
+    const metadata={agent_id:"codebuddy",session_id:sid,hook_source:"codebuddy-hook",codebuddy_client:"CodeBuddyIDE",
+      codebuddy_generation_id:turn,transcript_path:"/test/"+sid+".jsonl",agent_pid:process.pid};
+    await postPermission(h.port,{...metadata,state:"thinking",event:"UserPromptSubmit"},{},"/state").response;
+    const pending=postPermission(h.port,payload({codebuddy_client:"CodeBuddyIDE",version:"2.185.0",agent_pid:process.pid}),{},ROUTE);
+    await waitUntil(()=>h.shown.length===1,"the exact question should show before a changed Start");
+    await postPermission(h.port,{...metadata,state:"idle",event:"SessionStart",...patch},{},"/state").response;
+    assert.equal(h.permission.pendingPermissions.length,0,JSON.stringify(patch)+" cannot be a verified duplicate");
+    assert.equal((await pending.response).status,204);
+  }
+});
+
+test("a retired IDE Start cannot revive its generation or dismiss the new turn's card",async t=>{
+  const h=await harness(t,{},true),newTurn="b".repeat(32);
+  const metadata={agent_id:"codebuddy",session_id:sid,hook_source:"codebuddy-hook",codebuddy_client:"CodeBuddyIDE",
+    transcript_path:"/test/"+sid+".jsonl",agent_pid:process.pid};
+  for(const generation of [turn,newTurn])await postPermission(h.port,{...metadata,state:"thinking",event:"UserPromptSubmit",codebuddy_generation_id:generation},{},"/state").response;
+  const pending=postPermission(h.port,payload({generation_id:newTurn,codebuddy_client:"CodeBuddyIDE",version:"2.185.0",agent_pid:process.pid}),{},ROUTE);
+  await waitUntil(()=>h.shown.length===1,"the new turn question should show");
+  const before=h.ctx.sessions.get(sessionId);
+  const response=await postPermission(h.port,{...metadata,state:"idle",event:"SessionStart",codebuddy_generation_id:turn},{},"/state").response;
+  assert.equal(response.status,204);
+  assert.equal(h.ctx.sessions.get(sessionId).codebuddyGenerationId,newTurn);
+  assert.deepEqual(h.ctx.sessions.get(sessionId).codebuddyRetiredGenerationIds,before.codebuddyRetiredGenerationIds);
+  assert.equal(h.permission.pendingPermissions.length,1);
+  h.permission.resolvePermissionEntry(h.shown[0],"no-decision");await pending.response;
+});
+
+test("same-turn duplicate IDE Start retains existing trust but another Start boundary revokes it",async t=>{
+  const ended=[];
+  const h=await harness(t,{onSessionAutomationLifecycleEnd:event=>ended.push(event)},true);
+  const data={agent_id:"codebuddy",session_id:sid,hook_source:"codebuddy-hook",codebuddy_client:"CodeBuddyIDE",
+    codebuddy_generation_id:turn,transcript_path:"/test/"+sid+".jsonl",agent_pid:process.pid};
+  await postPermission(h.port,{...data,state:"thinking",event:"UserPromptSubmit"},{},"/state").response;
+  ended.length=0;
+  await postPermission(h.port,{...data,state:"idle",event:"SessionStart"},{},"/state").response;
+  assert.equal(ended.length,0,"duplicate Start cannot revoke the existing authorization");
+  await postPermission(h.port,{...data,state:"idle",event:"SessionStart",codebuddy_generation_id:"b".repeat(32)},{},"/state").response;
+  assert.ok(ended.some(event=>event.reason==="codebuddy-identity-changed"));
 });
 
 test("a completion from an unseen generation survives a missed prompt event", async t => {

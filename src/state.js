@@ -5,7 +5,8 @@ let screen;
 try { ({ screen } = require("electron")); } catch { screen = null; }
 const { isLocalApprovalReminderSession, isTerminalWaitSession } = require("./approval-reminder-session");
 const { mergeCodexClientEphemeral } = require("./codex-session-persistence");
-const { isStaleCodebuddyTerminalEvent, mergeCodebuddyGenerationHistory } = require("./codebuddy-native-lifecycle");
+const { isStaleCodebuddyTerminalEvent, isDuplicateCodebuddyIdeStart,
+  mergeCodebuddyGenerationHistory } = require("./codebuddy-native-lifecycle");
 const { normalizePlanProgress } = require("../hooks/codex-plan-progress");
 const {
   createStatePriorityConstants,
@@ -3062,6 +3063,11 @@ function updateSession(sessionId, state, event, opts = {}) {
     { sourcePid, wtHwnd, editor, pidChain, agentPid },
     { replace: replaceProcessMetadata === true }
   );
+  // Start and prompt hooks for an IDE turn may arrive in either order. A fully
+  // verified duplicate Start refreshes neither its phase nor its authority;
+  // missing identity and a true new boundary still follow normal cleanup.
+  if (isDuplicateCodebuddyIdeStart(existing, event, opts,
+    { identityChanged: processMetadata.identityChanged, isProcessAlive })) return true;
   const srcPid = processMetadata.sourcePid;
   const srcWtHwnd = processMetadata.wtHwnd;
   const srcCwd = cwd || (existing && existing.cwd) || "";
@@ -3113,13 +3119,14 @@ function updateSession(sessionId, state, event, opts = {}) {
   // to carry the client field, and later tool/Stop events must keep the carrier.
   const srcCodebuddyClient = (typeof codebuddyClient === "string" && codebuddyClient.trim())
     || (existing && typeof existing.codebuddyClient === "string" ? existing.codebuddyClient : null);
-  if (srcAgentId === "codebuddy" && existing
-    && (event === "SessionStart" || processMetadata.identityChanged
+  const codebuddyIdentityChanged = srcAgentId === "codebuddy" && !!existing
+    && (processMetadata.identityChanged
       || srcAgentPid !== existing.agentPid
       || (transcriptPath && transcriptPath !== existing.transcriptPath)
       || srcCodebuddyClient !== existing.codebuddyClient
       || (existing.sessionAutomationIdentity?.eligible === true
-        && normalizedSessionAutomationIdentity && normalizedSessionAutomationIdentity.eligible !== true))) {
+        && normalizedSessionAutomationIdentity && normalizedSessionAutomationIdentity.eligible !== true));
+  if (srcAgentId === "codebuddy" && existing && (event === "SessionStart" || codebuddyIdentityChanged)) {
     ctx.onSessionAutomationLifecycleEnd?.({ agentId: "codebuddy", sessionId, reason: "codebuddy-identity-changed" });
     clearCodebuddyNativePermissions(sessionId, "CodeBuddy identity changed");
   }
@@ -3485,7 +3492,8 @@ function updateSession(sessionId, state, event, opts = {}) {
   ) : null;
   const base = { opencodeAttachUrl: attachUrl, opencodeAttachSource: attachSource, sourcePid: srcPid, wtHwnd: srcWtHwnd, cwd: srcCwd, editor: srcEditor, pidChain: srcPidChain, tmuxSocket: srcTmuxSocket, tmuxClient: srcTmuxClient, orcaPaneKey: srcOrcaPaneKey, herdrPaneId: srcHerdr.herdrPaneId, herdrSocket: srcHerdr.herdrSocket, agentPid: srcAgentPid, agentId: srcAgentId, profileId: (existing && existing.profileId) || profileId || "local", rawSessionId: (existing && existing.rawSessionId) || rawSessionId || sessionId, sessionAutomationIdentity: srcSessionAutomationIdentity, host: srcHost, wslDistro: srcWslDistro, claudeConfigDir: srcClaudeConfigDir, claudeEntrypoint: srcClaudeEntrypoint, headless: srcHeadless, platform: srcPlatform, model: srcModel, provider: srcProvider, codexOriginator: srcCodexOriginator, codexSource: srcCodexSource, ...srcCodexProfile, codexClientEphemeral: mergeCodexClientEphemeral(existing, opts), codebuddyClient: srcCodebuddyClient, dshCarrier: srcDshCarrier, ghosttyTerminalId: srcGhosttyTerminalId, sessionTitle: srcSessionTitle, sessionTitleFromPrompt: srcSessionTitleFromPrompt, contextUsage: srcContextUsage, contextUsageOrigin: srcContextUsageOrigin, planProgress: srcPlanProgress, planProgressSource: srcPlanProgressSource, metadataUpdatedAt: srcMetadataUpdatedAt, assistantLastOutput: srcAssistantLastOutput, assistantLastOutputTruncated: srcAssistantLastOutputTruncated, lastToolName: srcToolName, transcriptPath: srcTranscriptPath, recentEvents, pidReachable, lastToolBoundaryAt: srcLastToolBoundaryAt, lastStopAt: srcLastStopAt, awaitingInputSinceStop: resolveAwaitingInputSinceStop(existing, event), muteNotificationSound: state === "notification" && muteNotificationSound === true, claudeBackgroundSubagentHoldAt };
   if (srcAgentId === "codebuddy") {
-    Object.assign(base, mergeCodebuddyGenerationHistory(existing, event, opts.codebuddyGenerationId));
+    Object.assign(base, mergeCodebuddyGenerationHistory(existing, event, opts.codebuddyGenerationId,
+      { resetIdentity: codebuddyIdentityChanged }));
     for (const entry of [...(ctx.pendingPermissions || [])]) {
       if (!entry.isCodebuddyNative || entry.sessionId !== sessionId) continue;
       if (entry.nativeTurnId !== base.codebuddyGenerationId || SESSION_END_EVENTS.has(event) || event === "SessionStart"

@@ -8,6 +8,7 @@ const { discoverClawdPort, CLAWD_SERVER_HEADER, CLAWD_SERVER_ID } = require("./s
 const { PROTOCOL, ROUTE, SESSION_RE, TURN_RE, MAX_BODY_BYTES,
   NATIVE_TOOL_APPROVAL_NAMES, supportedVersion, validateNativeDecision, authorizeNativeDecision } = require("./codebuddy-native-wire");
 const { bridgeIdeNative } = require("./codebuddy-ide-native");
+const workerClaims = require("./codebuddy-native-worker-claims");
 const MAX_TRANSCRIPT_BYTES = 512 * 1024;
 const WAIT_MS = 580000;
 
@@ -184,27 +185,43 @@ async function deliverPlanFeedback(origin, payload, interaction, feedback, { req
 }
 
 async function startNativeInteractionWorker(payload, metadata) {
-  if (process.env.CLAWD_REMOTE || process.env.WSL_DISTRO_NAME || !supportedVersion(payload?.version)
+  if (process.env.CLAWD_REMOTE || process.env.WSL_DISTRO_NAME || !supportedVersion(payload?.version, payload?.client)
     || !["CLI", "CodeBuddyIDE"].includes(payload.client)) return false;
   const ide = payload.client === "CodeBuddyIDE";
   if (ide) {
-    if (payload.hook_event_name !== "UserPromptSubmit" || typeof payload.session_id !== "string"
+    if (!["SessionStart", "UserPromptSubmit"].includes(payload.hook_event_name) || typeof payload.session_id !== "string"
       || typeof payload.generation_id !== "string" || !SESSION_RE.test(payload.session_id)
       || !TURN_RE.test(payload.generation_id)) return false;
     if (!Number.isSafeInteger(metadata.agent_pid) || metadata.agent_pid <= 0) return false;
   } else if (payload.hook_event_name !== "Notification" || payload.notification_type !== "permission_prompt"
     || !nativeOrigin(process.env.CODEBUDDY_SERVICE_PROXY_URL) || !readNativeInteraction(payload)) return false;
+  // SessionStart can carry the real fresh PID even when its cwd is missing and
+  // the subsequent prompt must remain cache-only. Reserve the same exact turn
+  // for both hooks before spawning; an uncertain reservation remains native.
+  const claim = ide ? workerClaims.reserve(payload) : null;
+  if (ide && !claim) return false;
   try {
     const child = spawn(process.execPath, [...process.execArgv, path.join(__dirname, "codebuddy-native-worker.js")], { stdio: ["pipe", "ignore", "ignore"],
-      windowsHide: true, detached: process.platform !== "win32" });
+      windowsHide: true, detached: true });
     await new Promise((resolve, reject) => {
       child.once("error", reject);
       child.stdin.once("error", reject);
-      child.once("spawn", () => child.stdin.end(JSON.stringify({ payload, metadata }), resolve));
+      child.once("spawn", () => child.stdin.end(JSON.stringify({ payload, metadata, ...(claim ? { nativeClaim: claim } : {}) }), resolve));
     });
     child.unref();
+    if (claim) {
+      // Only wait for the short process handoff, never a native question or
+      // tool result. The separate ACK survives a rapidly completed worker.
+      let acknowledged = false;
+      const until = Date.now() + 1500;
+      do {
+        if (workerClaims.acknowledgement(claim, child.pid)) { acknowledged = true; break; }
+        await new Promise(resolve => setTimeout(resolve, 30));
+      } while (Date.now() < until);
+      if (!acknowledged) { workerClaims.releaseReserved(claim); return false; }
+    }
     return true;
-  } catch { return false; }
+  } catch { if (claim) workerClaims.releaseReserved(claim); return false; }
 }
 
 async function resolveNativeInteraction(origin, payload, interaction, decision, { requestFn = request,
@@ -250,13 +267,13 @@ async function resolveNativeInteraction(origin, payload, interaction, decision, 
 }
 
 async function bridgeNativeInteraction(payload, metadata = {}, options = {}) {
-  if (!process.env.CLAWD_REMOTE && !process.env.WSL_DISTRO_NAME && supportedVersion(payload?.version)
-    && payload?.client === "CodeBuddyIDE" && payload.hook_event_name === "UserPromptSubmit") {
+  if (!process.env.CLAWD_REMOTE && !process.env.WSL_DISTRO_NAME && supportedVersion(payload?.version, payload?.client)
+    && payload?.client === "CodeBuddyIDE" && ["SessionStart", "UserPromptSubmit"].includes(payload.hook_event_name)) {
     return bridgeIdeNative(payload, metadata, { ...options, requestFn: options.requestFn || request,
       readInteraction: options.readInteraction || (() => readNativeInteraction(payload, fs, { includeTools: true })),
       readRecords: options.readRecords || (() => readTranscript(payload)) });
   }
-  if (process.env.CLAWD_REMOTE || process.env.WSL_DISTRO_NAME || !supportedVersion(payload?.version)
+  if (process.env.CLAWD_REMOTE || process.env.WSL_DISTRO_NAME || !supportedVersion(payload?.version, payload?.client)
     || payload?.hook_event_name !== "Notification" || payload.notification_type !== "permission_prompt"
     || payload.client !== "CLI") return false;
   const origin = nativeOrigin(options.proxyUrl ?? process.env.CODEBUDDY_SERVICE_PROXY_URL);

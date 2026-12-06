@@ -386,9 +386,14 @@ CodeBuddy 状态同步（Claude Code 兼容 hook，command）：
   HTTP body 可能缺 agent_id，managed local hook 通过 X-Clawd-Agent-Id: codebuddy 路由，foreign/custom URL 不被接管。
   原生问题/计划/IDE 工具走独立本机 /codebuddy/interaction，复用 permission owner 与 canonical Dashboard session。
   CLI 使用 exact transcript/generation + live SID + 短 ACP resolveInterruption；IDE 使用 private socket、核实共同 App 祖先与 exact conversation subscription。
+  worker 在 Windows/macOS/Linux 均 detached，允许 command hook 完成后继续等待；worker 本身保留有界 deadline 与精确 native/session/PID 清理。
+  IDE SessionStart 的 fresh PID 链可启动 worker；UserPromptSubmit 仍只读 cache。同 client/SID/transcript/generation 在实际 runtime owner 的 PID/start/port namespace 内只保留一个 claim；role handoff 与 ready ACK 防止 Start/prompt 双启动。死/损坏/半发布或孤立 ready 的同回合 claim 不自动回收重试。
   request-bound commit check、native receipt 与专用 lifecycle fence 防止旧 turn 或 generic sweep 撤掉等待送达卡片。
   普通工具的 session trust 复用现有两步确认/coordinator；问题/计划不自动回答，身份/进程/会话/gate 变化撤权。
   协议、版本/平台支持、反馈顺序和真实验收见 docs/guides/codebuddy-native-interactions.md。
+  精确同 SID/client/transcript/generation/活 PID 的重复 IDE SessionStart 保留卡片、receipt 和退役历史；新回合/身份变化/SessionEnd 撤权。
+  macOS CLI/IDE、Windows CLI/IDE 与 Linux CLI 已有真实原生交互验收；仅 IDE client 的精确 2.185.0 合约获支持，新 Windows UserCN 包实测 hook 2.188.1 属原已审阅族，冻结源码的答题/反馈/信任与 App 退出回归通过。
+  Linux 官方旧 IDE 缺 reviewed conversation bridge，私有 auth/导航未验收；不能把 CLI 或 protocol 测试扩写成该 IDE 支持。
   Windows 点击时从深层 agent-harness.exe 路径向上定位安装目录；harness 退出而 sourcePid 仍活时，
   会话按普通会话超时退场，不立即删除。
 

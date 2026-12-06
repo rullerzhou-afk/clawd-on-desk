@@ -318,7 +318,7 @@ function run() {
       }
       postStateToRunningServer(JSON.stringify(body), postOptions, async (ok) => {
         if (ok && !remote && ((hookName === "Notification" && payload.notification_type === "permission_prompt")
-          || (hookName === "UserPromptSubmit" && payload.client === "CodeBuddyIDE"))) {
+          || (["SessionStart", "UserPromptSubmit"].includes(hookName) && payload.client === "CodeBuddyIDE"))) {
           try { await startNativeInteractionWorker(payload, body); } catch {}
         }
         finish(outLine);

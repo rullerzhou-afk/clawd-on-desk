@@ -81,6 +81,7 @@ const HOOK_FILES = [
   "codebuddy-native-wire.js",
   "codebuddy-native-interactions.js",
   "codebuddy-native-worker.js",
+  "codebuddy-native-worker-claims.js",
   "codebuddy-ide-native.js",
   "server-config.js",
   "appimage-hook-materializer.js",
