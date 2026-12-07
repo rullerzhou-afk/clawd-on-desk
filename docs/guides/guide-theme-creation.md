@@ -279,7 +279,7 @@ The loader also derives read-only metadata such as `idleMode` (`tracked` / `anim
 
 #### Accessory attachments
 
-Head and mouth accessories render as separate layers outside the pet media, so they keep their own colors. Their fixed paint order is pet media, head, then mouth. Static attachments stay on the normal media channel; while either selected slot uses `followTarget`, that SVG is rendered through the object channel so the external layers can follow their animated targets. Each slot must provide complete attachment coverage before Settings exposes its picker:
+Head and mouth accessories render as separate layers outside the pet media, so they keep their own colors. Their fixed paint order is pet media, head, then mouth — a head `files[basename]` descriptor may opt a single visual into `behindPet: true` to paint the head layer below the pet media for that visual only. Static attachments stay on the normal media channel; while either selected slot uses `followTarget`, that SVG is rendered through the object channel so the external layers can follow their animated targets. Each slot must provide complete attachment coverage before Settings exposes its picker:
 
 ```json
 "customization": {
@@ -342,6 +342,7 @@ Head and mouth accessories render as separate layers outside the pet media, so t
 - Head attachments may define sparse `itemOverrides.<catalog-id>.files` entries. An exact item/file descriptor wins over the materialized base file descriptor; there is no additional default or mini fallback. `itemOverrides` requires the PR #811 accessory runtime (the first release after 0.16.0); Clawd 0.16.0 and older reject this new key instead of ignoring it.
 - `mouthAccessories` intentionally has no `itemOverrides` in this schema version.
 - Use `{ "visibility": "hidden" }` for poses where an accessory should disappear, such as a covered sleeping pose. Do not combine `visibility` with placement fields.
+- `behindPet` is an optional boolean on a head `files[basename]` descriptor (never on `default` / `mini`, never on the mouth slot). It paints the head layer behind the pet media for that visual, which keeps sprite-drawn effects that rise above the head — such as the idle-reading thought particles — visible instead of being covered by wide headwear. The rest of the descriptor is unchanged (an explicit `staticFrame` is still required), it must not be combined with `{ "visibility": "hidden" }`, and hit geometry is unaffected. Only the bottom sliver of tall headwear that overlaps the head silhouette is hidden, and only while that visual plays.
 - Every reachable state, reaction, idle animation, tier, display hint, mini state, low-power override, update visual, DND sleep transition, and declared idle easter egg must be covered. Incomplete or stale metadata disables only the affected head or mouth capability.
 - Themes choose attachment geometry only. They cannot add accessory files, URLs, scripts, selector heuristics, or custom renderer code.
 

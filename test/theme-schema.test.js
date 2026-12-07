@@ -304,6 +304,10 @@ describe("theme schema validation", () => {
             "sleeping.svg": {
               visibility: "hidden",
             },
+            "reading.svg": {
+              staticFrame: { cx: 50, baseY: 20, width: 30 },
+              behindPet: true,
+            },
           },
         },
       },
@@ -322,6 +326,13 @@ describe("theme schema validation", () => {
     assert.deepStrictEqual(
       normalized.customization.accessories.files["sleeping.svg"],
       { visibility: "hidden" }
+    );
+    assert.deepStrictEqual(
+      normalized.customization.accessories.files["reading.svg"],
+      {
+        staticFrame: { cx: 50, baseY: 20, width: 30 },
+        behindPet: true,
+      }
     );
   });
 
@@ -610,6 +621,30 @@ describe("theme schema validation", () => {
             visibility: "hidden",
             staticFrame: { cx: 50, baseY: 20, width: 30 },
           },
+        },
+      },
+      {
+        default: { staticFrame: { cx: 50, baseY: 20, width: 30 } },
+        files: {
+          "idle.svg": {
+            staticFrame: { cx: 50, baseY: 20, width: 30 },
+            behindPet: "yes",
+          },
+        },
+      },
+      {
+        default: { staticFrame: { cx: 50, baseY: 20, width: 30 } },
+        files: {
+          "sleeping.svg": {
+            visibility: "hidden",
+            behindPet: true,
+          },
+        },
+      },
+      {
+        default: { staticFrame: { cx: 50, baseY: 20, width: 30 } },
+        files: {
+          "idle.svg": { behindPet: true },
         },
       },
     ]) {

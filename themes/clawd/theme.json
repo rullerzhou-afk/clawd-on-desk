@@ -387,7 +387,8 @@
               "baseY": 6.5,
               "width": 16
             }
-          }
+          },
+          "behindPet": true
         },
         "clawd-error.svg": {
           "visibility": "hidden"

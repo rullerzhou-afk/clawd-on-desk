@@ -4330,6 +4330,28 @@ describe("renderer pet accessory wardrobe", () => {
     assert.strictEqual(harness.mouthAccessory.data, "../assets/accessories/cigarette.svg");
   });
 
+  it("paints the head accessory behind the pet only for a behindPet descriptor", () => {
+    const config = dualSlotConfig();
+    config.accessorySlots.head.attachments.files["reading.svg"] = {
+      staticFrame: { cx: 50, baseY: 40, width: 20 },
+      behindPet: true,
+    };
+    const harness = createRendererHarness({ initialObjectData: "", themeConfig: config });
+    harness.api.pendingNext.listeners.get("load")();
+    harness.accessory.onload();
+    harness.mouthAccessory.onload();
+    assert.strictEqual(harness.accessoryLayer.style.zIndex, "");
+
+    harness.api.swapToFile("reading.svg", "idle", false);
+    harness.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(harness.accessory.style.visibility, "visible");
+    assert.strictEqual(harness.accessoryLayer.style.zIndex, "-1");
+
+    harness.api.swapToFile("first.svg", "idle", false);
+    harness.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(harness.accessoryLayer.style.zIndex, "");
+  });
+
   it("keeps a hot-selected mouth object mounted but invisible until its SVG loads", () => {
     const config = dualSlotConfig();
     config.accessorySlots.mouth.attachments.files["hidden.svg"] = { visibility: "hidden" };

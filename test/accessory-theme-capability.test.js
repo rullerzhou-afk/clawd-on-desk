@@ -170,6 +170,19 @@ describe("built-in accessory capability contracts", () => {
     );
   });
 
+  it("keeps the reading idle's thought particles above the head accessory", () => {
+    const theme = themeLoader.loadTheme("clawd", { strict: true });
+    const rendererConfig = themeLoader.createThemeContext(theme).getRendererConfig();
+    const head = rendererConfig.accessoryAttachments.files["clawd-idle-reading.svg"];
+
+    assert.strictEqual(head.behindPet, true);
+    assert.deepStrictEqual(head.staticFrame, { cx: 7.5, baseY: 6.5, width: 16 });
+    // The mouth slot has its own reading descriptor (mouth-relative frame); the
+    // behind-pet opt-in is head-only and must not leak into the mouth layer.
+    const mouth = rendererConfig.mouthAccessoryAttachments.files["clawd-idle-reading.svg"];
+    assert.strictEqual(mouth && mouth.behindPet, undefined);
+  });
+
   it("projects all Cloudling usages including DND and verifies exact dynamic targets", () => {
     const { raw, normalized } = capabilityPair("cloudling");
     const usages = projectThemeVisualUsages(raw);
