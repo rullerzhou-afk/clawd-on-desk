@@ -29,6 +29,12 @@ describe("resolveHookAgentId", () => {
     assert.strictEqual(resolveHookAgentId({ agent_id: "  codebuddy  " }).agentId, "codebuddy");
   });
 
+  it("keeps local-monitor identities out of HTTP state and permission routing", () => {
+    const result = resolveHookAgentId({ agent_id: "claude-desktop", hook_source: "codex-official" });
+    assert.strictEqual(result.rejected, true);
+    assert.strictEqual(result.agentId, null);
+  });
+
   it("maps hook_source when agent_id is missing", () => {
     assert.deepStrictEqual(resolveHookAgentId({ hook_source: "codex-official" }), {
       agentId: "codex",

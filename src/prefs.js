@@ -525,6 +525,7 @@ const SCHEMA = {
       // impossible) and there is no Notification event, so both flags default
       // off.
       "minimax": { integrationInstalled: false, enabled: false, permissionsEnabled: false, notificationHookEnabled: false },
+      "claude-desktop": { integrationInstalled: false, enabled: false, permissionsEnabled: false, notificationHookEnabled: false },
       "kiro-cli": { integrationInstalled: false, enabled: false, permissionsEnabled: true, notificationHookEnabled: true },
       "kimi-cli": { integrationInstalled: false, enabled: false, permissionsEnabled: true, notificationHookEnabled: true },
       "qwen-code": { integrationInstalled: false, enabled: false, permissionsEnabled: true, notificationHookEnabled: true },

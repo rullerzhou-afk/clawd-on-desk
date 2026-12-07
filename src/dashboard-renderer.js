@@ -1513,15 +1513,14 @@ function createCard(session, now) {
     const button = document.createElement("button");
     button.type = "button";
     const focusTargetType = session.focusTarget && session.focusTarget.type;
-    button.textContent = focusTargetType === "codebuddy-ide"
-      ? t("dashboardOpenCodeBuddy")
-      : focusTargetType === "codex-app"
-      ? t("dashboardOpenCodexApp")
-      : focusTargetType === "codex-thread"
-      ? t("dashboardOpenCodexSession")
-      : focusTargetType === "dsh-desktop"
-        ? t("dashboardOpenDshDesktop")
-        : t("dashboardJumpTerminal");
+    const focusLabel = {
+      "codebuddy-ide": "dashboardOpenCodeBuddy",
+      "codex-app": "dashboardOpenCodexApp",
+      "cowork-session": "dashboardOpenCoworkSession",
+      "codex-thread": "dashboardOpenCodexSession",
+      "dsh-desktop": "dashboardOpenDshDesktop",
+    }[focusTargetType] || "dashboardJumpTerminal";
+    button.textContent = t(focusLabel);
     button.disabled = session.canFocus !== true;
     if (button.disabled) {
       button.title = focusUnavailableText(session);

@@ -3045,6 +3045,14 @@ function focusDashboardSession(sessionId, options = {}) {
       .catch(() => focusLog(`focus result branch=codex-app reason=process-focus-failed source=${requestSource} sid=${id}`));
     return true;
   }
+  if (focusTarget.type === "cowork-session") {
+    // The monitor supplies the local session ID. Only open the fixed URL
+    // reconstructed in main, never a URL supplied by a renderer.
+    shell.openExternal(focusTarget.url).catch((err) => {
+      focusLog(`focus result branch=cowork-session reason=open-failed source=${requestSource} error=${err.message}`);
+    });
+    return true;
+  }
   if (focusTarget.type === "codex-thread" && focusTarget.url) {
     focusCodexThreadTarget({
       shell,
@@ -6640,14 +6648,14 @@ if (!gotTheLock) {
     shortcutRuntime.registerPersistentShortcutsFromSettings();
     quotaAlertsRuntime.start();
 
-    // Construct log monitors. We always instantiate them so toggling the
-    // agent on/off later can call start()/stop() without paying the require
-    // cost at click time. Whether we call .start() right now depends on the
-    // agent-gate snapshot — a user who disabled Codex at last shutdown
-    // shouldn't see its file watcher spin up on the next launch.
+    // Codex initializes its fallback even when disabled. The standalone
+    // Desktop monitor is created only when the user enables it.
     agentRuntime.startCodexLogMonitor();
     if (_runtimeAgentGate.isAgentEnabled("kiro-desktop") && _runtimeAgentGate.isAgentIntegrationInstalled("kiro-desktop")) {
       agentRuntime.startMonitorForAgent("kiro-desktop", { integrationInstalled: true });
+    }
+    if (_runtimeAgentGate.isAgentEnabled("claude-desktop")) {
+      agentRuntime.startMonitorForAgent("claude-desktop");
     }
 
     // Auto-install VS Code/Cursor terminal-focus extension

@@ -14708,6 +14708,36 @@ describe("settings renderer browser environment", () => {
     assert.strictEqual(autoStart.extraElement, null);
   });
 
+  it("offers the detected Claude Desktop monitor as a switch without an installer", () => {
+    const id = "claude-desktop";
+    const harness = loadAgentsTabForTest({
+      snapshot: { agents: { [id]: { integrationInstalled: false, enabled: false } } },
+      agentMetadata: [{ id, name: "Claude Desktop (Chat/Cowork)", eventSource: "log-poll", localLogAvailable: true }],
+    });
+    harness.core.ops.requestRender({ content: true });
+    const section = harness.content.querySelector(".agent-section-connected");
+    assert.ok(section);
+    assert.match(collectText(section), /Claude Desktop/);
+    assert.ok(section.querySelector(".switch"));
+    assert.equal(harness.core.state.mountedControls.agentIntegrationActions.has(id), false);
+    // No installer, so the card explains itself in a collapsible body; that
+    // body also gives it the same disclosure chevron as installed agents.
+    assert.ok(section.querySelector(".agent-subgroup .collapsible-group-chevron"));
+    const detail = section.querySelector(".agent-log-poll-detail");
+    assert.ok(detail);
+    assert.match(collectText(detail), /rowClaudeDesktopLogPoll\b/);
+    assert.match(collectText(detail), /rowClaudeDesktopLogPollDesc/);
+  });
+
+  it("does not add the Claude Desktop explanation to other agents", () => {
+    const harness = loadAgentsTabForTest({
+      snapshot: { agents: { qoder: { integrationInstalled: true, enabled: true } } },
+      agentMetadata: [{ id: "qoder", name: "Qoder", eventSource: "hook", capabilities: {} }],
+    });
+    harness.core.ops.requestRender({ content: true });
+    assert.equal(harness.content.querySelector(".agent-log-poll-detail"), null);
+  });
+
   it("shows the TraeCode enable-in-Trae hint on the card when the integration is installed", () => {
     const harness = loadAgentsTabForTest({
       snapshot: {

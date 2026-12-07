@@ -28,6 +28,8 @@ npm install
 
 全新安装默认只安装并启用 Claude Code 和 Codex。其他本机 agent 需要先到 **Settings → AI 编程工具** 点该 agent 的 **Install / 安装**；安装且启用后，Clawd 才会在启动时继续同步对应 hook / plugin / extension。单独关闭 agent 只会停止事件入口，不会卸载文件；要卸载，展开卡片、点底部的 **Disconnect… / 断开…**，再点出现的 **Uninstall / 卸载**，它只删除 Clawd 管理的 hook / plugin / extension 条目，并同时禁用该 agent。没装的工具展开后有 **不装本机文件，只打开接收入口** 开关，给 SSH / WSL 里自己装 hooks 的场景用。
 
+**Claude Desktop（Chat/Cowork）** 可在 **Settings → AI 编程工具** 中单独启用。启用后新开一个本地 Cowork 任务，即可在桌宠中看到运行和完成状态。Clawd 会核对桌面日志中的状态记录与同一配置目录下的会话标记，并从标记文件读取可用的会话标题。只有同时生成这两类记录的任务才能被识别。桌面端 Code 页签沿用 Claude Code 集成。
+
 **自定义 HTTP Agent** — Settings 可以注册其他本机可执行文件并分配稳定的 `custom-...` ID，但“注册”不会自动安装 hook，也不会让普通应用自动上报事件。自定义 Agent v1 仅支持状态：应用或你编写的 adapter 必须主动向 Clawd 运行时的 `/state` 地址 POST 生命周期事件；权限决定仍留在应用自己的界面中。动态端口发现、请求体、三平台示例以及禁用/移除语义见 [custom-agent-http.md](custom-agent-http.md)。
 
 **Claude Code** — 开箱即用。Clawd 启动时会自动注册 hooks。只有在确认 Claude Code 版本兼容时才会注册 versioned hooks（`PreCompact`、`PostCompact`、`StopFailure`）；如果版本无法确认，会自动回退到核心 hooks，并清理旧的不兼容条目。除了监听 `~/.claude/settings.json` 所在目录的变化外，Clawd 还会每 5 分钟做一次只读健康巡检——即使 hook 脚本是在系统 Temp 等其他目录被清理、且 `settings.json` 本身完全没变化，也能发现并自动修复。同一问题连续自动修复 3 次仍失败会停止自动重试，Doctor 会提示手动 Fix；如果是当前安装包自身的 hook 脚本缺失（例如安装损坏），Clawd 不会盲目重写配置，会提示重新安装或重新解压。
