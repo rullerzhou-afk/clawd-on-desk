@@ -138,10 +138,15 @@ For ordinary `approval/request`, the plugin prepends a blocking listener:
 - `policy="never"` is enforced by DSH before listener dispatch and cannot be
   overridden by Clawd.
 
-`ask_user_question` stays entirely in DSH's native provider. Clawd does not
-replace private provider state, create a second question bubble, or auto-answer
-questions. DSH approvals also remain manual when Clawd auto-tools or unattended
-mode is enabled; per-session grants are not offered in this experimental release.
+`ask_user_question` stays entirely in DSH's native provider: Clawd never
+replaces private provider state, offers answer controls, or auto-answers a
+question. When the plugin reports a `ask_user_question` tool call, Clawd shows
+a read-only reminder card for that session ("DeepSeek Harness needs input") so
+an agent blocked on a question in a background window does not go unnoticed;
+the card closes as soon as the tool result or a turn end arrives, and its only
+action is to bring the DSH session forward. DSH approvals also remain manual
+when Clawd auto-tools or unattended mode is enabled; per-session grants are not
+offered in this experimental release.
 
 ## Requirements
 

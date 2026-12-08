@@ -4,9 +4,12 @@
 //   - session/created, session/event, session/disposed for state
 //   - sessionProjections snapshot/onChanged for context occupancy
 //   - approval/request waterfall for ordinary tool approvals
+//   - user-questions/request waterfall, observed only
 //
-// The plugin deliberately does not register or replace userQuestions. DSH's
-// native provider remains the sole owner of ask_user_question.
+// The plugin never registers or replaces userQuestions: DSH's native provider
+// remains the sole owner of ask_user_question. The observer below only tells
+// Clawd that a session is blocked on a question, then releases the request
+// unchanged so the native answerer still decides.
 
 import { randomUUID } from 'node:crypto'
 import { postState, requestPermission } from './clawd-client.js'
@@ -113,6 +116,21 @@ export function contextUsageFromPressure(pressure) {
 // Metadata (title / context occupancy) only annotates an existing session and
 // deliberately never carries the carrier: a metadata-only request must not be
 // able to change where a session came from.
+// A pending question is a side channel: DSH keeps the answer and the option
+// list, Clawd only needs to know the agent is blocked on the user. No request
+// body (prompt text, labels, answers) is copied here on purpose.
+export function questionPayload(session, carrier = null) {
+  const rawId = session?.id
+  if (!rawId) return null
+  return {
+    agent_id: AGENT_ID,
+    hook_source: HOOK_SOURCE,
+    ...sessionFields(session),
+    ...(carrier === DESKTOP_CARRIER ? { dsh_carrier: DESKTOP_CARRIER } : {}),
+    dsh_question: { phase: 'request' },
+  }
+}
+
 export function metadataPayload(session, metadata = {}) {
   const title = boundedText(metadata.title, TITLE_MAX)
   const hasContextPressure = Object.hasOwn(metadata, 'contextPressure')
@@ -403,6 +421,21 @@ export function createSessionObservers(sender, options = {}) {
     sender.enqueue(statePayload(session, payloadMapping, { eventSeq: event?.seq }, carrier))
   })
 
+  // Waterfall observer: the return value is DSH's answer, so this must stay
+  // synchronous, swallow every failure, and hand the request straight back.
+  // Clawd can never change what the user sees or answers here.
+  const handleUserQuestion = (request, next) => {
+    const release = typeof next === 'function' ? next : () => undefined
+    if (lifetimeSignal?.aborted) return release()
+    try {
+      const payload = questionPayload(request?.agent?.session, carrier)
+      if (payload) sender.enqueue(payload)
+    } catch {
+      // A broken observer must never veto DSH's own question flow.
+    }
+    return release()
+  }
+
   const handleSessionDisposed = safely((session) => {
     const title = currentSessionTitle(session)
     sender.enqueue(statePayload(session, {
@@ -440,6 +473,7 @@ export function createSessionObservers(sender, options = {}) {
     handleSessionCreated,
     handleSessionEvent,
     handleSessionDisposed,
+    handleUserQuestion,
     attachProjections,
     attachApproval,
   }
@@ -466,6 +500,8 @@ export function apply(ctx, config = {}) {
   ctx.on('session/created', observers.handleSessionCreated)
   ctx.on('session/event', observers.handleSessionEvent)
   ctx.on('session/disposed', observers.handleSessionDisposed)
+  // Observe only: no prepend, no answer, no service replacement.
+  ctx.on('user-questions/request', observers.handleUserQuestion)
 
   ctx.inject(['sessionProjections'], observers.attachProjections)
   ctx.inject(['approval'], observers.attachApproval)

@@ -44,6 +44,30 @@ test("DSH bridge maps only public session events and never copies tool arguments
   assert.strictEqual(JSON.stringify(payload).includes("never"), false);
 });
 
+test("DSH bridge observes a user question without changing the answer", async () => {
+  const { questionPayload, createSessionObservers } = await bridge();
+  const payload = questionPayload({ id: "s1", header: { cwd: "C:/repo" } }, "desktop");
+  assert.strictEqual(payload.session_id, "deepseek-harness:s1");
+  assert.strictEqual(payload.dsh_carrier, "desktop");
+  assert.deepStrictEqual(payload.dsh_question, { phase: "request" });
+  assert.strictEqual(questionPayload(undefined), null, "a question without a session cannot be reported");
+
+  const posted = [];
+  const observers = createSessionObservers({
+    enqueue: (entry) => { posted.push(entry); return true; },
+    clear() {},
+  }, { carrier: "desktop" });
+  let released = 0;
+  const answer = observers.handleUserQuestion(
+    { agent: { session: { id: "s1" } }, questions: [{ question: "never copied" }] },
+    () => { released += 1; return "native-answer"; },
+  );
+  assert.strictEqual(answer, "native-answer", "the native answerer must still own the answer");
+  assert.strictEqual(released, 1);
+  assert.strictEqual(posted.length, 1);
+  assert.strictEqual(JSON.stringify(posted[0]).includes("never copied"), false);
+});
+
 test("DSH bridge flags a failed tool result from the message or its content items", async () => {
   const { mapSessionEvent } = await bridge();
   const failure = { event: "PostToolUseFailure", state: "error" };
@@ -413,7 +437,10 @@ test("DSH plugin registers public seams only and contains session/created except
     effect(factory) { disposer = factory(); },
   };
   apply(ctx);
-  assert.deepStrictEqual([...listeners.keys()], ["session/created", "session/event", "session/disposed"]);
+  assert.deepStrictEqual([...listeners.keys()], [
+    "session/created", "session/event", "session/disposed", "user-questions/request",
+  ]);
+  assert.strictEqual(typeof listeners.get("user-questions/request"), "function");
   assert.deepStrictEqual(injections, [["sessionProjections"], ["approval"]]);
   assert.strictEqual(approvalListeners.length, 1);
   assert.strictEqual(approvalListeners[0].name, "approval/request");
