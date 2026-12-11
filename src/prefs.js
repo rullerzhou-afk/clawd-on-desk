@@ -362,6 +362,21 @@ const SCHEMA = {
   // Separate, explicit consent for the broader permission-summary disclosure.
   // Never infer this from the legacy session-only mobile preview opt-in.
   mobilePermissionPreviewEnabled: { type: "boolean", default: false },
+  // Independent script/hardware API. Mobile opt-in never grants control.
+  externalApiEnabled: { type: "boolean", default: false },
+  externalApiLanEnabled: { type: "boolean", default: false },
+  externalApiFocusEnabled: { type: "boolean", default: false },
+  externalApiApprovalEnabled: { type: "boolean", default: false },
+  // New decision families are independent opt-ins; old approval grants do
+  // not authorize answering questions, plan review or session automation.
+  externalApiAnswerEnabled: { type: "boolean", default: false },
+  externalApiPlanReviewEnabled: { type: "boolean", default: false },
+  externalApiSessionTrustEnabled: { type: "boolean", default: false },
+  externalApiPetEnabled: { type: "boolean", default: false },
+  externalApiPort: {
+    type: "number", default: 23339,
+    validate: (value) => Number.isInteger(value) && value >= 1 && value <= 65535,
+  },
   // When true, prevent the OS from sleeping while any agent task is in
   // progress (working/thinking/etc.); allow sleep again once tasks finish.
   keepAwakeWhileWorking: { type: "boolean", default: false },

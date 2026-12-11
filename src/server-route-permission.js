@@ -803,7 +803,14 @@ function startRemoteApproval(ctx, permEntry) {
     permEntry
     && isDecisionInteraction(permEntry.interaction)
     && permEntry.interaction.intent === INTERACTION_INTENT.PLAN_REVIEW
-  ) return;
+  ) {
+    // Plan review has no Telegram/Feishu decision contract. The independent
+    // external owner can publish this exact, post-automation request without
+    // adding it to those legacy remote channels.
+    try { if (typeof ctx.trackExternalInteraction === "function") ctx.trackExternalInteraction(permEntry); }
+    catch { ctx.permLog("external plan observation unavailable; desktop request remains pending"); }
+    return;
+  }
   if (typeof ctx.maybeStartRemoteApproval !== "function") return;
   try {
     ctx.maybeStartRemoteApproval(permEntry);

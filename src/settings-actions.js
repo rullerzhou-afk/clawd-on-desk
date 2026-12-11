@@ -665,6 +665,15 @@ const updateRegistry = {
     commandOnly: true,
     lockKey: "mobilePreview",
   },
+  externalApiEnabled: { validate: requireBoolean("externalApiEnabled"), lockKey: "externalApi" },
+  externalApiLanEnabled: { validate: requireBoolean("externalApiLanEnabled"), lockKey: "externalApi" },
+  externalApiFocusEnabled: { validate: requireBoolean("externalApiFocusEnabled"), lockKey: "externalApi" },
+  externalApiApprovalEnabled: { validate: requireBoolean("externalApiApprovalEnabled"), lockKey: "externalApi" },
+  externalApiAnswerEnabled: { validate: requireBoolean("externalApiAnswerEnabled"), lockKey: "externalApi" },
+  externalApiPlanReviewEnabled: { validate: requireBoolean("externalApiPlanReviewEnabled"), lockKey: "externalApi" },
+  externalApiSessionTrustEnabled: { validate: requireBoolean("externalApiSessionTrustEnabled"), lockKey: "externalApi" },
+  externalApiPetEnabled: { validate: requireBoolean("externalApiPetEnabled"), lockKey: "externalApi" },
+  externalApiPort: { validate: requireIntegerInRange("externalApiPort", 1, 65535), lockKey: "externalApi" },
 
   // ── System-backed prefs (object-form: validate + effect pre-commit gate) ──
   autoStartWithClaude,
@@ -1026,6 +1035,16 @@ function setPermissionAutomationMode(payload, deps) {
     commit[warningKey] = true;
   }
   return { status: "ok", commit };
+}
+
+function externalClientCommand(dependency) {
+  const command = (payload, deps = {}) => {
+    if (typeof deps[dependency] !== "function") return { status: "error", code: "CLIENT_SERVICE_UNAVAILABLE" };
+    try { return deps[dependency](payload); }
+    catch { return { status: "error", code: "TOKEN_WRITE_FAILED" }; }
+  };
+  command.lockKey = "externalApi";
+  return command;
 }
 
 function setMobilePermissionPreviewEnabled(payload, deps = {}) {
@@ -2962,6 +2981,10 @@ const commandRegistry = {
   setDeepseekBalanceCollectionEnabled,
   setPermissionAutomationMode,
   setMobilePermissionPreviewEnabled,
+  "externalApi.createClient": externalClientCommand("createExternalApiClient"),
+  "externalApi.updateClient": externalClientCommand("updateExternalApiClient"),
+  "externalApi.rotateClientToken": externalClientCommand("rotateExternalApiClientToken"),
+  "externalApi.revokeClient": externalClientCommand("revokeExternalApiClient"),
   "mobilePreview.refreshPairCode": refreshMobilePairCode,
   "mobilePreview.resetAccess": resetMobileAccess,
   "mobilePreview.revokeDevice": revokeMobileDevice,

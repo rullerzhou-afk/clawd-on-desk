@@ -28,6 +28,9 @@ const { isPassiveNotifyEntry, isNativeQuestionNotify } = require("./passive-noti
 const { DEFAULT_CODEX_PROFILE_ID } = require("./codex-profiles");
 const { isCodexRemoteFallbackSuppressed } = require("./codex-remote-fallback-notice");
 const { validateQuestionAnswers } = require("./agent-question-wire");
+const { createExternalPermissionChannel } = require("./external-permission-channel");
+const { describeExternalQuestions, mapExternalAnswers, describeExternalPlan,
+  validateExternalPlanFeedback } = require("./external-interaction-wire");
 const { reminderHolds } = require("./permission-reminder");
 const { isPermissionReviewEnabled } = require("./permission-review");
 const { reviewStampAllows } = require("./permission-review-command");
@@ -694,6 +697,13 @@ function computeBubbleStackLayout({
   return buildCorner(fixedCorner, true);
 }
 
+function setOwnElicitationAnswer(answers, question, value) {
+  // Upstream question text is an exact wire key, including strings such as
+  // "__proto__". A plain assignment would silently invoke the object setter
+  // and lose the answer while returning a successful allow.
+  Object.defineProperty(answers, question, { value, enumerable: true, configurable: true, writable: true });
+}
+
 function buildElicitationUpdatedInput(toolInput, answers) {
   const input = toolInput && typeof toolInput === "object" ? toolInput : {};
   const questions = Array.isArray(input.questions) ? input.questions : [];
@@ -705,7 +715,7 @@ function buildElicitationUpdatedInput(toolInput, answers) {
       ? answers[question.question]
       : undefined;
     if (typeof answer === "string" && answer.trim()) {
-      normalizedAnswers[question.question] = answer.trim();
+      setOwnElicitationAnswer(normalizedAnswers, question.question, answer.trim());
     }
   }
 
@@ -733,7 +743,7 @@ function remapIndexedElicitationAnswers(toolInput, indexedAnswers) {
     const question = questions[i];
     if (!question || typeof question.question !== "string" || !question.question) continue;
     if (!Object.prototype.hasOwnProperty.call(source, String(i))) continue;
-    answers[question.question] = source[String(i)];
+    setOwnElicitationAnswer(answers, question.question, source[String(i)]);
   }
   return answers;
 }
@@ -780,7 +790,7 @@ function validateAndRemapIndexedElicitationAnswers(toolInput, indexedAnswers) {
     if (typeof answer !== "string" || !answer.trim()) {
       return { ok: false, reason: `elicitation answer ${i} is empty` };
     }
-    answers[wireQuestion] = answer.trim();
+    setOwnElicitationAnswer(answers, wireQuestion, answer.trim());
   }
   return { ok: true, answers };
 }
@@ -895,6 +905,17 @@ const t = createTranslator(() => ctx.lang);
 
 // Each entry: { res, abortHandler, suggestions, sessionId, bubble, hideTimer, toolName, toolInput, resolvedSuggestion, createdAt, measuredHeight }
 const pendingPermissions = [];
+const externalPermissions = createExternalPermissionChannel({
+  isPending: (entry) => pendingPermissions.includes(entry),
+  describeEntry: describeExternalPermission,
+  applyDecision: applyExternalInteraction,
+  getTrustRecord: (entry) => ctx.getExternalSessionTrustRecord?.(entry) || null,
+  grantTrust: (entry, proof) => ctx.grantExternalSessionTrust?.(entry, proof) || { status: "unavailable" },
+  revokeTrust: (grantId) => ctx.revokeExternalSessionTrust?.(grantId) || { status: "unavailable" },
+  onAvailable: () => {
+    for (const entry of pendingPermissions) entry._startLateExternalApproval?.();
+  },
+});
 let expandedPermissionEntry = null;
 // Presentation/projection state is owned beside pendingPermissions. Raw
 // permission entries never cross this boundary: consumers receive only frozen,
@@ -3162,6 +3183,7 @@ function dismissPermissionWithoutDecision(permEntry, message) {
 }
 
 function notifyPermissionsChanged(reason) {
+  externalPermissions.refresh();
   if (expandedPermissionEntry && !pendingPermissions.includes(expandedPermissionEntry)) {
     expandedPermissionEntry = null;
   }
@@ -3797,6 +3819,9 @@ function getTelegramApprovalClient() {
 
 function getRemoteApprovalClients() {
   const clients = [];
+  if (externalPermissions.client.isEnabled()) {
+    clients.push({ name: "external-api", client: externalPermissions.client });
+  }
   const telegramClient = getTelegramApprovalClient();
   if (telegramClient) clients.push({ name: "telegram", client: telegramClient });
   if (typeof ctx.getRemoteApprovalClients === "function") {
@@ -3838,6 +3863,7 @@ function notifyRemoteApprovalResolved(permEntry, outcome = {}, options = {}) {
 }
 
 function cancelRemoteApproval(permEntry, options = {}) {
+  if (permEntry) delete permEntry._startLateExternalApproval;
   if (permEntry && permEntry.sessionTrustCandidate && typeof ctx.cancelSessionTrustCandidate === "function") {
     try {
       ctx.cancelSessionTrustCandidate(permEntry, {
@@ -3973,10 +3999,99 @@ function dismissPermissionForTerminal(perm) {
   ctx.focusTerminalForSession(perm.sessionId, { fallbackEntry: buildPermissionFocusEntry(perm) });
 }
 
+// Separate manual interaction liveness from automation liveness. The reviewed
+// local family-question route holds a real response and has its own submission
+// acknowledgement; it must never acquire ordinary approval/session-trust.
+function isExternalInteractionLive(entry) {
+  if (entry?.isFamilyQuestion) return pendingPermissions.includes(entry) && !entry.questionAwaitingDelivery
+    && !entry.questionDeliveryUnconfirmed && entry.res && !entry.res.destroyed && !entry.res.writableEnded
+    && typeof entry.submitQuestionAnswers === "function";
+  return isPermissionEntryLive(entry);
+}
+
+// Only route-owned capabilities authorize an interaction. Public question
+// IDs/plan previews are detached from the exact protocol inputs kept here.
+function describeExternalPermission(entry) {
+  if (!isExternalInteractionLive(entry) || !isValidInteraction(entry.interaction)
+    || isPermissionEntryHeadless(entry)
+    || entry.codexAutomationClaim === true
+    || !getAgent(entry.agentId)
+    || ctx.doNotDisturb
+    || (typeof ctx.isAgentEnabled === "function" && !ctx.isAgentEnabled(entry.agentId))
+    || ((!isDecisionInteraction(entry.interaction) || entry.isZcode || entry.isFamilyQuestion)
+      && typeof ctx.isAgentPermissionsEnabled === "function" && !ctx.isAgentPermissionsEnabled(entry.agentId))) return null;
+  if ((entry.subagentId || entry.subagentType) && !isDecisionInteraction(entry.interaction)
+    && (typeof ctx.isAgentSubagentPermissionsEnabled !== "function"
+      || !ctx.isAgentSubagentPermissionsEnabled(entry.agentId))) return null;
+  if (entry.isCodex && !(entry.codexAutoManual === true
+      && typeof ctx.getCodexPermissionMode === "function" && ctx.getCodexPermissionMode() === "auto")
+    && (typeof ctx.isCodexPermissionInterceptEnabled !== "function"
+      || !ctx.isCodexPermissionInterceptEnabled())) return null;
+  const session = ctx.sessions?.get(entry.sessionId);
+  const record = {
+    sessionId: entry.sessionId,
+    agentId: entry.agentId,
+    toolName: compactRemoteApprovalText(entry.toolName || "", 80),
+    summary: buildRemoteApprovalSummary(entry),
+    folder: compactRemoteApprovalText(basenameForDisplay(session?.cwd || entry.cwd || ""), 80),
+    createdAt: Number.isFinite(entry.createdAt) ? entry.createdAt : null,
+    kind: entry.interaction.intent,
+    actions: [],
+  };
+  if (entry.interaction.intent === INTERACTION_INTENT.HUMAN_QUESTION && entry.interaction.capabilities.answerQuestions) {
+    const questions = describeExternalQuestions(entry);
+    return questions ? { ...record, summary: t("eventLabelElicitation"), questions, actions: ["answer"] } : null;
+  }
+  if (entry.interaction.intent === INTERACTION_INTENT.PLAN_REVIEW && entry.agentId === "claude-code"
+    && entry.interaction.capabilities.allowDeny && entry.interaction.capabilities.planFeedback) {
+    const plan = describeExternalPlan(entry);
+    return plan ? { ...record, summary: null, plan, actions: ["plan-accept", "plan-feedback"] } : null;
+  }
+  if (!isRemoteApprovalActionable(entry) || entry.interaction.capabilities.allowDeny !== true
+    || getAgent(entry.agentId)?.capabilities?.permissionApproval !== true) return null;
+  record.notices = buildRemoteApprovalPayload(entry).fields.filter(field =>
+    field.label === t("approvalDetailReminder") || field.label === t("approvalDetailReview")
+  ).map(field => field.value);
+  record.actions = ["allow", "deny"];
+  if (typeof ctx.canOfferSessionTrust === "function" && ctx.canOfferSessionTrust(entry)) record.actions.push("session-trust");
+  return record;
+}
+
+function applyExternalInteraction(entry, action, payload) {
+  if (action === "answer") {
+    const answers = mapExternalAnswers(entry, payload);
+    if (!answers) return { status: "invalid" };
+    if (entry.isFamilyQuestion) {
+      const wireAnswers = validateQuestionAnswers(entry.familyQuestionWire, answers);
+      if (!wireAnswers) return { status: "invalid" };
+      entry.submitQuestionAnswers(wireAnswers);
+      return { status: entry.questionAwaitingDelivery ? "submitted" : "unavailable" };
+    }
+    const wireInput = entry.elicitationWireInput || entry.toolInput;
+    const validated = validateAndRemapIndexedElicitationAnswers(wireInput, answers);
+    if (!validated.ok || (entry.isZcode && !isZcodeElicitationUpdatedInput(buildElicitationUpdatedInput(wireInput, validated.answers)))) return { status: "invalid" };
+    return { status: handleRemoteApprovalDecision(entry, { type: "elicitation-submit", answers }, "external-api", externalPermissions.client) ? "applied" : "invalid" };
+  }
+  if (action === "plan-feedback") {
+    const feedback = validateExternalPlanFeedback(payload);
+    if (!feedback) return { status: "invalid" };
+    setRemoteResolutionOutcome(entry, { decision: "plan-feedback", actionLabel: "Plan revision requested", source: "external-api" }, "external-api");
+    resolvePermissionEntry(entry, "deny", feedback, resolutionOptions("resolved", true));
+    return { status: "applied" };
+  }
+  const decision = action === "plan-accept" ? "allow" : action;
+  if (decision !== "allow" && decision !== "deny") return { status: "invalid" };
+  return { status: handleRemoteApprovalDecision(entry, decision, "external-api", externalPermissions.client) ? "applied" : "unavailable" };
+}
+
 function maybeStartRemoteApproval(permEntry) {
-  if (!isRemoteApprovalActionable(permEntry)) return false;
   if (pendingPermissions.indexOf(permEntry) === -1) return false;
-  const clients = getRemoteApprovalClients();
+  // Routes reach this seam after automatic approval has had its chance. Track
+  // desktop requests even without a connected client for late subscriptions.
+  const externalRecord = externalPermissions.track(permEntry);
+  const legacyActionable = isRemoteApprovalActionable(permEntry);
+  const clients = getRemoteApprovalClients().filter(({ client }) => client === externalPermissions.client
+    ? externalPermissions.client.canReviewRecord(externalRecord) : legacyActionable);
   if (!clients.length) return false;
 
   const payload = isValidInteraction(permEntry.interaction)
@@ -4029,7 +4144,14 @@ function maybeStartRemoteApproval(permEntry) {
     if (controller) controllers.push(controller);
     let request;
     try {
-      if (
+      if (client === externalPermissions.client) {
+        const record = externalPermissions.track(permEntry);
+        if (!record) continue;
+        request = client.requestApproval(record, {
+          ...(controller ? { signal: controller.signal } : {}),
+          onDelivered: onRemoteCardDelivered,
+        });
+      } else if (
         isValidInteraction(permEntry.interaction)
         && permEntry.interaction.intent === INTERACTION_INTENT.HUMAN_QUESTION
         && permEntry.interaction.capabilities.answerQuestions
@@ -4099,6 +4221,34 @@ function maybeStartRemoteApproval(permEntry) {
       });
   }
   if (!started) return false;
+  // A late subscriber can join a request already owned by another remote
+  // channel. Append its waiter to this same settlement set, so one sibling
+  // losing connectivity cannot fall back while the external client can act.
+  permEntry._startLateExternalApproval = () => {
+    const client = externalPermissions.client;
+    if (!pendingPermissions.includes(permEntry) || !client.isEnabled()
+      || client.hasPendingRequest(permEntry)) return;
+    const record = externalPermissions.track(permEntry);
+    if (!record) return;
+    const controller = new AbortController();
+    const request = client.requestApproval(record, { signal: controller.signal, onDelivered: onRemoteCardDelivered });
+    remoteRequests.push({ name: "external-api", client, controller, signal: controller.signal });
+    controllers.push(controller);
+    permEntry.remoteApprovalRequests = remoteRequests;
+    permEntry.remoteApprovalAbortControllers = controllers;
+    Promise.resolve(request).then(decision => {
+      if (!isRemoteApprovalDecision(decision) || handleRemoteApprovalDecision(permEntry, decision, "external-api", client) === false) {
+        settledWithoutDecision += 1;
+        maybeFallBackRemoteOnlyEntry();
+      }
+    }).catch(() => {
+      settledWithoutDecision += 1;
+      maybeFallBackRemoteOnlyEntry();
+    }).finally(() => {
+      const index = permEntry.remoteApprovalAbortControllers?.indexOf(controller);
+      if (index >= 0) permEntry.remoteApprovalAbortControllers.splice(index, 1);
+    });
+  };
   permEntry.remoteApprovalRequests = remoteRequests;
   if (controllers.length) {
     permEntry.remoteApprovalAbortControllers = controllers;
@@ -4118,6 +4268,7 @@ function isRemoteApprovalDecision(decision) {
 }
 
 function remoteDecisionSource(name) {
+  if (name === "external-api") return "external-api";
   if (name === "telegram") return "remote";
   if (name === "feishu") return "feishu";
   return "remote";
@@ -6312,6 +6463,7 @@ function clearKimiNotifyBubbles(sessionId, reason = sessionId ? "kimi-session-re
 }
 
 function cleanup() {
+  externalPermissions.cleanup();
   // Unregister hotkeys
   if (registeredAllowAccel !== null) {
     try { globalShortcut.unregister(registeredAllowAccel); } catch {}
@@ -6341,6 +6493,8 @@ function cleanup() {
 return {
   showPermissionBubble, resolvePermissionEntry,
   permissionObservation,
+  externalApi: externalPermissions.api,
+  trackExternalInteraction: externalPermissions.track,
   sendPermissionResponse, repositionBubbles, permLog,
   pendingPermissions, PASSTHROUGH_TOOLS,
   getVisibleBubbleBounds,
