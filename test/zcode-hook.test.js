@@ -6,11 +6,13 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
+const { DEFAULT_TARGET_BYTES } = require("../hooks/state-payload-size");
 const {
   ZCODE_PERMISSION_HTTP_TIMEOUT_MS,
   buildPermissionBody,
   buildStateBody,
   buildZcodePermissionOutput,
+  nodeSqliteOpensReadOnly,
   normalizeToolMatchValue,
   run,
   sanitizeZcodePermissionDecision,
@@ -20,6 +22,17 @@ const {
 
 let DatabaseSync;
 try { ({ DatabaseSync } = require("node:sqlite")); } catch { /* optional on older Node */ }
+
+function writeSessionTitle(dbPath, sessionId, title) {
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec("CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT)");
+    db.prepare("INSERT INTO session VALUES (?, ?)").run(sessionId, title);
+  } finally {
+    db.close();
+  }
+}
 
 it("reports the latest stored title on ZCode state events without changing the session identity", {
   skip: !DatabaseSync && "node:sqlite is unavailable",
@@ -40,6 +53,7 @@ it("reports the latest stored title on ZCode state events without changing the s
     const result = await run({ hook_event_name: event, session_id: id, cwd }, null, {
       env,
       homeDir,
+      nodeVersion: "22.13.0",
       postState(body, _options, callback) {
         postedBody = JSON.parse(body);
         callback(true, 23333);
@@ -95,22 +109,12 @@ it("reads titles from the configured ZCode database instead of a stale default c
   const cwd = path.join(homeDir, "workspace");
   const sessionId = "sess_custom-db";
 
-  function writeTitle(dbPath, title) {
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-    const db = new DatabaseSync(dbPath);
-    try {
-      db.exec("CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT)");
-      db.prepare("INSERT INTO session VALUES (?, ?)").run(sessionId, title);
-    } finally {
-      db.close();
-    }
-  }
-
   async function postTitle(env) {
     let postedBody;
     const result = await run({ hook_event_name: "UserPromptSubmit", session_id: sessionId, cwd }, null, {
       env,
       homeDir,
+      nodeVersion: "22.13.0",
       postState(body, _options, callback) {
         postedBody = JSON.parse(body);
         callback(true, 23333);
@@ -120,9 +124,9 @@ it("reads titles from the configured ZCode database instead of a stale default c
     return postedBody.session_title;
   }
 
-  writeTitle(path.join(cliDir, "db", "db.sqlite"), "Stale default title");
-  writeTitle(path.join(homeDir, "configured.sqlite"), "Configured title");
-  writeTitle(path.join(cwd, "override.sqlite"), "Environment title");
+  writeSessionTitle(path.join(cliDir, "db", "db.sqlite"), sessionId, "Stale default title");
+  writeSessionTitle(path.join(homeDir, "configured.sqlite"), sessionId, "Configured title");
+  writeSessionTitle(path.join(cwd, "override.sqlite"), sessionId, "Environment title");
   fs.writeFileSync(path.join(cliDir, "config.json"), JSON.stringify({ storage: { sessionDbPath: "~/configured.sqlite" } }));
 
   assert.strictEqual(await postTitle({}), "Configured title");
@@ -132,6 +136,115 @@ it("reads titles from the configured ZCode database instead of a stale default c
   assert.strictEqual(await postTitle({ ZCODE_SESSION_DB_PATH: "missing.sqlite" }), undefined);
   fs.writeFileSync(path.join(cliDir, "config.json"), JSON.stringify({ storage: { sessionDbPath: "~/missing.sqlite" } }));
   assert.strictEqual(await postTitle({}), undefined);
+});
+
+it("PR #1444 follow-up: checks the Node version boundaries for read-only SQLite", () => {
+  for (const [version, supported] of [
+    ["20.18.0", false],
+    ["22.12.0", false],
+    ["22.13.0", true],
+    ["23.3.0", false],
+    ["23.4.0", true],
+    ["24.0.0", true],
+    ["25.1.0", true],
+    ["", false],
+    ["24.0", false],
+    ["24.0.invalid", false],
+  ]) {
+    assert.strictEqual(nodeSqliteOpensReadOnly(version), supported, version);
+  }
+});
+
+it("PR #1444 follow-up: posts without a stored title on unsupported Node versions", {
+  skip: !DatabaseSync && "node:sqlite is unavailable",
+}, async (t) => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-zcode-old-node-"));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const dbPath = path.join(homeDir, "db.sqlite");
+  const sessionId = "sess_old-node";
+  writeSessionTitle(dbPath, sessionId, "Stored title");
+
+  let postedBody;
+  const result = await run({ hook_event_name: "Stop", session_id: sessionId }, null, {
+    env: { ZCODE_SESSION_DB_PATH: dbPath },
+    homeDir,
+    nodeVersion: "22.12.0",
+    postState(body, _options, callback) {
+      postedBody = JSON.parse(body);
+      callback(true, 23333);
+    },
+  });
+  assert.strictEqual(result.posted, true);
+  assert.strictEqual(postedBody.session_id, `zcode:${sessionId}`);
+  assert.strictEqual(Object.hasOwn(postedBody, "session_title"), false);
+});
+
+it("PR #1444 follow-up: drops only titles that push the state post over its UTF-8 byte budget", {
+  skip: !DatabaseSync && "node:sqlite is unavailable",
+}, async (t) => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-zcode-title-budget-"));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const dbPath = path.join(homeDir, "db.sqlite");
+  const missingDbPath = path.join(homeDir, "missing.sqlite");
+  const sessionId = "sess_title-budget";
+  const title = "会话".repeat(40);
+  const normalPath = "/repo/transcript.jsonl";
+  writeSessionTitle(dbPath, sessionId, title);
+
+  async function post(transcriptPath, sessionDbPath) {
+    let postedBody;
+    const result = await run({
+      hook_event_name: "Stop",
+      session_id: sessionId,
+      transcript_path: transcriptPath,
+    }, null, {
+      env: { ZCODE_SESSION_DB_PATH: sessionDbPath },
+      homeDir,
+      nodeVersion: "22.13.0",
+      postState(body, _options, callback) {
+        postedBody = body;
+        callback(true, 23333);
+      },
+    });
+    assert.strictEqual(result.posted, true);
+    return postedBody;
+  }
+
+  const normalBody = await post(normalPath, missingDbPath);
+  const padding = DEFAULT_TARGET_BYTES - Buffer.byteLength(normalBody) - 128;
+  const longPath = normalPath + "x".repeat(padding);
+  const withoutTitle = await post(longPath, missingDbPath);
+  const withTitle = JSON.stringify({ ...JSON.parse(withoutTitle), session_title: title });
+  assert.ok(Buffer.byteLength(withoutTitle) <= DEFAULT_TARGET_BYTES);
+  assert.ok(withTitle.length <= DEFAULT_TARGET_BYTES);
+  assert.ok(Buffer.byteLength(withTitle) > DEFAULT_TARGET_BYTES);
+
+  const postedBody = await post(longPath, dbPath);
+  assert.strictEqual(Object.hasOwn(JSON.parse(postedBody), "session_title"), false);
+  assert.strictEqual(postedBody, withoutTitle);
+  assert.ok(Buffer.byteLength(postedBody) <= DEFAULT_TARGET_BYTES);
+  assert.strictEqual(JSON.parse(await post(normalPath, dbPath)).session_title, title);
+});
+
+it("PR #1444 follow-up: posts without a title when the home directory lookup fails", async () => {
+  const homedir = os.homedir;
+  let postedBody;
+  try {
+    os.homedir = () => { throw new Error("home directory is unavailable"); };
+    const result = await run({ hook_event_name: "Stop", session_id: "sess_no-home" }, null, {
+      env: {},
+      nodeVersion: "22.13.0",
+      postState(body, _options, callback) {
+        postedBody = JSON.parse(body);
+        callback(true, 23333);
+      },
+    });
+    assert.strictEqual(result.posted, true);
+    assert.strictEqual(postedBody.session_id, "zcode:sess_no-home");
+    assert.strictEqual(Object.hasOwn(postedBody, "session_title"), false);
+  } finally {
+    os.homedir = homedir;
+  }
 });
 
 describe("ZCode hook PID lifecycle", () => {
@@ -161,13 +274,17 @@ describe("ZCode hook PID lifecycle", () => {
     assert.strictEqual(body.agent_pid, 202);
   });
 
-  it("keeps Stop on the event lifecycle so its cache is not dropped", async () => {
+  it("keeps Stop on the event lifecycle so its cache is not dropped", async (t) => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-zcode-pid-"));
+    t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
     let context = null;
     const result = await run({
       hook_event_name: "Stop",
       session_id: "sid-2",
       cwd: "D:/repo",
     }, null, {
+      env: {},
+      homeDir,
       resolvePid(received) {
         context = received;
         return { stablePid: 101, agentPid: 202, cacheSource: "v2" };
