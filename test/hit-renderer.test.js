@@ -124,6 +124,52 @@ function createHarness({ isMac = false, sendState = {} } = {}) {
   return { apiCalls, apiHandlers, pointerdown, pointermove, pointerup, fireTimer, timers, area, context, windowListeners };
 }
 
+describe("hit-renderer drag-move backpressure", () => {
+  it("holds the next drag-move until main replies, then sends one catch-up; release drops it", async () => {
+    const h = createHarness();
+    const replies = [];
+    h.context.window.hitAPI.dragMove = () => {
+      h.apiCalls.push(["dragMove"]);
+      return new Promise((resolve, reject) => replies.push({ resolve, reject }));
+    };
+    const moves = () => h.apiCalls.filter((c) => c[0] === "dragMove").length;
+    const frame = () => h.fireTimer((t) => t.ms === 16);
+    const flush = () => new Promise(setImmediate);
+
+    h.pointerdown({ clientX: 100 });
+    h.pointermove({ clientX: 120 });
+    assert.ok(frame());
+    assert.strictEqual(moves(), 1);
+
+    h.pointermove({ clientX: 130 });
+    h.pointermove({ clientX: 140 });
+    assert.strictEqual(frame(), false, "no frame queued while a move is in flight");
+
+    replies.shift().resolve();
+    await flush();
+    assert.ok(frame(), "the pointer moved meanwhile, so one catch-up frame is queued");
+    assert.strictEqual(moves(), 2);
+
+    h.pointermove({ clientX: 150 });
+    h.pointerup({ clientX: 150 });
+    replies.shift().resolve();
+    await flush();
+    assert.strictEqual(frame(), false, "a reply after release sends nothing");
+    assert.strictEqual(moves(), 2);
+
+    // A failed reply (main's handler threw) must still free the slot, or no
+    // later drag would move the pet.
+    h.pointerdown({ clientX: 150 });
+    h.pointermove({ clientX: 170 });
+    assert.ok(frame());
+    replies.shift().reject(new Error("main threw"));
+    await flush();
+    h.pointermove({ clientX: 180 });
+    assert.ok(frame(), "a rejected reply still frees the in-flight slot");
+    assert.strictEqual(moves(), 4);
+  });
+});
+
 describe("hit-renderer input layer", () => {
   it("plain single click reveals HUD, does NOT call focusTerminal", () => {
     const h = createHarness();
