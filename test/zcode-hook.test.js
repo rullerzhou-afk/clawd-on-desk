@@ -2,6 +2,9 @@
 
 const { describe, it } = require("node:test");
 const assert = require("node:assert");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 
 const {
   ZCODE_PERMISSION_HTTP_TIMEOUT_MS,
@@ -14,6 +17,122 @@ const {
   sanitizeZcodePermissionOutput,
   stdinParseErrorCategory,
 } = require("../hooks/zcode-hook");
+
+let DatabaseSync;
+try { ({ DatabaseSync } = require("node:sqlite")); } catch { /* optional on older Node */ }
+
+it("reports the latest stored title on ZCode state events without changing the session identity", {
+  skip: !DatabaseSync && "node:sqlite is unavailable",
+}, async (t) => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-zcode-title-"));
+  let db;
+  t.after(() => {
+    db?.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  });
+  const dbDir = path.join(homeDir, ".zcode", "cli", "db");
+  const dbPath = path.join(dbDir, "db.sqlite");
+  const sessionId = "sess_zcode-title";
+  const cwd = "/repo";
+
+  async function post(event, id = sessionId, env = {}) {
+    let postedBody;
+    const result = await run({ hook_event_name: event, session_id: id, cwd }, null, {
+      env,
+      homeDir,
+      postState(body, _options, callback) {
+        postedBody = JSON.parse(body);
+        callback(true, 23333);
+      },
+    });
+    assert.strictEqual(result.posted, true);
+    assert.strictEqual(result.stdout, "{}");
+    assert.strictEqual(postedBody.session_id, id.startsWith("zcode:") ? id : `zcode:${id}`);
+    assert.strictEqual(postedBody.cwd, cwd);
+    return postedBody;
+  }
+
+  const startupWithoutDb = await post("SessionStart");
+  assert.strictEqual(startupWithoutDb.state, "idle");
+  assert.strictEqual(Object.hasOwn(startupWithoutDb, "session_title"), false);
+  assert.strictEqual(fs.existsSync(dbPath), false);
+
+  fs.mkdirSync(dbDir, { recursive: true });
+  db = new DatabaseSync(dbPath);
+  db.exec("PRAGMA journal_mode = WAL; CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT)");
+  assert.strictEqual(Object.hasOwn(await post("SessionStart"), "session_title"), false);
+
+  const insert = db.prepare("INSERT INTO session (id, title) VALUES (?, ?)");
+  const update = db.prepare("UPDATE session SET title = ? WHERE id = ?");
+  insert.run(sessionId, "First prompt");
+  insert.run("sess_zcode-other", "Another session");
+  assert.strictEqual((await post("SessionStart")).session_title, "First prompt");
+  assert.strictEqual((await post("UserPromptSubmit")).session_title, "First prompt");
+  assert.strictEqual((await post("UserPromptSubmit", "sess_zcode-other")).session_title, "Another session");
+
+  update.run("Generated title", sessionId);
+  assert.strictEqual((await post("PreToolUse")).session_title, "Generated title");
+  assert.strictEqual((await post("PostToolUse", `zcode:${sessionId}`)).session_title, "Generated title");
+  update.run("Renamed session", sessionId);
+  assert.strictEqual((await post("PostToolUseFailure")).session_title, "Renamed session");
+  assert.strictEqual((await post("Stop")).session_title, "Renamed session");
+  assert.strictEqual(Object.hasOwn(await post("PermissionRequest"), "session_title"), false);
+  assert.strictEqual(Object.hasOwn(await post("Stop", sessionId, { CLAWD_REMOTE: "1" }), "session_title"), false);
+
+  const multibyteChar = "\u20ac";
+  update.run(multibyteChar.repeat(20_000), sessionId);
+  assert.strictEqual((await post("Stop")).session_title, multibyteChar.repeat(256));
+  update.run("   ", sessionId);
+  assert.strictEqual(Object.hasOwn(await post("Stop"), "session_title"), false);
+});
+
+it("reads titles from the configured ZCode database instead of a stale default copy", {
+  skip: !DatabaseSync && "node:sqlite is unavailable",
+}, async (t) => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-zcode-db-path-"));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const cliDir = path.join(homeDir, ".zcode", "cli");
+  const cwd = path.join(homeDir, "workspace");
+  const sessionId = "sess_custom-db";
+
+  function writeTitle(dbPath, title) {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec("CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT)");
+      db.prepare("INSERT INTO session VALUES (?, ?)").run(sessionId, title);
+    } finally {
+      db.close();
+    }
+  }
+
+  async function postTitle(env) {
+    let postedBody;
+    const result = await run({ hook_event_name: "UserPromptSubmit", session_id: sessionId, cwd }, null, {
+      env,
+      homeDir,
+      postState(body, _options, callback) {
+        postedBody = JSON.parse(body);
+        callback(true, 23333);
+      },
+    });
+    assert.strictEqual(result.posted, true);
+    return postedBody.session_title;
+  }
+
+  writeTitle(path.join(cliDir, "db", "db.sqlite"), "Stale default title");
+  writeTitle(path.join(homeDir, "configured.sqlite"), "Configured title");
+  writeTitle(path.join(cwd, "override.sqlite"), "Environment title");
+  fs.writeFileSync(path.join(cliDir, "config.json"), JSON.stringify({ storage: { sessionDbPath: "~/configured.sqlite" } }));
+
+  assert.strictEqual(await postTitle({}), "Configured title");
+  assert.strictEqual(await postTitle({ ZCODE_SESSION_DB_PATH: "override.sqlite" }), "Environment title");
+  assert.strictEqual(await postTitle({ ZCODE_SESSION_DB: path.join(cwd, "override.sqlite") }), "Environment title");
+  assert.strictEqual(await postTitle({ ZCODE_SESSION_DB_PATH: "override.sqlite", ZCODE_SESSION_DB: "" }), "Configured title");
+  assert.strictEqual(await postTitle({ ZCODE_SESSION_DB_PATH: "missing.sqlite" }), undefined);
+  fs.writeFileSync(path.join(cliDir, "config.json"), JSON.stringify({ storage: { sessionDbPath: "~/missing.sqlite" } }));
+  assert.strictEqual(await postTitle({}), undefined);
+});
 
 describe("ZCode hook PID lifecycle", () => {
   it("passes the raw session context to the resolver and reports cached fields", () => {
