@@ -138,6 +138,8 @@ function callStatePost(body, overrides = {}) {
       logs: [],
       userInputShown: [],
       userInputCleared: [],
+      dshInputShown: [],
+      dshInputCleared: [],
       testResults: [],
     };
     const ctx = {
@@ -162,6 +164,8 @@ function callStatePost(body, overrides = {}) {
       permLog: (message) => calls.logs.push(message),
       showCodexUserInputBubble: (input) => { calls.userInputShown.push(input); return true; },
       clearCodexUserInputBubbles: (...args) => calls.userInputCleared.push(args),
+      showDshUserInputBubble: (input) => { calls.dshInputShown.push(input); return true; },
+      clearDshUserInputBubbles: (...args) => calls.dshInputCleared.push(args),
       handleTestResult: (...args) => calls.testResults.push(args),
       ...overrides.ctx,
     };
@@ -1075,6 +1079,60 @@ describe("server-route-state POST", () => {
       assert.equal(api.sessions.get(sid).sessionTitle, "native title");
       assert.equal(api.sessions.get(sid).model, "fixture-model");
     } finally { api.cleanup(); }
+  });
+
+  it("opens a read-only DSH reminder from the bridge question channel", async () => {
+    const sid = localSessionKey("deepseek-harness:ask");
+    const asked = await callStatePost(JSON.stringify({
+      agent_id: "deepseek-harness",
+      hook_source: "dsh-plugin",
+      session_id: "deepseek-harness:ask",
+      dsh_question: { phase: "request" },
+    }));
+
+    assert.strictEqual(asked.statusCode, 200);
+    assert.deepStrictEqual(asked.calls.dshInputShown, [
+      { sessionId: sid, sourcePid: null, agentPid: null, dshCarrier: null, host: null },
+    ]);
+    assert.deepStrictEqual(asked.calls.updateSession, [],
+      "a pending question is not a session lifecycle event");
+    assert.deepStrictEqual(asked.calls.userInputShown, []);
+  });
+
+  it("closes the DSH reminder as soon as DSH moves on", async () => {
+    const sid = localSessionKey("deepseek-harness:ask-close");
+    const fence = createDshStateSequenceFence();
+    const post = (extra) => callStatePost(JSON.stringify({
+      agent_id: "deepseek-harness",
+      hook_source: "dsh-plugin",
+      session_id: "deepseek-harness:ask-close",
+      ...extra,
+    }), { options: { dshStateSequenceFence: fence } });
+
+    await post({ event: "SessionStart", state: "idle", session_seq: 0 });
+    const nextTool = await post({ event: "PreToolUse", state: "working", tool_name: "run_code", event_seq: 0 });
+    assert.strictEqual(nextTool.statusCode, 200);
+    assert.deepStrictEqual(nextTool.calls.dshInputCleared, [[sid, "dsh-agent-moved-on"]]);
+
+    const stopped = await post({ event: "Stop", state: "attention", event_seq: 1 });
+    assert.deepStrictEqual(stopped.calls.dshInputCleared, [[sid, "dsh-agent-moved-on"]]);
+  });
+
+  it("keeps subagent and foreign-source DSH questions out of the reminder card", async () => {
+    const body = (extra) => JSON.stringify({
+      agent_id: "deepseek-harness",
+      hook_source: "dsh-plugin",
+      session_id: "deepseek-harness:ask-quiet",
+      dsh_question: { phase: "request" },
+      ...extra,
+    });
+
+    const subagent = await callStatePost(body({ headless: true }));
+    assert.deepStrictEqual(subagent.calls.dshInputShown, []);
+
+    const foreign = await callStatePost(body({ hook_source: "external" }));
+    assert.deepStrictEqual(foreign.calls.dshInputShown, []);
+    assert.deepStrictEqual(foreign.calls.dshInputCleared, []);
   });
 
   it("enforces DSH upstream sequence order across created, event, and disposed callbacks", async () => {
