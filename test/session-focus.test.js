@@ -16,6 +16,22 @@ const {
 const { makeSessionKey } = require("../src/session-key");
 
 describe("session focus helpers", () => {
+  it("opens the matching local Cowork conversation from a HUD row without a terminal PID", () => {
+    const sid = "local_12345678-1234-4321-8123-123456789abc";
+    const rawSessionId = "claude-desktop:" + sid;
+    const entry = { id: makeSessionKey({ rawSessionId }), state: "working", agentId: "claude-desktop", rawSessionId, profileId: "local" };
+    assert.deepStrictEqual(getSessionFocusTarget(entry), {
+      canFocus: true, type: "cowork-session", url: "claude://claude.ai/cowork/" + sid,
+    });
+    assert.deepStrictEqual(getFocusableLocalHudSessionIds({ sessions: [entry] }), [entry.id]);
+    assert.deepStrictEqual(getDirectSendFocusTarget(entry), {
+      canFocus: false, type: "cowork-session", url: null, reason: "cowork_requires_manual_paste",
+    });
+    for (const change of [{ agentId: "claude-code" }, { host: "ssh" }, { wslDistro: "Ubuntu" }, { platform: "wsl" },
+      { profileId: "remote" }, { rawSessionId: rawSessionId + "?q=test" }, { rawSessionId: sid }]) {
+      assert.strictEqual(getSessionFocusTarget({ ...entry, ...change }).canFocus, false);
+    }
+  });
   it("selects local HUD-visible terminal and Codex Desktop thread sessions", () => {
     const snapshot = {
       sessions: [

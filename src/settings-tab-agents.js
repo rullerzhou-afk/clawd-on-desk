@@ -499,7 +499,10 @@
         sections.connected.push(agent);
         continue;
       }
-      if (readers.readAgentIntegrationInstalled(agent.id)) {
+      if (agent.eventSource === "log-poll") {
+        const available = agent.localLogAvailable || readers.readAgentFlagValue(agent.id, "enabled");
+        sections[available ? "connected" : "unavailable"].push(agent);
+      } else if (readers.readAgentIntegrationInstalled(agent.id)) {
         sections.connected.push(agent);
       } else if (hasRecommendedLocalInstall(agent.id)) {
         sections.recommended.push(agent);
@@ -1323,7 +1326,13 @@
     // Connected cards expand into grouped settings plus the disconnect block.
     // Unintegrated cards expand into a short install note and the intake-only
     // switch; they never reuse the connected card's approval/alert rows.
-    const detailRows = isAgentConnected(agent)
+    const detailRows = agent.eventSource === "log-poll"
+      ? [helpers.buildSettingRow({
+        labelKey: "rowClaudeDesktopLogPoll",
+        descriptionKey: "rowClaudeDesktopLogPollDesc",
+        className: "row-sub agent-log-poll-detail",
+      }).element]
+      : isAgentConnected(agent)
       ? buildAgentDetailRows(agent)
       : buildAgentDiscoverRows(agent);
     masterRow.classList.add("agent-summary-row");
@@ -1536,13 +1545,13 @@
   // cards keep their master switch; unintegrated cards get only Install. The
   // control choice follows categorizeAgentsForSections: connected vs not.
   function buildAgentMasterRow(agent) {
-    const connected = isAgentConnected(agent);
+    const withSwitch = isAgentConnected(agent) || agent.eventSource === "log-poll";
     return buildAgentSwitchRow({
       agent,
       flag: "enabled",
       extraClass: null,
       disabled: false,
-      withSwitch: connected,
+      withSwitch,
       buildText: (text) => {
         const label = document.createElement("span");
         label.className = "row-label";
@@ -1578,7 +1587,7 @@
       buildExtraControls: (ctrl) => {
         // Connected cards have no button here; Uninstall/Remove lives in the
         // card's footer block. Only the not-yet-installed card carries Install.
-        if (connected) return;
+        if (withSwitch) return;
         ctrl.appendChild(buildAgentIntegrationActionButton(agent));
       },
     });
@@ -1633,14 +1642,14 @@
         }
         return;
       }
-      const installed = readers.readAgentIntegrationInstalled(agent.id);
+      const ready = agent.eventSource === "log-poll" || readers.readAgentIntegrationInstalled(agent.id);
       const enabled = readers.readAgentFlagValue(agent.id, "enabled");
-      if (installed && !enabled) {
+      if (ready && !enabled) {
         element.classList.add("off");
         text.textContent = t("agentStatusPaused");
         return;
       }
-      if (!installed) element.classList.add("off");
+      if (!ready) element.classList.add("off");
       const capability = (agent.capabilities && agent.capabilities.permissionApproval)
         ? t("agentStatusApprovalByPet")
         : t("agentStatusStateOnly");

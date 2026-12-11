@@ -401,6 +401,7 @@ function createAgentRuntimeMain(options = {}) {
     : null;
 
   const codexMonitors = new Map();
+  let claudeDesktopMonitor = null;
   let disposed = false;
   const codexTurnFence = createCodexTurnFence({ now, debugLog });
   // Canonical session ids an official local Codex SessionEnd deleted. Bounded
@@ -1102,7 +1103,27 @@ function createAgentRuntimeMain(options = {}) {
     // Caller (Settings pre-commit enable/install, or startup) has already
     // decided to start; re-reading the persisted gate here races the settings
     // store write. Match the existing monitor.start() semantics.
-    if (agentId !== "codex" || disposed) return;
+    if (disposed) return;
+    if (agentId === "claude-desktop") {
+      if (!claudeDesktopMonitor) {
+        const Monitor = options.ClaudeDesktopMonitor || require("../agents/claude-desktop-monitor").ClaudeDesktopMonitor;
+        claudeDesktopMonitor = new Monitor((sid, state, event, meta = {}) => {
+          if (disposed || !isAgentEnabled(agentId)) return;
+          const identity = resolveSessionIdentity(`${agentId}:${sid}`, "local");
+          const sessionOpts = {
+            agentId, profileId: identity.profileId, rawSessionId: identity.rawSessionId,
+            recapSuppressed: true,
+          };
+          // Cowork conversation title from the local metadata; absent → the
+          // existing title (if any) is kept by the state machine.
+          if (typeof meta.title === "string" && meta.title) sessionOpts.sessionTitle = meta.title;
+          updateSession(identity.sessionId, state, event, sessionOpts);
+        });
+      }
+      claudeDesktopMonitor.start();
+      return;
+    }
+    if (agentId !== "codex") return;
     for (const profile of codexProfiles) createCodexLogMonitor(profile);
     startCodexMonitors();
     startCodexArchiveTracker();
@@ -1110,6 +1131,10 @@ function createAgentRuntimeMain(options = {}) {
 
   function stopMonitorForAgent(agentId) {
     if (agentId === "kiro-desktop") { kiroDesktop.stop(); return; }
+    if (agentId === "claude-desktop") {
+      if (claudeDesktopMonitor) claudeDesktopMonitor.stop();
+      return;
+    }
     if (agentId !== "codex") return;
     for (const monitor of codexMonitors.values()) monitor.stop();
     pendingCodexChildren.clear();
@@ -1554,6 +1579,7 @@ function createAgentRuntimeMain(options = {}) {
     disposed = true;
     kiroDesktop.stop();
     copilotTerminalWait.clearAll();
+    if (claudeDesktopMonitor) claudeDesktopMonitor.stop();
     workBuddySessionTitleTracker.clear();
     clearRetiredWorkBuddySessions();
     for (const monitor of codexMonitors.values()) {
