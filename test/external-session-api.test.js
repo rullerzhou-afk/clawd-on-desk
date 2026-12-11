@@ -8,7 +8,7 @@ const path = require("node:path");
 const http = require("node:http");
 const { once } = require("node:events");
 const { spawn } = require("node:child_process");
-const { WebSocket } = require("ws");
+const { WebSocket, WebSocketServer } = require("ws");
 const { createExternalSessionApi, normalizeSettings, LIMITS } = require("../src/network/external-session-api");
 const { createExternalApiClientStore } = require("../src/network/external-api-token-store");
 const { projectExternalSessions } = require("../src/network/external-session-projection");
@@ -398,4 +398,36 @@ test("the shipped Node example watches state and dispatches a canonical focus co
   const stopped = once(watch, "close"); watch.kill("SIGINT");
   // Windows forcefully terminates child.kill("SIGINT") instead of running its signal handler.
   assert.deepEqual(await stopped, process.platform === "win32" ? [null, "SIGINT"] : [0, null]);
+});
+
+test("the shipped Node example fails one-shot commands that end before a snapshot", async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-external-api-cli-test-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const tokenFile = path.join(directory, "client-token.txt"); fs.writeFileSync(tokenFile, "a".repeat(64));
+  const script = path.resolve(__dirname, "../scripts/examples/external-session-client.js");
+  async function runFocus(url) {
+    const child = spawn(process.execPath, [script, "--url", url, "--token-file", tokenFile, "focus", session().id], { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "", stderr = "";
+    child.stdout.on("data", bytes => { stdout += bytes; });
+    child.stderr.on("data", bytes => { stderr += bytes; });
+    const [code] = await once(child, "close");
+    return { code, stdout, stderr };
+  }
+
+  const unused = http.createServer();
+  unused.listen(0, "127.0.0.1"); await once(unused, "listening");
+  const unusedPort = unused.address().port;
+  await new Promise(resolve => unused.close(resolve));
+  const unavailable = await runFocus(`ws://127.0.0.1:${unusedPort}/api/v1/ws`);
+  assert.equal(unavailable.code, 1); assert.equal(unavailable.stdout, "");
+  assert.match(unavailable.stderr, /no command was sent/);
+
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await once(server, "listening");
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  let authenticated = false;
+  server.on("connection", ws => ws.once("message", () => { authenticated = true; ws.close(1011, "Stopped"); }));
+  const disconnected = await runFocus(`ws://127.0.0.1:${server.address().port}/api/v1/ws`);
+  assert.equal(authenticated, true); assert.equal(disconnected.code, 1); assert.equal(disconnected.stdout, "");
+  assert.match(disconnected.stderr, /no command was sent/);
 });

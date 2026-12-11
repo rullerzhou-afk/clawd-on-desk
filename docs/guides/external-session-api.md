@@ -464,6 +464,8 @@ issued token alone or `{"token":"ISSUED_TOKEN"}`, not the hash-only credential
 database. `CLAWD_EXTERNAL_API_TOKEN` can supply it through a secret environment.
 The example does not print tokens. Without `--confirm-session-trust`, the trust
 command reports the disclosure but grants nothing; its connection then closes.
+One-shot commands exit unsuccessfully if the connection ends before the first
+snapshot; they send nothing and do not retry.
 The reusable `src/network/external-session-client.js` handles fresh snapshots,
 per-connection incrementals, reconnects and unknown command outcomes without retries.
 

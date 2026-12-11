@@ -45,10 +45,16 @@ async function main(argv) {
     return client.command("permission.confirmSessionTrust", { requestId: target, confirmationId: result.confirmation.id });
   }
   let didCommand = false;
+  let reportedConnectionFailure = false;
   const client = new ExternalSessionClient({ url, token, WebSocket, reconnect: watching,
     onPet(message) { if (mode === "watch-pet" && message) console.log(JSON.stringify(message)); },
     onStatus(status) {
-      if (status === "access_changed") { console.error("Access changed: use the current External API token."); process.exitCode = 1; }
+      if (status === "access_changed") { console.error("Access changed: use the current External API token."); process.exitCode = 1; return; }
+      if (!watching && !didCommand && !reportedConnectionFailure && ["connection_error", "disconnected"].includes(status)) {
+        reportedConnectionFailure = true;
+        console.error("External API connection ended before a snapshot; no command was sent.");
+        process.exitCode = 1;
+      }
     },
     onState(state) {
       if (!state) { if (watching) didCommand = false; return; }
