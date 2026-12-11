@@ -93,38 +93,41 @@ test("the switch keeps its row description when off and the connected tool picke
 test("the single tray shows only management when disabled and toggles the selected companion when enabled", () => {
   const modulePath = require.resolve("../../src/menu");
   const load = require("node:module").createRequire(modulePath);
-  const electron = { Menu: { buildFromTemplate: items => items } };
-  const sandbox = { module: { exports: {} }, process, __dirname: path.dirname(modulePath),
-    require: id => id === "electron" ? electron : load(id) };
-  vm.runInNewContext(script("menu.js"), sandbox);
-  const pet = { id: "12345678", name: "Cloud", visible: true };
-  const catalog = { enabled: false, pets: [pet] };
-  let template, action, tab;
-  const menu = sandbox.module.exports({
-    lang: "en",
-    tray: { setContextMenu: value => { template = value; } },
-    getMiniMode: () => false, getMiniTransitioning: () => false,
-    companions: { snapshot: () => catalog, action: payload => { action = { ...payload }; } },
-    openSettingsWindow: options => { tab = options.tab; },
-  });
-  function submenu() {
-    menu.buildTrayMenu();
-    return template.find(item => item.label === i18n.en.companionsTitle).submenu;
+  const electron = { app: { dock: {}, isPackaged: false }, Menu: { buildFromTemplate: items => items } };
+  const platforms = process.platform === "darwin" ? ["darwin"] : [process.platform, "darwin"];
+  for (const platform of platforms) {
+    const sandbox = { module: { exports: {} }, process: { ...process, platform }, __dirname: path.dirname(modulePath),
+      require: id => id === "electron" ? electron : load(id) };
+    vm.runInNewContext(script("menu.js"), sandbox);
+    const pet = { id: "12345678", name: "Cloud", visible: true };
+    const catalog = { enabled: false, pets: [pet] };
+    let template, action, tab;
+    const menu = sandbox.module.exports({
+      lang: "en",
+      tray: { setContextMenu: value => { template = value; } },
+      getMiniMode: () => false, getMiniTransitioning: () => false,
+      companions: { snapshot: () => catalog, action: payload => { action = { ...payload }; } },
+      openSettingsWindow: options => { tab = options.tab; },
+    });
+    function submenu() {
+      menu.buildTrayMenu();
+      return template.find(item => item.label === i18n.en.companionsTitle).submenu;
+    }
+    const off = submenu();
+    assert.equal(off.length, 1);
+    assert.equal(off[0].label, i18n.en.companionsManage);
+    off[0].click();
+    assert.equal(tab, "companions");
+    catalog.enabled = true;
+    const [entry, separator, manage] = submenu();
+    assert.equal(entry.label, pet.name);
+    assert.equal(entry.type, "checkbox");
+    assert.equal(entry.checked, true);
+    assert.equal(separator.type, "separator");
+    assert.equal(manage.label, i18n.en.companionsManage);
+    entry.click({ checked: false });
+    assert.deepEqual(action, { op: "visibility", id: pet.id, visible: false });
   }
-  const off = submenu();
-  assert.equal(off.length, 1);
-  assert.equal(off[0].label, i18n.en.companionsManage);
-  off[0].click();
-  assert.equal(tab, "companions");
-  catalog.enabled = true;
-  const [entry, separator, manage] = submenu();
-  assert.equal(entry.label, pet.name);
-  assert.equal(entry.type, "checkbox");
-  assert.equal(entry.checked, true);
-  assert.equal(separator.type, "separator");
-  assert.equal(manage.label, i18n.en.companionsManage);
-  entry.click({ checked: false });
-  assert.deepEqual(action, { op: "visibility", id: pet.id, visible: false });
 });
 
 test("ending an inline rename handles the synchronous blur once and preserves Escape cancellation", async () => {

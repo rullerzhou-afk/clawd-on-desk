@@ -2228,10 +2228,14 @@ const _runtimeAgentGate = createRuntimeAgentGate({
   // but only a clean load after restart can re-open agent paths.
   isAuthoritative: () => !_initialPrefsRecovered && !_settingsController.hasReadFailure(),
 });
-const refreshPermissionPresentation = require("./permission-presentation-refresh")({
+const _refreshMainPermissionPresentation = require("./permission-presentation-refresh")({
   getStateRuntime: () => _state,
   isDisposed: () => isQuitting,
 });
+function refreshPermissionPresentation() {
+  _refreshMainPermissionPresentation();
+  companionPets?.scheduleSync();
+}
 const createCodexRemoteFallbackNotice = require("./codex-remote-fallback-notice");
 const {
   isCodexRemoteFallbackSuppressed: isRemoteFallbackSuppressed,
@@ -2239,7 +2243,7 @@ const {
 let _codexRemoteFallbackNotice = null;
 const _permCtx = {
   getClaudeConfigDirs: () => effectiveClaudeConfigDirs(_getClaudeConfigDirEntries()),
-  onPermissionsChanged: () => { refreshPermissionPresentation(); companionPets?.scheduleSync(); },
+  onPermissionsChanged: refreshPermissionPresentation,
   get win() { return win; },
   get lang() { return lang; },
   get sessions() { return sessions; },
