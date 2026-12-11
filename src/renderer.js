@@ -9,6 +9,7 @@ const motionStage = document.getElementById("pet-motion-stage") || container;
 const assetDirectionStage = document.getElementById("pet-asset-direction-stage") || container;
 const mediaLayer = document.getElementById("pet-media-layer") || container;
 const accessoryLayer = document.getElementById("pet-accessory-layer") || container;
+const mouthAccessoryLayer = document.getElementById("pet-mouth-accessory-layer") || container;
 const particleLayer = document.getElementById("pet-particle-layer") || container;
 const accessoryEl = document.getElementById("clawd-accessory");
 const mouthAccessoryEl = document.getElementById("clawd-mouth-accessory");
@@ -76,9 +77,11 @@ let _petTintPayload = { id: "none", filter: "" };
 let _petTintSupported = false;
 const ACCESSORY_SLOT_NAMES = Object.freeze(["head", "mouth"]);
 const ACCESSORY_SMIL_RATE = 12;
-function createAccessorySlotRuntime(element) {
+function createAccessorySlotRuntime(element, layer) {
   return {
     element,
+    layer: layer || null,
+    layerOrder: null,
     supported: false,
     attachments: null,
     payload: { id: "none", assetFile: null, aspect: 1, widthScale: 1, offsetY: 0 },
@@ -98,8 +101,8 @@ function createAccessorySlotRuntime(element) {
   };
 }
 const _accessorySlots = {
-  head: createAccessorySlotRuntime(accessoryEl),
-  mouth: createAccessorySlotRuntime(mouthAccessoryEl),
+  head: createAccessorySlotRuntime(accessoryEl, accessoryLayer),
+  mouth: createAccessorySlotRuntime(mouthAccessoryEl, mouthAccessoryLayer),
 };
 let _accessoryThemeId = null;
 let _lastAccessoryGeneration = 0;
@@ -206,6 +209,7 @@ function initWithConfig(cfg) {
   applyObjectScaleStyle(pendingNext, getObjectSvgName(pendingNext), null);
   for (const slotName of ACCESSORY_SLOT_NAMES) {
     const slot = _accessorySlots[slotName];
+    setAccessoryLayerOrder(slotName, false);
     if (slot.supported && slot.payload.id !== "none") ensureAccessoryAsset(slotName);
   }
 }
@@ -843,6 +847,22 @@ function cancelAccessoryFollow(slotName) {
   slot.followKey = null;
 }
 
+// Per-file layer order: a descriptor may ask for its slot layer to paint
+// behind the pet media. Wide-brim headwear would otherwise cover sprite-drawn
+// effects that rise above the head (e.g. the idle-reading thought bits).
+// Negative z-index keeps the element in the same stacking context while
+// stacking it below the (auto z-index) pet media layer.
+function setAccessoryLayerOrder(slotName, behind) {
+  const slot = getAccessorySlot(slotName);
+  // The container is only a fallback host when the real slot layer is absent;
+  // never restack the whole pet container.
+  if (!slot || !slot.layer || slot.layer === container || !slot.layer.style) return;
+  const wanted = behind ? "-1" : "";
+  if (slot.layerOrder === wanted) return;
+  slot.layerOrder = wanted;
+  slot.layer.style.zIndex = wanted;
+}
+
 function hideAccessory(slotName, { syncFront = true } = {}) {
   const slot = getAccessorySlot(slotName);
   if (!slot) return;
@@ -885,6 +905,7 @@ function flushAccessoryAssetWaiters(slotName) {
 function clearAccessoryRuntime(slotName, options = {}) {
   const slot = getAccessorySlot(slotName);
   if (!slot) return;
+  setAccessoryLayerOrder(slotName, false);
   hideAccessory(slotName);
   slot.diagnostics.clear();
   if (!options.clearAsset) return;
@@ -1479,9 +1500,12 @@ function refreshAccessorySlotLayout(slotName) {
   cancelAccessoryFollow(slotName);
   const context = getCurrentAccessoryContext(slotName);
   if (!context || context.descriptor.visibility === "hidden") {
+    setAccessoryLayerOrder(slotName, false);
     hideAccessory(slotName, { syncFront: false });
     return;
   }
+  // behindPet is a head-slot contract (the mouth layer stays above the pet).
+  setAccessoryLayerOrder(slotName, slotName === "head" && context.descriptor.behindPet === true);
   if (!ensureAccessoryAsset(slotName)) {
     // A pending <object> must remain mounted for Chromium to load its nested
     // document. It is already visibility:hidden, so there is no pre-layout

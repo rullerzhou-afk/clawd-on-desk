@@ -680,6 +680,42 @@
             },
             "clawd-working-building.svg": {
               "visibility": "hidden"
+            },
+            "clawd-idle-reading.svg": {
+              "staticFrame": {
+                "cx": 7.5,
+                "baseY": 6.5,
+                "width": 16
+              },
+              "followTarget": {
+                "id": "accessory-anchor",
+                "frame": {
+                  "cx": 7.5,
+                  "baseY": 6.5,
+                  "width": 16
+                }
+              },
+              "behindPet": true
+            }
+          }
+        },
+        "halo": {
+          "files": {
+            "clawd-idle-reading.svg": {
+              "staticFrame": {
+                "cx": 7.5,
+                "baseY": 6.5,
+                "width": 16
+              },
+              "followTarget": {
+                "id": "accessory-anchor",
+                "frame": {
+                  "cx": 7.5,
+                  "baseY": 6.5,
+                  "width": 16
+                }
+              },
+              "behindPet": true
             }
           }
         }
