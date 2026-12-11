@@ -5,6 +5,8 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 
+const { resolveAccessoryDescriptor } = require("../src/pet-accessory-descriptor");
+const { PET_ACCESSORY_SLOTS } = require("../src/pet-customization-catalog");
 const themeLoader = require("../src/theme-loader");
 const { buildThemeMetadata } = require("../src/theme-metadata");
 const {
@@ -170,16 +172,37 @@ describe("built-in accessory capability contracts", () => {
     );
   });
 
-  it("keeps the reading idle's thought particles above the head accessory", () => {
+  it("keeps the reading idle's thought particles above only the headwear that clears the head", () => {
     const theme = themeLoader.loadTheme("clawd", { strict: true });
     const rendererConfig = themeLoader.createThemeContext(theme).getRendererConfig();
-    const head = rendererConfig.accessoryAttachments.files["clawd-idle-reading.svg"];
+    const file = "clawd-idle-reading.svg";
+    const attachments = rendererConfig.accessoryAttachments;
+    const base = attachments.files[file];
 
-    assert.strictEqual(head.behindPet, true);
-    assert.deepStrictEqual(head.staticFrame, { cx: 7.5, baseY: 6.5, width: 16 });
-    // The mouth slot has its own reading descriptor (mouth-relative frame); the
-    // behind-pet opt-in is head-only and must not leak into the mouth layer.
-    const mouth = rendererConfig.mouthAccessoryAttachments.files["clawd-idle-reading.svg"];
+    assert.strictEqual(base.behindPet, undefined);
+    assert.deepStrictEqual(base.staticFrame, { cx: 7.5, baseY: 6.5, width: 16 });
+
+    const behindPetItems = new Set();
+    for (const itemId of PET_ACCESSORY_SLOTS.head.ids) {
+      if (itemId === "none") continue;
+      const { behindPet, ...placement } = resolveAccessoryDescriptor({
+        attachments,
+        slot: "head",
+        itemId,
+        file,
+        state: "idle",
+      });
+      if (behindPet === true) {
+        behindPetItems.add(itemId);
+        assert.deepStrictEqual(placement, base, `${itemId} reading placement`);
+      } else {
+        assert.strictEqual(behindPet, undefined, itemId);
+      }
+    }
+    assert.deepStrictEqual(behindPetItems, new Set(["western-cowboy-hat", "halo"]));
+
+    // Clawd opts in through its head descriptors only.
+    const mouth = rendererConfig.mouthAccessoryAttachments.files[file];
     assert.strictEqual(mouth && mouth.behindPet, undefined);
   });
 

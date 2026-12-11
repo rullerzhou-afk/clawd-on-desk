@@ -4352,6 +4352,56 @@ describe("renderer pet accessory wardrobe", () => {
     assert.strictEqual(harness.accessoryLayer.style.zIndex, "");
   });
 
+  it("updates the head layer when switching or removing headwear during the reading idle", () => {
+    const config = dualSlotConfig();
+    const { head, mouth, themeId } = config.accessorySlots;
+    const cowboyHat = head.payload;
+    const westernHat = {
+      id: "western-cowboy-hat",
+      assetFile: "western-cowboy-hat.svg",
+      aspect: 17 / 5,
+      widthScale: 1.0625,
+      offsetY: -0.5,
+    };
+    const reading = head.attachments.files["first.svg"];
+    head.attachments.files["reading.svg"] = reading;
+    head.attachments.itemOverrides = {
+      [westernHat.id]: {
+        files: { "reading.svg": { ...reading, behindPet: true } },
+      },
+    };
+    head.payload = westernHat;
+
+    const harness = createRendererHarness({ initialObjectData: "", themeConfig: config });
+    harness.api.pendingNext.listeners.get("load")();
+    harness.accessory.onload();
+    harness.mouthAccessory.onload();
+    harness.api.swapToFile("reading.svg", "idle", false);
+    harness.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(harness.accessoryLayer.style.zIndex, "-1");
+
+    let accessoryGeneration = config.accessorySlots.accessoryGeneration;
+    function selectHeadwear(payload) {
+      harness.electronHandlers.onPetAccessorySlotsChange({
+        themeId,
+        accessoryGeneration: ++accessoryGeneration,
+        payloads: { head: payload, mouth: mouth.payload },
+      });
+    }
+
+    selectHeadwear(cowboyHat);
+    harness.accessory.onload();
+    assert.strictEqual(harness.accessoryLayer.style.zIndex, "");
+
+    selectHeadwear(westernHat);
+    harness.accessory.onload();
+    assert.strictEqual(harness.accessoryLayer.style.zIndex, "-1");
+
+    selectHeadwear({ id: "none" });
+    assert.strictEqual(harness.accessoryLayer.style.zIndex, "", "removing the hat resets the layer");
+    assert.strictEqual(harness.api.currentDisplayedSvg, "reading.svg");
+  });
+
   it("keeps a hot-selected mouth object mounted but invisible until its SVG loads", () => {
     const config = dualSlotConfig();
     config.accessorySlots.mouth.attachments.files["hidden.svg"] = { visibility: "hidden" };

@@ -242,7 +242,7 @@
     </g>
   </g>
 
-  <!-- Thought particles (最后绘制, 浮在角色与头饰之上) -->
+  <!-- 思考方块最后绘制，浮在角色之上。主题对当前头饰启用 behindPet 时，方块也浮在头饰之上。 -->
   <g class="reading-fx">
     <rect class="thought-bit t1" x="2"  y="4" width="2" height="2" fill="#40C4FF"/>
     <rect class="thought-bit t2" x="8"  y="3" width="1.5" height="1.5" fill="#B388FF"/>

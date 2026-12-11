@@ -623,30 +623,6 @@ describe("theme schema validation", () => {
           },
         },
       },
-      {
-        default: { staticFrame: { cx: 50, baseY: 20, width: 30 } },
-        files: {
-          "idle.svg": {
-            staticFrame: { cx: 50, baseY: 20, width: 30 },
-            behindPet: "yes",
-          },
-        },
-      },
-      {
-        default: { staticFrame: { cx: 50, baseY: 20, width: 30 } },
-        files: {
-          "sleeping.svg": {
-            visibility: "hidden",
-            behindPet: true,
-          },
-        },
-      },
-      {
-        default: { staticFrame: { cx: 50, baseY: 20, width: 30 } },
-        files: {
-          "idle.svg": { behindPet: true },
-        },
-      },
     ]) {
       const errors = schema.validateTheme(validThemeJson({
         customization: { accessories },
@@ -655,6 +631,26 @@ describe("theme schema validation", () => {
         errors.some((error) => error.includes("customization.accessories")),
         JSON.stringify(accessories)
       );
+    }
+  });
+
+  it("reports why an accessory file descriptor cannot set behindPet", () => {
+    const staticFrame = { cx: 50, baseY: 20, width: 30 };
+    const descriptorPath = 'customization.accessories.files["idle.svg"]';
+    for (const [descriptor, error] of [
+      [{ staticFrame, behindPet: "yes" }, ".behindPet must be a boolean"],
+      [{ visibility: "hidden", behindPet: true }, " hidden descriptors cannot define placement"],
+      [{ behindPet: true }, ".behindPet requires staticFrame"],
+    ]) {
+      const errors = schema.validateTheme(validThemeJson({
+        customization: {
+          accessories: {
+            default: { staticFrame },
+            files: { "idle.svg": descriptor },
+          },
+        },
+      }));
+      assert.deepStrictEqual(errors, [descriptorPath + error]);
     }
   });
 

@@ -915,7 +915,7 @@ function normalizeAccessoryFileDescriptor(value, viewBox, pathName, errors) {
     errors.push(`${pathName}.behindPet must be a boolean`);
     return null;
   }
-  if (value.behindPet === true && value.staticFrame === undefined) {
+  if (value.visibility !== "hidden" && value.behindPet === true && value.staticFrame === undefined) {
     errors.push(`${pathName}.behindPet requires staticFrame`);
     return null;
   }
