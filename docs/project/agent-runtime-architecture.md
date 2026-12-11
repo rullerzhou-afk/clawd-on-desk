@@ -382,7 +382,18 @@ CodeBuddy 状态同步（Claude Code 兼容 hook，command）：
     → hooks/codebuddy-hook.js（PascalCase 事件 → agents/codebuddy.js 映射 → HTTP POST）
     → 同上状态机（agent_id: codebuddy）
   Hook 注册到 ~/.codebuddy/settings.json，格式与 Claude Code 完全兼容。
-  command hook 对所有事件都输出 `{}`，不做工具或权限决定；阻塞式审批只走 PermissionRequest HTTP hook。
+  command hook 对所有事件都输出 `{}`，只上报状态和启动有界原生 worker；普通阻塞式审批沿用 PermissionRequest HTTP hook。
+  HTTP body 可能缺 agent_id，managed local hook 通过 X-Clawd-Agent-Id: codebuddy 路由，foreign/custom URL 不被接管。
+  原生问题/计划/IDE 工具走独立本机 /codebuddy/interaction，复用 permission owner 与 canonical Dashboard session。
+  CLI 使用 exact transcript/generation + live SID + 短 ACP resolveInterruption；IDE 使用 private socket、核实共同 App 祖先与 exact conversation subscription。
+  worker 在 Windows/macOS/Linux 均 detached，允许 command hook 完成后继续等待；worker 本身保留有界 deadline 与精确 native/session/PID 清理。
+  IDE SessionStart 的 fresh PID 链可启动 worker；UserPromptSubmit 仍只读 cache。同 client/SID/transcript/generation 在实际 runtime owner 的 PID/start/port namespace 内只保留一个 claim；role handoff 与 ready ACK 防止 Start/prompt 双启动。死/损坏/半发布或孤立 ready 的同回合 claim 不自动回收重试。
+  request-bound commit check、native receipt 与专用 lifecycle fence 防止旧 turn 或 generic sweep 撤掉等待送达卡片。
+  普通工具的 session trust 复用现有两步确认/coordinator；问题/计划不自动回答，身份/进程/会话/gate 变化撤权。
+  协议、版本/平台支持、反馈顺序和真实验收见 docs/guides/codebuddy-native-interactions.md。
+  精确同 SID/client/transcript/generation/活 PID 的重复 IDE SessionStart 保留卡片、receipt 和退役历史；新回合/身份变化/SessionEnd 撤权。
+  macOS CLI/IDE、Windows CLI/IDE 与 Linux CLI 已有真实原生交互验收；仅 IDE client 的精确 2.185.0 合约获支持，新 Windows UserCN 包实测 hook 2.188.1 属原已审阅族，冻结源码的答题/反馈/信任与 App 退出回归通过。
+  Linux 官方旧 IDE 缺 reviewed conversation bridge，私有 auth/导航未验收；不能把 CLI 或 protocol 测试扩写成该 IDE 支持。
   Windows 点击时从深层 agent-harness.exe 路径向上定位安装目录；harness 退出而 sourcePid 仍活时，
   会话按普通会话超时退场，不立即删除。
 
@@ -846,6 +857,10 @@ Codex、Cursor Agent、Kiro CLI、CodeBuddy 和 Reasonix 的本地 Windows hook 
 
 CodeBuddy direct HTTP `PermissionRequest` 不经过 Clawd command hook，因此没有可信 hook PID。B1a 当前只覆盖其 command state；permission-first 仍需真实协议/session identity 证据，不得伪造或从别的 session 猜测 PID。
 
+本机 CodeBuddy IDE 的受支持 Start/Prompt 可对同次 state 请求显式申请有界 `X-Clawd-CodeBuddy-Native-Handoff` 响应。仅已通过 b1a-authoritative assessment、成功 FFI 解析、实际 canonical update 接受且精确会话/回合/transcript/client/PID 与当前 gates 一致时返回；不反射 body PID。header 绑定一次随机 nonce、hook PID、server 自身 runtime owner/端口/instance。shared transport 只在 opt-in、200 和正确 server marker 时透传第三个 callback 值，旧调用保持原快路径；hook 重新核 runtime/tuple/liveness 后仅给 worker，不写回 canonical/cache。
+
+FFI 祖先链不含 hook PID，handoff 只在响应链 prepend 当前 hook，canonical 保持原链。已有 FILETIME 创建时间用 BigInt 加 .NET epoch 偏移转换；claims 在既有一次批查询核 hook/agent/source 出生并 pin 原 runtime，activate/runtime guard 保留此可选 authority。legacy/shadow、CLI、其它 event、Remote SSH/WSL、坏包或拒绝状态不获取此路径。prompt 在 hook 中仍零新快照，server 复用原单次 FFI，不新增服务或全机扫描。
+
 ## Multi-Agent Registry
 
 每个 agent 定义为一个配置模块，导出事件映射、进程名、能力声明（`capabilities` 含 `httpHook` / `permissionApproval` / `mobilePermissionObservation` / `sessionEnd` / `subagent`）：
@@ -926,7 +941,7 @@ Claude Code 用 `CLAUDE_CONFIG_DIR` 选择配置目录（settings、会话、登
 
 ## Permission Bubble
 
-- Claude Code / CodeBuddy 的 PermissionRequest 用 HTTP hook（阻塞式），其他事件用 command hook（非阻塞式）
+- Claude Code / CodeBuddy 的普通 PermissionRequest 用 HTTP hook（阻塞式），其他事件用 command hook；CodeBuddy 原生交互另走本机 /codebuddy/interaction + bounded worker，不在 command stdout 返回决定
 - `agents/registry.js` 的 capability 声明是 agent 是否进入权限、interactive bubble、subagent 等路径的权威来源；文档里的 agent 名单只是说明，不可替代 capability gate。automation 的 agent/family eligibility 另有显式白名单，故意不能从 `permissionApproval` 自动推导；工具 eligibility 是 mode/adapter-specific，不是单一逐工具 allowlist
 - 动态 custom HTTP Agent v1 是 state-only：`/permission` 恒不返回 Allow/Deny，也不创建权限 bubble
 - WorkBuddy 不进入 `/permission`：权限请求只以 Notification 驱动提醒，Allow / Deny 决策留在 WorkBuddy 原生 GUI

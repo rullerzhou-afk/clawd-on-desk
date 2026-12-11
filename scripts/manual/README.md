@@ -1,5 +1,137 @@
 # Manual validation harnesses
 
+## CodeBuddy native interactions
+
+Run the installed CLI against a deterministic loopback model and Clawd's real
+state, HTTP, and permission owners in an isolated workspace:
+
+```bash
+node scripts/manual/codebuddy-native-smoke.js --scenario question --out <fresh-evidence-directory>
+```
+
+`--scenario` accepts `question`, `plan-allow`, `plan-feedback`, or `trust`.
+Use the installed Electron binary instead of Node to exercise visible renderer
+controls and capture the question, plan, delivery, and trust-confirmation pages:
+
+```bash
+./node_modules/.bin/electron scripts/manual/codebuddy-native-smoke.js \
+  --scenario question --out <fresh-evidence-directory>
+```
+
+Add `--ide-bin <CodeBuddy-app-executable>` for the real IDE. Its native socket
+discovery and tool execution remain production code. The private test profile
+enables the existing plan tools for plan scenarios and forces a genuine Bash
+ask for trust; it does not replace native tool results. The harness currently
+uses a POSIX PTY and macOS IDE layout and is not a Windows test recipe.
+
+The pure Node mode is useful for native transport, but its recording-only
+permission surface does not run the real rendering automation chokepoint.
+Validate session trust with Electron: one card, one confirmation and two real
+tool results, with no second-tool card or trust decision.
+
+`--receipt-mode unknown` deliberately changes the receipt after a real native
+response to inspect the non-retryable unconfirmed card. The UI asserts that
+approve, deny, and feedback controls are absent during delivery and after an
+unknown receipt. Accepted runs require native follow-up evidence and clean
+exit/ownership cleanup, not just an HTTP 200 or successful IPC.
+
+No paid provider, production hook configuration, Clawd preferences, or theme
+asset is changed. Outputs contain private runtime logs and must stay local;
+only sanitized conclusions belong in a PR. See
+[support and delivery rules](../../docs/guides/codebuddy-native-interactions.md).
+
+The POSIX smoke publishes a standard private runtime under the run directory
+using its real ingress port and owner PID. Its hook and detached worker redirect
+runtime reads to that file before loading native claim helpers, so an installed
+Clawd cannot become the fixture's owner. The owner clears that private runtime
+at exit; no production runtime is overwritten. IDE Start/prompt claim tests
+must observe one worker and role/ready cleanup, not inject a made-up owner.
+
+### Linux CLI and existing X11 display
+
+Use the [Linux wrapper](codebuddy-native-linux.js) with the actual private CLI,
+Electron and normal Node binaries. The display must already exist; the wrapper
+does not start a VM or X server. Use a new output directory and preserve earlier
+accepted/rejected evidence:
+
+```bash
+node scripts/manual/codebuddy-native-linux.js \
+  --codebuddy-bin /path/to/private/codebuddy \
+  --electron-bin /path/to/private/electron/dist/electron \
+  --node-bin /path/to/node \
+  --display :20 \
+  --source-commit <actual-base-commit> \
+  --out "$HOME/Downloads/clawd-codebuddy-linux-<unique-run>"
+```
+
+The default matrix covers question, plan approval/feedback, trust, uncertain
+receipt, DND/opt-out/handoff, SessionEnd/process exit and remote ordinary
+allow/deny/native fallback. Use `--cases question,trust` for a final helper
+regression or `--cases unknown-version` with the actual older CLI. The separate
+[gate fixture](codebuddy-native-linux-gates.js) uses the real owners and records
+model observations, no-decision cleanup, display and source hashes. Native
+question exit uses independent Ctrl-C events; `/exit` and the questionnaire's
+Back button do not close a pending native question.
+
+Remote cases bind an available loopback managed tunnel port and forward to the
+private nonce ingress. Keep existing listeners and tunnels; only the fixture's
+sockets are closed. These checks do not deploy production SSH or validate
+Linux IDE/native navigation. See the
+[Linux evidence](../../docs/investigations/codebuddy-native-linux-evidence.md)
+for the actual IDE limit, rejected focus probe and full-suite baseline results.
+
+### Windows CLI and interactive desktop
+
+The [Windows harness](codebuddy-native-windows-smoke.js) uses a supplied ConPTY
+module and publishes a private runtime through the real server owner. Run
+Electron from the interactive desktop session for visible controls:
+
+```powershell
+& 'C:\path\to\electron.exe' scripts/manual/codebuddy-native-windows-smoke.js `
+  --codebuddy-bin 'C:\path\to\codebuddy.exe' `
+  --node-bin 'C:\Program Files\nodejs\node.exe' `
+  --pty-module 'C:\path\to\node-pty' `
+  --scenario question `
+  --out 'C:\Users\tester\Downloads\clawd-codebuddy-windows-unique-run'
+```
+
+Record the Windows session ID, renderer screenshots, native receipt, next
+model request and precise owned-process cleanup. Session 0 ConPTY is protocol
+coverage, not desktop UI acceptance. Exactly IDE runtime 2.185.0 has reviewed
+client-specific support. The Windows UserCN build 5.0.0.45672353 actually
+reports hook runtime 2.188.1 and passed selected frozen-source question,
+feedback and trust/app-exit regressions in a private interactive profile.
+`--ide-bin` alone is not support evidence. Do not reuse a production
+profile or session to bypass a candidate's runtime/discovery checks.
+
+Use the native claim/process/lifecycle focused tests to cover independent hook
+contention, real process start identities, guarded role transitions, ready ACK
+consumption and duplicate same-turn IDE Start. Uncertain same-turn claims are
+not auto-reclaimed. Only terminate an independent test carrier/window after
+verifying SID/profile, executable/command line, start identity and ancestry;
+record controlled termination separately from a natural exit and never kill
+shared terminal or SSH process trees.
+
+An optional real-model check may reuse an existing signed-in standard profile
+only when explicitly authorized. Keep it to a new test SID and a bounded
+read-only prompt, preserving the selected model and permissions. The recorded
+Windows live check used `hy4flash` in craft/default mode, one prompt and zero
+tools. Its existing conversation URL was verified for that same SID through
+a labelled live-ancestry fallback entry. The first fixture's null hook PID
+metadata remains an incomplete result; the fallback did not rewrite it.
+Windows real SessionEnd and normal CLI exit UI are still unverified. This
+live check supplements the deterministic question/plan/trust matrix. See the
+[Windows evidence](../../docs/investigations/codebuddy-native-windows-evidence.md).
+
+The experimental authoritative-mode handoff has a separate code-only contract
+in `test/codebuddy-native-handoff.test.js`. It uses the real state HTTP path,
+server resolver with an injected Windows process graph, spawned hooks and claim
+reservation. It verifies zero hook-side snapshots, a single existing server
+walk, request/runtime correlation, exact birth checks and native fallback for
+bad or missing evidence. This contract does not add Windows GUI/model coverage.
+Keep the default legacy/shadow consumer matrix and later authoritative tests
+separate in validation reports.
+
 ## Reasonix Windows hook budget (#1198)
 
 [Native consumer check](reasonix-hook-budget/README.md) runs the official

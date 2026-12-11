@@ -63,6 +63,8 @@ const {
 } = require("./server-route-permission");
 const { createRemoteSshIngress } = require("./remote-ssh-ingress");
 const { handleQuestionPost } = require("./server-route-question");
+const { handleCodebuddyInteractionPost } = require("./server-route-codebuddy");
+const { ROUTE: CODEBUDDY_INTERACTION_ROUTE } = require("../hooks/codebuddy-native-wire");
 const {
   getCodexOfficialTurnKey,
   resolveCodexOfficialHookState,
@@ -1311,6 +1313,9 @@ function routeHttpRequest(req, res, remoteProfile = null) {
       } else {
         handleDshFocusStream(req, res);
       }
+    } else if (req.method === "POST" && req.url === CODEBUDDY_INTERACTION_ROUTE) {
+      if (!remoteProfile && rejectUnsafeLocalHookRequest(req, res, CODEBUDDY_INTERACTION_ROUTE)) return;
+      handleCodebuddyInteractionPost(req, res, { ctx, remoteProfile });
     } else if (req.method === "POST" && req.url === "/question") {
       if (!remoteProfile && rejectUnsafeLocalHookRequest(req, res, "/question")) return;
       handleQuestionPost(req, res, { ctx, remoteProfile });

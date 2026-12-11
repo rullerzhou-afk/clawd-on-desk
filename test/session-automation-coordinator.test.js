@@ -352,6 +352,58 @@ test("Dashboard forwards its warning parent without trusting renderer payload fi
   assert.deepEqual(warnings, [{ warningParent }]);
 });
 
+test("in-flight Dashboard confirmation is cancelled by identity, agent and lifecycle cleanup", async () => {
+  for (const clear of ["identity", "agent", "lifecycle"]) {
+    const warning = deferred(), h = createHarness({ showWarning: () => warning.promise });
+    const identity = { agentId: "claude-code", sessionId: "local|claude-code|s1" };
+    const granting = h.coordinator.setSessionAutomationOverride({ sessionId: identity.sessionId, mode: "auto-tools" });
+    if (clear === "identity") h.coordinator.clearIdentity(identity);
+    else if (clear === "agent") h.coordinator.clearAgent(identity.agentId);
+    else h.coordinator.onSessionLifecycleEnd(identity);
+    h.sessions.set(identity.sessionId, { ...h.sessions.get(identity.sessionId) });
+    warning.resolve({ confirmed: true });
+    assert.equal((await granting).status, "unavailable", clear);
+    assert.equal(h.store.list().length, 0);
+  }
+});
+
+test("Dashboard confirmation keeps a stricter grant installed while its warning is open", async () => {
+  const warning = deferred(), h = createHarness({ globalMode: "unattended", showWarning: () => warning.promise });
+  const identity = { agentId: "claude-code", sessionId: "local|claude-code|s1" };
+  const granting = h.coordinator.setSessionAutomationOverride({ sessionId: identity.sessionId, mode: "auto-tools" });
+  h.store.compareAndSet(identity, "off", { expectedGrantId: null, nextGrantId: "off-during-dashboard-warning" });
+  warning.resolve({ confirmed: true });
+  assert.equal((await granting).status, "stale");
+  assert.equal(h.store.get(identity).mode, "off");
+  assert.equal(h.coordinator.getEffectiveMode(toolEntry()), "off");
+});
+
+test("confirmation capacity is bounded and cancellation, throw and success release their slots", async () => {
+  const warnings = [], h = createHarness({ showWarning: () => new Promise(resolve => warnings.push(resolve)) });
+  const first = Array.from({ length: 64 }, () => h.coordinator.setSessionAutomationOverride({
+    sessionId: "local|claude-code|s1", mode: "auto-tools" }));
+  assert.equal(warnings.length, 64);
+  assert.equal((await h.coordinator.setSessionAutomationOverride({ sessionId: "local|claude-code|s1", mode: "auto-tools" })).status,
+    "unavailable", "a full warning guard set must not bypass confirmation");
+  warnings.splice(0).forEach(resolve => resolve({ confirmed: false }));
+  assert.equal((await Promise.all(first)).every(result => result.status === "cancelled"), true);
+  const second = Array.from({ length: 64 }, () => h.coordinator.setSessionAutomationOverride({
+    sessionId: "local|claude-code|s1", mode: "auto-tools" }));
+  assert.equal(warnings.length, 64, "all cancelled warnings released their slots");
+  h.coordinator.clearAgent("claude-code");
+  const next = h.coordinator.setSessionAutomationOverride({ sessionId: "local|claude-code|s1", mode: "auto-tools" });
+  assert.equal(warnings.length, 65, "lifecycle invalidation releases slots before old warnings settle");
+  warnings.pop()({ confirmed: true });
+  assert.equal((await next).status, "applied");
+  warnings.splice(0).forEach(resolve => resolve({ confirmed: true }));
+  assert.equal((await Promise.all(second)).every(result => result.status === "unavailable"), true);
+  assert.equal(h.store.list().length, 1, "old cancelled guards cannot overwrite the new authorization");
+  const throwing = createHarness({ showWarning: async () => { throw new Error("intentional warning failure"); } });
+  for (let i = 0; i < 65; i++) assert.equal((await throwing.coordinator.setSessionAutomationOverride({
+    sessionId: "local|claude-code|s1", mode: "auto-tools" })).status, "cancelled");
+  assert.equal(throwing.store.list().length, 0, "warning errors cannot authorize or exhaust guards");
+});
+
 test("session lifecycle and agent cleanup cancel candidates and clear memory records", async () => {
   const h = createHarness({ warningDismissed: true });
   const cancelled = [];
