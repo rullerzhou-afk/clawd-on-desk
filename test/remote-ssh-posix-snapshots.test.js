@@ -58,11 +58,14 @@ async function snapshots() {
 
 // SHA-256 snapshots of exact UTF-8 command bytes from the unchanged POSIX
 // implementation at 41d40d22. A whitespace or quoting change changes the hash.
+// "ownership" was re-baselined when CodeBuddy joined Remote SSH deploy: the
+// only change is the additive ~/.codebuddy/settings.json config trace, the
+// codebuddy-hook.js marker and the codebuddyPresent field.
 const EXPECTED = {
   "lockAcquire": "8fddc8f384d181bbf91358a7d4b5a8a8052934bf2730962343e2912dedfd5ab8",
   "lockRelease": "d1f99578917cc9adab5edde7f5baa0719060590833d2b7f1c39545417efd17bb",
   "fence": "5f265bd0af1d4ed344dc1ab5addc8cd18f5b406276e592630254c332008e5896",
-  "ownership": "06b9742df5e23c153a55316cdb03b4ef5173795a2adddc1ce8e060c97eb6ebf8",
+  "ownership": "64907536b279a84f5a430d39b10b8c92d792d166383823704c0d137b11b2417b",
   "hermes": "d70dcb36e35aa29d7c21a88911eacdf98cf86363d6575f765ba1969577202196",
   "legacyMonitor": "9e9d278606a28384a9e5a5b672727c32ae69bfe345ed805b8b04c6855b4a6960",
   "monitorVerification": "bcedd815050926bca09622c439f0ed2d91e05e8e2dd8eca1733b3d422ab86490",

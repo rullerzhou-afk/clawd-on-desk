@@ -34,6 +34,12 @@
 // identity transaction step of its own (REMOTE_IDENTITY_STEP_NAMES is
 // unchanged) and never sets the local integrationInstalled flag.
 //
+// The CodeBuddy phase (install-codebuddy) runs just before Hermes on POSIX
+// account-default layouts. CodeBuddy Code and the agent a CodeBuddy IDE Remote
+// SSH window starts on the host both read ~/.codebuddy/settings.json there, so
+// one registration covers both. Like Hermes it has no identity transaction
+// step; a failure leaves the transaction uncommitted.
+//
 // Windows deployments require a platform snapshot and use framed native Node
 // operations, including native Windows health and readiness checks.
 
@@ -117,6 +123,9 @@ const HOOK_FILES = [
   "copilot-hook.js",
   "copilot-install.js",
   "hermes-install.js",
+  "codebuddy-hook.js",
+  "codebuddy-session-title.js",
+  "codebuddy-install.js",
   "remote-ssh-stdio-bridge.js",
 ];
 // Hermes plugin assets never join HOOK_FILES: they are not hook scripts and
@@ -852,6 +861,7 @@ function buildOwnershipPreflightScript({ profile, layout, installId }) {
     runtimeKey: layout.runtimeKey,
     layoutVersion: layout.layoutVersion,
   };
+  const codebuddyHome = resolveRemoteCodeBuddyHome(layout);
   const tracePaths = [
     layout.secureMarkerFile,
     layout.hostPrefixFile,
@@ -864,6 +874,7 @@ function buildOwnershipPreflightScript({ profile, layout, installId }) {
     path.posix.join(layout.codexHome, "hooks.json"),
     path.posix.join(layout.copilotHome, "hooks", "hooks.json"),
     path.posix.join(layout.copilotHome, "settings.json"),
+    ...(codebuddyHome ? [path.posix.join(codebuddyHome, "settings.json")] : []),
   ];
   const managedConfigMarkers = [
     "clawd-hook.js",
@@ -871,6 +882,7 @@ function buildOwnershipPreflightScript({ profile, layout, installId }) {
     "claude-statusline.js",
     "codex-hook.js",
     "copilot-hook.js",
+    ...(codebuddyHome ? ["codebuddy-hook.js"] : []),
   ];
   return [
     "const fs=require('fs');",
@@ -893,7 +905,9 @@ function buildOwnershipPreflightScript({ profile, layout, installId }) {
       + (layout.legacyMonitorPidFile
         ? `fs.existsSync(${JSON.stringify(layout.legacyMonitorPidFile)})`
         : "false")
-      + ",claudePresent:fs.existsSync(" + JSON.stringify(layout.claudeConfigDir) + "),codexPresent:fs.existsSync(" + JSON.stringify(layout.codexHome) + "),copilotPresent:fs.existsSync(" + JSON.stringify(layout.copilotHome) + "),hermesHome:hermesHome,hermesPresent:hermesPresent,hermesTargets:hermesTargets}));",
+      + ",claudePresent:fs.existsSync(" + JSON.stringify(layout.claudeConfigDir) + "),codexPresent:fs.existsSync(" + JSON.stringify(layout.codexHome) + "),copilotPresent:fs.existsSync(" + JSON.stringify(layout.copilotHome) + "),hermesHome:hermesHome,hermesPresent:hermesPresent,hermesTargets:hermesTargets"
+      + (codebuddyHome ? ",codebuddyPresent:fs.existsSync(" + JSON.stringify(codebuddyHome) + ")" : "")
+      + "}));",
   ].join("");
 }
 
@@ -1002,6 +1016,70 @@ function resolveRemoteHermesHome(layout) {
   if (!layout || layout.runtimeMode !== "account-default") return null;
   if (typeof layout.remoteHome !== "string" || !layout.remoteHome) return null;
   return path.posix.join(layout.remoteHome, ".hermes");
+}
+
+// CodeBuddy reads ~/.codebuddy/settings.json for both CodeBuddy Code and the
+// agent of a CodeBuddy IDE Remote SSH window. The profile-isolated runtime
+// only redirects the Claude/Codex/Copilot roots and cannot wrap an IDE-started
+// agent, so CodeBuddy is limited to the account-default layout.
+function resolveRemoteCodeBuddyHome(layout) {
+  assertPosixRemoteLayout(layout);
+  if (!layout || layout.runtimeMode !== "account-default") return null;
+  if (typeof layout.remoteHome !== "string" || !layout.remoteHome) return null;
+  return path.posix.join(layout.remoteHome, ".codebuddy");
+}
+
+// Read back exactly what the remote installer wrote. The uploaded installer
+// and server-config.js are the source of truth for the event list, command
+// ownership and URL shape, so loading them must fail closed. Every event needs
+// exactly one command that runs the deployed hook under the verified remote
+// Node (compared after resolving symlinks, since a home directory is often a
+// link). The permission hook must match the profile's transport: none for
+// native, otherwise exactly one URL for this deployment that also names
+// CodeBuddy in the agent header. Prints "managed" or "native".
+function buildCodeBuddyVerifyScript(layout, options = {}) {
+  assertPosixRemoteLayout(layout);
+  const codebuddyHome = resolveRemoteCodeBuddyHome(layout);
+  if (!codebuddyHome) throw new TypeError("CodeBuddy verification requires an account-default layout");
+  const nodeBin = options.nodeBin;
+  if (typeof nodeBin !== "string" || !path.posix.isAbsolute(nodeBin)) {
+    throw new TypeError("CodeBuddy verification requires the absolute remote Node path");
+  }
+  const transport = options.permissionTransport === "query" || options.permissionTransport === "native"
+    ? options.permissionTransport
+    : "path";
+  return [
+    "const fs=require('fs'),p=require('path');",
+    `const hooksDir=${JSON.stringify(layout.claudeHooksDir)};`,
+    `const settingsPath=${JSON.stringify(path.posix.join(codebuddyHome, "settings.json"))};`,
+    `const identityPath=${JSON.stringify(layout.identityFile)};`,
+    `const nodeBin=${JSON.stringify(nodeBin)};`,
+    `const transport=${JSON.stringify(transport)};`,
+    "const installer=require(p.join(hooksDir,'codebuddy-install.js'));",
+    "const c=require(p.join(hooksDir,'server-config.js'));",
+    "const j=require(p.join(hooksDir,'json-utils.js'));",
+    "if(!Array.isArray(installer.CODEBUDDY_HOOK_EVENTS)||!installer.CODEBUDDY_HOOK_EVENTS.length"
+      + "||['isManagedPermissionHook','isDeploymentPermissionHook','parseClawdHookCommand','runsHookScript'].some(k=>typeof installer[k]!=='function')"
+      + "||typeof c.buildPermissionUrl!=='function'||typeof c.readRemoteIdentity!=='function'||typeof c.CLAWD_AGENT_ID_HEADER!=='string'||typeof j.readJsonFile!=='function')process.exit(1);",
+    "const real=x=>{try{return fs.realpathSync(x)}catch{return null}};",
+    "const script=p.join(hooksDir,'codebuddy-hook.js');const node=real(nodeBin);if(!real(script)||!node)process.exit(2);",
+    "const i=c.readRemoteIdentity({remoteIdentityPath:identityPath});if(!i||i.ok!==true)process.exit(2);",
+    "const s=j.readJsonFile(settingsPath);",
+    "const hooks=s&&s.hooks&&typeof s.hooks==='object'?s.hooks:{};",
+    "const flat=v=>(Array.isArray(v)?v:[]).flatMap(e=>e&&Array.isArray(e.hooks)?e.hooks:[e]);",
+    "for(const ev of installer.CODEBUDDY_HOOK_EVENTS){",
+    "const mine=flat(hooks[ev]).filter(h=>h&&typeof h.command==='string'&&installer.runsHookScript(h.command,script));",
+    "const cmd=mine.length===1&&mine[0].type==='command'?installer.parseClawdHookCommand(mine[0].command):null;",
+    "if(!cmd||!cmd.remote||real(cmd.nodeBin)!==node)process.exit(3)}",
+    "const perms=flat(hooks.PermissionRequest).filter(h=>h&&h.type==='http'&&installer.isManagedPermissionHook(h));",
+    "if(transport==='native'){if(perms.length)process.exit(4);console.log('native');process.exit(0)}",
+    "if(perms.length!==1||!installer.isDeploymentPermissionHook(perms[0],i)",
+    "||perms[0].url!==c.buildPermissionUrl(i.remotePort,i.routingNonce,transport))process.exit(5);",
+    "const hd=perms[0].headers&&typeof perms[0].headers==='object'?perms[0].headers:{};",
+    "const hk=Object.keys(hd).filter(k=>k.toLowerCase()===c.CLAWD_AGENT_ID_HEADER.toLowerCase());",
+    "if(hk.length!==1||hd[hk[0]]!=='codebuddy')process.exit(6);",
+    "console.log('managed');",
+  ].join("");
 }
 
 function buildRemoteInstallerEnv(layout, remotePermissionTransport = "path") {
@@ -2337,6 +2415,51 @@ async function secureDeploy({
       );
     }
 
+    // ── CodeBuddy phase ──
+    //
+    // Runs after every identity-tracked component and before the Hermes phase,
+    // which must remain the final remote mutation. Like Hermes it has no
+    // identity transaction step: REMOTE_IDENTITY_STEP_NAMES and the persisted
+    // transaction schema stay frozen, and a CodeBuddy failure simply leaves the
+    // transaction uncommitted. The installer and its read-back run in one
+    // fenced command, so a registration is never reported without the exact
+    // command shape and the transaction nonce being read back from disk.
+    let codebuddySummary = null;
+    if (!resolveRemoteCodeBuddyHome(layout) || componentPresence.codebuddyPresent !== true) {
+      progress("install-codebuddy", "ok", "not applicable");
+    } else {
+      progress("install-codebuddy", "start");
+      const codebuddyInstall = await spawnAndWait(
+        spawn,
+        "ssh",
+        buildSshArgs(profile).concat([
+          fencedCommand(
+            layout,
+            leaseId,
+            remoteNode,
+            `${envPrefix} ${buildRemoteHookNodeCommand(remoteNode, "codebuddy-install.js", ["--remote"], {
+              hooksDir: layout.claudeHooksDir,
+            })} && ${buildRemoteNodeEvalCommand(remoteNode, buildCodeBuddyVerifyScript(layout, {
+              nodeBin: remoteNode,
+              permissionTransport: profile.remotePermissionTransport,
+            }))}`,
+          ),
+        ]),
+        { profile, timeoutMs: 60000, runtime, role: "installer-codebuddy", mutation: true },
+      );
+      if (codebuddyInstall.code !== 0) {
+        return fail(
+          "install-codebuddy",
+          summarizeStderr(codebuddyInstall.stderr) || "CodeBuddy hook registration could not be verified",
+          "codebuddy_install_failed",
+        );
+      }
+      const lastLine = String(codebuddyInstall.stdout || "").trim().split(/\r?\n/).at(-1);
+      const permission = lastLine === "native" ? "native" : "managed";
+      codebuddySummary = { status: "ok", permission };
+      progress("install-codebuddy", "ok", permission === "native" ? "native approval" : null);
+    }
+
     // ── Hermes Agent phase ──
     //
     // Q4: this is the LAST remote mutation of the deploy. It sits after every
@@ -2537,6 +2660,7 @@ async function secureDeploy({
       codexHooksInstalled: componentPresence.codexPresent === true,
       isolation,
       hermes: hermesSummary,
+      codebuddy: codebuddySummary,
     };
     })();
   } catch (err) {
@@ -3100,6 +3224,13 @@ async function secureUninstallRemoteIntegrations({
         // (exported by buildRemoteInstallerEnv) and removes exactly the
         // managed leaves — never a recursive delete.
         ...(hermesCommand ? [hermesCommand] : []),
+        // Removes only the remote-form command hooks and nonce-carrying
+        // permission URLs a Remote SSH deploy writes; a local CodeBuddy
+        // integration on the same account is left alone. It must run while
+        // codebuddy-install.js is still on disk, so before the rm -f below.
+        ...(resolveRemoteCodeBuddyHome(layout)
+          ? [optionalInstaller("codebuddy-install.js", ["--uninstall", "--remote"])]
+          : []),
         `rm -f ${[
           layout.hostPrefixFile,
           layout.statuslineSidecarFile,
@@ -3319,8 +3450,10 @@ module.exports = {
     releaseDeployLock,
     buildOwnershipPreflightScript,
     buildClaudePermissionVerifyScript,
+    buildCodeBuddyVerifyScript,
     buildHermesPreflightLines,
     resolveRemoteHermesHome,
+    resolveRemoteCodeBuddyHome,
     hermesOuterTimeoutMs,
     summarizeHermesTargets,
     buildLegacyMonitorCleanupScript,

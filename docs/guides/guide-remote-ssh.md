@@ -14,7 +14,7 @@ ownership-fenced cleanup required by the secure transport.
 - For Windows 10/11 remote hosts, enable the built-in OpenSSH Server and put
   Node.js 14+ on PATH. The default shell can be cmd, PowerShell, or Git Bash;
   no shell change is needed
-- At least one supported remote agent is installed on the remote: Claude Code, Codex CLI, Copilot CLI, or Hermes Agent
+- At least one supported remote agent is installed on the remote: Claude Code, Codex CLI, Copilot CLI, CodeBuddy (CodeBuddy Code or a CodeBuddy IDE Remote SSH window), or Hermes Agent
 - For Hermes Agent, Hermes is already installed on the remote and its CLI is
   reachable as `<home>/hermes-agent/venv/bin/hermes`, as `~/.local/bin/hermes`
   (git-based installs), or as `hermes` on the non-login `PATH`. The plugin runs
@@ -48,9 +48,10 @@ the system `ssh` and your system terminal.
    - It writes a profile identity atomically, pins hooks and the static Claude permission URL to the profile's exact remote port, and never exposes the general local `/state` or `/permission` routes to the tunnel
    - Then it copies hook files from the currently installed Clawd to the resolved remote runtime layout
    - Then it registers Claude Code hooks, Codex official hooks, and Copilot CLI hooks in remote mode when the matching remote agent is installed
+   - Then, when `~/.codebuddy` exists on a Linux or macOS remote, it registers CodeBuddy hooks in remote mode and reads them back
    - Then, when Hermes is detected on the remote, it uploads Clawd's Hermes plugin to a separate staging directory and registers it into the Hermes home and its profile homes
    - Connection / deployment logs are shown directly below the profile
-5. Start Claude Code, Codex CLI, Copilot CLI, or a Hermes session on the remote. The Dashboard will show the session once the first remote hook event arrives.
+5. Start Claude Code, Codex CLI, Copilot CLI, CodeBuddy, or a Hermes session on the remote. The Dashboard will show the session once the first remote hook event arrives.
 
 For remote-only Copilot CLI tracking on a fresh local install, turn on
 **Copilot CLI** in **Settings → AI Coding Tools** so Clawd accepts those remote hook
@@ -63,6 +64,47 @@ verified, so those remote hook events are accepted right away. You do not need
 to click **Install** unless you also want the local Hermes plugin on this
 machine: a remote deployment installs nothing locally and does not set the
 local integration as installed.
+
+### CodeBuddy
+
+CodeBuddy Code (the `codebuddy` CLI) and the agent that a CodeBuddy IDE
+5.x Remote SSH window starts on the remote host both read the remote
+`~/.codebuddy/settings.json`, so one deployment covers both. Clawd adds its
+command hooks for state and a `PermissionRequest` HTTP hook for the approval
+bubble; other entries in that file, such as LongMemory hooks, are kept, along
+with the file's permissions and a symlink to a dotfiles copy. The previous
+file is saved next to it as `settings.json.clawd-cleanup-*.bak`. The approval
+hook sends an `X-Clawd-Agent-Id: codebuddy` header, because CodeBuddy's
+approval request does not say which agent sent it; without the header Clawd
+would treat it as a Claude Code request.
+With **Native** permission transport the approval hook is not registered and
+CodeBuddy keeps its own prompt.
+
+Removing the profile deletes only the hooks that run this deployment's
+`codebuddy-hook.js` and the approval URL with this deployment's routing
+nonce; hooks from other tools or from a local Clawd install stay in place.
+
+Once the deployment is verified, Clawd turns on **CodeBuddy** in
+**Settings → AI Coding Tools** so the remote events are accepted. As with
+Hermes, it does not mark the local integration as installed.
+
+CodeBuddy reads its hooks when a conversation starts. A conversation that was
+already open keeps its old hooks; start a new conversation after deploying.
+Remote sessions appear with the profile's host prefix. IDE sessions offer
+**Open CodeBuddy** on macOS and Windows: the conversation ID lets the running
+local CodeBuddy find its own IDE or Agents window. This requires one running
+CodeBuddy build with conversation-link support; ambiguous editions and remote
+CLI terminal sessions cannot be selected this way. If tracking starts mid-turn,
+the hook can recover the original user-input title from that session's remote
+transcript without transmitting the transcript.
+CLI sessions also use the first actual question as their title, even if a
+local command such as /model was run first. CodeBuddy cards keep their
+order by first appearance while their activity status and elapsed time update.
+When a session ends, its pending approvals close immediately and return to
+CodeBuddy's native flow without an approval or denial from Clawd.
+Windows remote hosts, the `profile-isolated` runtime and a custom
+`CODEBUDDY_CONFIG_DIR` are not supported; deployment reports CodeBuddy as not
+applicable there.
 
 If the profile has **Auto-start Codex fallback monitor on connect** enabled,
 Clawd launches `~/.claude/hooks/codex-remote-monitor.js` as connection
@@ -114,7 +156,7 @@ SSH targets retain the existing parallel-capable behavior.
 ## Windows remote hosts
 
 Windows remote deployment supports **Claude Code, Copilot CLI, Codex CLI
-official hooks, and DeepSeek Harness desktop** in `account-default` mode. Hermes Agent, `profile-isolated`
+official hooks, and DeepSeek Harness desktop** in `account-default` mode. Hermes Agent, CodeBuddy, `profile-isolated`
 mode, the Claude quota ring, and the Codex fallback monitor are not supported
 on Windows remote hosts. Deployment skips the unsupported agents and leaves
 any existing Claude statusLine unchanged. Only the Codex CLI is covered;

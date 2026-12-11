@@ -347,6 +347,10 @@ const PROCESS_INSTANCE_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const CLAWD_HOOK_PID_HEADER = "X-Clawd-Hook-Pid";
 const CLAWD_PROCESS_INSTANCE_HEADER = "X-Clawd-Process-Instance";
 const CLAWD_LEGACY_PROCESS_CACHE_HEADER = "X-Clawd-Legacy-Process-Cache";
+// Names the sending agent on HTTP hooks whose request body has no agent_id
+// (CodeBuddy's PermissionRequest). The server reads it only when the body
+// names no agent itself.
+const CLAWD_AGENT_ID_HEADER = "X-Clawd-Agent-Id";
 
 function normalizeOwnerPid(value) {
   return Number.isInteger(value) && value > 0 ? value : null;
@@ -1422,6 +1426,7 @@ module.exports = {
   APPIMAGE_HOOK_MARKER_FILE,
   CLAWD_SERVER_HEADER,
   CLAWD_SERVER_ID,
+  CLAWD_AGENT_ID_HEADER,
   CODEX_AUTO_START_GATE_FILENAME,
   CODEX_AUTO_START_GATE_VERSION,
   CODEX_WSL_INTEROP_ARG,

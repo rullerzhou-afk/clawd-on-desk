@@ -6,6 +6,7 @@ try { ({ screen } = require("electron")); } catch { screen = null; }
 const { isLocalApprovalReminderSession, isTerminalWaitSession } = require("./approval-reminder-session");
 const { mergeCodexClientEphemeral } = require("./codex-session-persistence");
 const { normalizePlanProgress } = require("../hooks/codex-plan-progress");
+const { isNonUserPromptText } = require("../hooks/codebuddy-session-title");
 const {
   createStatePriorityConstants,
   getStatePriority,
@@ -1473,6 +1474,7 @@ function buildSessionSnapshot() {
     pendingPermissionSessionIds: new Set((ctx.pendingPermissions || [])
       .filter(Boolean).map((entry) => entry.sessionId)),
     focusHostPlatform: ctx.focusHostPlatform || process.platform,
+    getSessionFocusAvailability: ctx.getSessionFocusAvailability,
     isProcessAlive,
     accountQuota: accountQuota.snapshot({ mergeSources: ctx.quotaMergeSources === true }),
     sessionAutomationRecords: typeof ctx.getSessionAutomationRecords === "function"
@@ -2596,12 +2598,21 @@ function mergeSessionProcessMetadata(existing, incoming = {}, options = {}) {
 const FIRST_WINS_TITLE_AGENT_IDS = new Set(["traecode", "minimax", "kiro-desktop", "codebuddy"]);
 
 function resolveIncomingSessionTitle(existing, agentId, incomingTitle, incomingFromPrompt = false) {
-  const normalized = normalizeTitle(incomingTitle);
+  let normalized = normalizeTitle(incomingTitle);
   const existingTitle = (existing && existing.sessionTitle) || null;
   const existingFromPrompt = existingTitle
     ? !!(existing && existing.sessionTitleFromPrompt)
     : false;
   const fromPrompt = incomingFromPrompt === true;
+  if (agentId === "codebuddy") {
+    if (fromPrompt && isNonUserPromptText(normalized)) normalized = null;
+    // An older hook may have claimed /model bookkeeping as the first prompt.
+    // Repair only that prompt-derived wrapper; real first prompts and formal
+    // titles keep their established first-wins semantics.
+    if (existingFromPrompt && isNonUserPromptText(existingTitle)) {
+      return { title: normalized, fromPrompt: fromPrompt && !!normalized };
+    }
+  }
   // A prompt-derived fallback (Claude Code's UserPromptSubmit first line) must
   // not displace a formal title. Prompt still wins over an earlier prompt.
   if (fromPrompt && existingTitle && !existingFromPrompt) {
@@ -3459,6 +3470,15 @@ function updateSession(sessionId, state, event, opts = {}) {
       ? existing.opencodeAttachUrl : opencodeAttachUrl
   ) : null;
   const base = { opencodeAttachUrl: attachUrl, opencodeAttachSource: attachSource, sourcePid: srcPid, wtHwnd: srcWtHwnd, cwd: srcCwd, editor: srcEditor, pidChain: srcPidChain, tmuxSocket: srcTmuxSocket, tmuxClient: srcTmuxClient, orcaPaneKey: srcOrcaPaneKey, herdrPaneId: srcHerdr.herdrPaneId, herdrSocket: srcHerdr.herdrSocket, agentPid: srcAgentPid, agentId: srcAgentId, profileId: (existing && existing.profileId) || profileId || "local", rawSessionId: (existing && existing.rawSessionId) || rawSessionId || sessionId, sessionAutomationIdentity: srcSessionAutomationIdentity, host: srcHost, wslDistro: srcWslDistro, claudeConfigDir: srcClaudeConfigDir, claudeEntrypoint: srcClaudeEntrypoint, headless: srcHeadless, platform: srcPlatform, model: srcModel, provider: srcProvider, codexOriginator: srcCodexOriginator, codexSource: srcCodexSource, ...srcCodexProfile, codexClientEphemeral: mergeCodexClientEphemeral(existing, opts), codebuddyClient: srcCodebuddyClient, dshCarrier: srcDshCarrier, ghosttyTerminalId: srcGhosttyTerminalId, sessionTitle: srcSessionTitle, sessionTitleFromPrompt: srcSessionTitleFromPrompt, contextUsage: srcContextUsage, contextUsageOrigin: srcContextUsageOrigin, planProgress: srcPlanProgress, planProgressSource: srcPlanProgressSource, metadataUpdatedAt: srcMetadataUpdatedAt, assistantLastOutput: srcAssistantLastOutput, assistantLastOutputTruncated: srcAssistantLastOutputTruncated, lastToolName: srcToolName, transcriptPath: srcTranscriptPath, recentEvents, pidReachable, lastToolBoundaryAt: srcLastToolBoundaryAt, lastStopAt: srcLastStopAt, awaitingInputSinceStop: resolveAwaitingInputSinceStop(existing, event), muteNotificationSound: state === "notification" && muteNotificationSound === true, claudeBackgroundSubagentHoldAt };
+  // CodeBuddy cards keep their first-observed ordering across subsequent
+  // prompt/tool/Stop/Notification updates. This timestamp is server-owned;
+  // the hook cannot supply it and it does not affect activity/expiry clocks.
+  if (srcAgentId === "codebuddy") {
+    base.firstSeenAt = existing && Number.isFinite(existing.firstSeenAt) && existing.firstSeenAt > 0
+      ? existing.firstSeenAt
+      : existing && Number.isFinite(existing.updatedAt) && existing.updatedAt > 0
+        ? existing.updatedAt : Date.now();
+  }
   // Desktop apps can reopen a previous conversation on launch, so a start event
   // (see SESSION_START_EVENTS — "SessionStart", Copilot's raw "sessionStart",
   // Kiro's "agentSpawn") only means "opened" — not "used". A repeated start does

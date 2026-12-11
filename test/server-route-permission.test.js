@@ -3538,6 +3538,60 @@ describe("server-route-permission POST — CC subagent requests (#451)", () => {
     assert.strictEqual(entry.subagentType, null);
   });
 
+  // CodeBuddy's HTTP PermissionRequest body has no agent_id (captured from
+  // CodeBuddy Code 2.146 and 2.184). The managed hook names the sender in a
+  // header, and the agent gate, entry stamp and decision policy follow it.
+  describe("CodeBuddy body without agent_id", () => {
+    const codebuddyBody = () => JSON.stringify({
+      session_id: "cb-native-sid",
+      hook_event_name: "PermissionRequest",
+      tool_name: "Bash",
+      tool_input: { command: "touch synthetic.txt" },
+      client: "CLI",
+      agent_type: "cli",
+      permission_mode: "default",
+    });
+    const headers = { "x-clawd-agent-id": "codebuddy" };
+
+    it("attributes the request to CodeBuddy when the header names it", async () => {
+      const gates = [];
+      const res = await callPermissionPost(codebuddyBody(), {
+        headers,
+        ctx: { isAgentEnabled: (agentId) => { gates.push(agentId); return agentId === "codebuddy"; } },
+      });
+      assert.strictEqual(res.destroyed, false);
+      assert.deepStrictEqual(gates, ["codebuddy"]);
+      assert.strictEqual(res.ctx.pendingPermissions.length, 1);
+      assert.strictEqual(res.ctx.pendingPermissions[0].agentId, "codebuddy");
+      assert.strictEqual(res.recorder[0].identity.agentId, "codebuddy");
+    });
+
+    it("follows the CodeBuddy gate, not the Claude Code gate", async () => {
+      const res = await callPermissionPost(codebuddyBody(), {
+        headers,
+        ctx: { isAgentEnabled: (agentId) => agentId === "claude-code" },
+      });
+      assert.strictEqual(res.destroyed, true);
+      assert.deepStrictEqual(res.ctx.pendingPermissions, []);
+    });
+
+    it("still defaults to Claude Code without the header", async () => {
+      const res = await callPermissionPost(codebuddyBody(), {
+        ctx: { isAgentEnabled: (agentId) => agentId === "claude-code" },
+      });
+      assert.strictEqual(res.destroyed, false);
+      assert.strictEqual(res.ctx.pendingPermissions[0].agentId, "claude-code");
+    });
+
+    it("lets the body override the header", async () => {
+      const res = await callPermissionPost(JSON.stringify({
+        ...JSON.parse(codebuddyBody()),
+        agent_id: "claude-code",
+      }), { headers });
+      assert.strictEqual(res.ctx.pendingPermissions[0].agentId, "claude-code");
+    });
+  });
+
   it("applies the per-agent permission subgate to subagent requests (uuid no longer dodges it)", async () => {
     const res = await callPermissionPost(subagentBody(), {
       ctx: {

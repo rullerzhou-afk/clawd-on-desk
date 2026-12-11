@@ -210,11 +210,13 @@ const createMacHideController = require("./mac-hide");
 const { createMeetingModeController } = require("./meeting-mode");
 const {
   getFocusableLocalHudSessionIds: selectFocusableLocalHudSessionIds,
-  getSessionFocusTarget,
+  buildSessionFocusEntry,
+  getSessionFocusCandidate,
   getSessionFocusWtHwnd,
   mergeSessionFocusEntry,
   isKdeWaylandSession,
 } = require("./session-focus");
+const { createSessionFocusRuntime } = require("./session-focus-runtime");
 const { focusCodexThreadTarget, focusDshDesktopTarget, focusCodeBuddyIdeTarget } = require("./session-focus-handoff");
 const { publishDshFocus } = require("./dsh-focus-stream");
 const { isSessionInProgress } = require("./state-session-snapshot");
@@ -2308,10 +2310,13 @@ const _permCtx = {
   cancelSessionTrustCandidate: (entry, options) =>
     !!(sessionAutomationCoordinator
       && sessionAutomationCoordinator.cancelSessionTrustCandidate(entry, options)),
+  capturePermissionFocus: (perm, entry) => pendingPermissions.includes(perm)
+    ? _sessionFocusRuntime?.prepareFocusHandoff(entry) || null : null,
   focusTerminalForSession: (sessionId, options = {}) => {
-    focusDashboardSession(sessionId, {
+    return focusDashboardSession(sessionId, {
       requestSource: options.requestSource || "permission-bubble",
       fallbackEntry: options.fallbackEntry || getPendingPermissionFocusEntry(sessionId),
+      focusHandoff: options.focusHandoff,
     });
   },
   getSettingsSnapshot: () => _settingsController.getSnapshot(),
@@ -2403,21 +2408,9 @@ function getPendingPermissionFocusEntry(sessionId) {
   if (!id) return null;
   const entry = pendingPermissions.find((perm) => perm && perm.sessionId === id && perm.agentId === "codex");
   if (!entry) return null;
-  const focusEntry = { id, agentId: entry.agentId };
-  if (entry.sourcePid) focusEntry.sourcePid = entry.sourcePid;
+  const focusEntry = buildSessionFocusEntry(entry, id);
+  if (entry.rawSessionId) focusEntry.rawSessionId = entry.rawSessionId;
   if (entry.wtHwnd) focusEntry.wtHwnd = entry.wtHwnd;
-  if (entry.cwd) focusEntry.cwd = entry.cwd;
-  if (entry.agentPid) focusEntry.agentPid = entry.agentPid;
-  if (entry.pidChain) focusEntry.pidChain = entry.pidChain;
-  if (entry.tmuxSocket) focusEntry.tmuxSocket = entry.tmuxSocket;
-  if (entry.tmuxClient) focusEntry.tmuxClient = entry.tmuxClient;
-  if (entry.orcaPaneKey) focusEntry.orcaPaneKey = entry.orcaPaneKey;
-  if (entry.host) focusEntry.host = entry.host;
-  if (entry.platform) focusEntry.platform = entry.platform;
-  if (entry.model) focusEntry.model = entry.model;
-  if (entry.codexOriginator) focusEntry.codexOriginator = entry.codexOriginator;
-  if (entry.codexSource) focusEntry.codexSource = entry.codexSource;
-  if (entry.codexProfileId) focusEntry.codexProfileId = entry.codexProfileId;
   return focusEntry;
 }
 
@@ -2560,6 +2553,7 @@ const recapRuntime = createRecapRuntime({
 });
 
 const codexProfiles = loadCodexProfiles({ logWarn: console.warn });
+let _sessionFocusRuntime = null;
 const _stateCtx = {
   get theme() { return getActiveTheme(); },
   get win() { return win; },
@@ -2590,6 +2584,7 @@ const _stateCtx = {
   // Wake poll (#1410): called from timers only, after _kwinCursor is set up.
   getVisualCursorPoint: () => (_kwinCursor ? _kwinCursor.getPoint() : null),
   get pendingPermissions() { return pendingPermissions; },
+  getSessionFocusAvailability: (entry) => _sessionFocusRuntime?.getAvailability(entry) || null,
   notifyUpdaterSilentExit: () => notifyUpdaterSilentExit(),
   sendToRenderer,
   sendToHitWin,
@@ -2694,12 +2689,15 @@ const _stateCtx = {
   getCopilotTerminalWaitSessionIds: () => agentRuntime?.getCopilotTerminalWaitSessionIds() || new Set(),
   hasPendingClaudeTurnAskReminder: (sessionId) => claudeTurnAskReminder.isPending(sessionId),
   onSessionDeleted: (sessionId) => {
+    _sessionFocusRuntime?.forget(sessionId);
     agentRuntime?.clearKiroDesktopSession(sessionId);
     agentRuntime?.clearCopilotTerminalWaitSession(sessionId);
     claudeTurnAskReminder.resolve(sessionId);
   },
   resyncKiroDesktopReminderCards: () => agentRuntime?.resyncKiroDesktopReminderCards(),
   onSessionAutomationLifecycleEnd: (payload) => {
+    // Permission-only sessions can end without ever creating a state row.
+    _sessionFocusRuntime?.forget(payload.sessionId);
     if (sessionAutomationCoordinator) sessionAutomationCoordinator.onSessionLifecycleEnd(payload);
   },
   getIdleVisualChoice,
@@ -2994,32 +2992,55 @@ const {
   findCodeBuddyMacApp,
   findCodeBuddyWindowsApp,
   openCodeBuddyMacApp,
+  findRunningCodeBuddyMacApp,
+  findRunningCodeBuddyWindowsApp,
+  inspectTerminalFocusAvailability,
   captureGhosttyTerminalId,
   clearMacFocusCooldownTimer,
 } = _focus;
+
+_sessionFocusRuntime = createSessionFocusRuntime({
+  getSessions: () => sessions,
+  getSession: (id) => sessions.get(id) || getPendingPermissionFocusEntry(id),
+  osPlatform: process.platform,
+  inspectTerminals: inspectTerminalFocusAvailability,
+  findRunningCodeBuddyApp: process.platform === "win32" ? findRunningCodeBuddyWindowsApp : findRunningCodeBuddyMacApp,
+  onChange: () => _state.emitSessionSnapshot(),
+});
+_sessionFocusRuntime.start();
+app.on("before-quit", () => _sessionFocusRuntime.dispose());
 
 function getFocusableLocalHudSessionIds() {
   if (!_state || typeof _state.buildSessionSnapshot !== "function") return [];
   return selectFocusableLocalHudSessionIds(_state.buildSessionSnapshot(), { osPlatform: process.platform });
 }
 
-function focusTerminalSession(session, sessionId, requestSource) {
+function focusTerminalSession(session, sessionId, requestSource, focusHandoff = null) {
   if (!session || (!session.sourcePid && !session.orcaPaneKey)) return false;
-  return focusTerminalWindow({
-    sourcePid: session.sourcePid,
-    wtHwnd: getSessionFocusWtHwnd(session),
-    cwd: session.cwd,
-    editor: session.editor,
-    pidChain: session.pidChain,
-    tmuxSocket: session.tmuxSocket,
-    tmuxClient: session.tmuxClient,
-    orcaPaneKey: session.orcaPaneKey,
-    herdrPaneId: session.herdrPaneId,
-    herdrSocket: session.herdrSocket,
-    ghosttyTerminalId: session.ghosttyTerminalId,
+  const submit = (target) => focusTerminalWindow({
+    sourcePid: target.sourcePid,
+    wtHwnd: getSessionFocusWtHwnd(target),
+    cwd: target.cwd,
+    editor: target.editor,
+    pidChain: target.pidChain,
+    tmuxSocket: target.tmuxSocket,
+    tmuxClient: target.tmuxClient,
+    orcaPaneKey: target.orcaPaneKey,
+    herdrPaneId: target.herdrPaneId,
+    herdrSocket: target.herdrSocket,
+    ghosttyTerminalId: target.ghosttyTerminalId,
     sessionId: String(sessionId),
     agentId: session.agentId,
     requestSource,
+  });
+  const entry = { ...session, id: String(sessionId) };
+  if (!_sessionFocusRuntime.managed(entry)) return submit(session);
+  return _sessionFocusRuntime.verify(entry, { focusHandoff }).then(result => {
+    if (!result.canFocus) {
+      focusLog("focus result branch=none reason=" + result.reason + " source=" + requestSource + " sid=" + sessionId);
+      return false;
+    }
+    return submit({ ...session, ...result.focusMetadata });
   });
 }
 
@@ -3037,7 +3058,9 @@ function focusDashboardSession(sessionId, options = {}) {
   }
 
   const focusEntry = mergeSessionFocusEntry(session, fallbackEntry, id);
-  const focusTarget = getSessionFocusTarget(focusEntry, { osPlatform: process.platform });
+  // Clicks classify the mechanism, then verify a live frontend before dispatch.
+  // This also supports a current permission card arriving before its state row.
+  const focusTarget = getSessionFocusCandidate(focusEntry, { osPlatform: process.platform });
   if (focusTarget.type === "codex-app") {
     // Existing local process activation only: no protocol, resume or launcher.
     Promise.resolve(focusProcessAppWindow({ sourcePid: focusEntry.sourcePid, agentPid: focusEntry.agentPid }))
@@ -3069,6 +3092,13 @@ function focusDashboardSession(sessionId, options = {}) {
       focusTerminalSession,
       platform: process.platform,
       findApp: isWindowsHost ? findCodeBuddyWindowsApp : findCodeBuddyMacApp,
+      ...((focusEntry.host || (focusEntry.profileId && focusEntry.profileId !== "local"))
+        ? { findRunningApp: async () => {
+          const result = await _sessionFocusRuntime.verify(focusEntry);
+          return result.canFocus ? result.app
+            : result.reason === "local-frontend-codebuddy-ambiguous" ? { ambiguous: true } : null;
+        } }
+        : {}),
       // Windows has no bundle activation; leaving openApp unset makes a build
       // without the route (or a failed deep link) use the window focus below.
       ...(isWindowsHost ? {} : { openApp: openCodeBuddyMacApp }),
@@ -3090,7 +3120,7 @@ function focusDashboardSession(sessionId, options = {}) {
   }
 
   if (focusTarget.type === "terminal") {
-    return focusTerminalSession(focusEntry, id, requestSource);
+    return focusTerminalSession(focusEntry, id, requestSource, options.focusHandoff);
   }
 
   if (focusEntry.platform === "webui") {

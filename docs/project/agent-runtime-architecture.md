@@ -386,6 +386,73 @@ CodeBuddy 状态同步（Claude Code 兼容 hook，command）：
   Windows 点击时从深层 agent-harness.exe 路径向上定位安装目录；harness 退出而 sourcePid 仍活时，
   会话按普通会话超时退场，不立即删除。
 
+CodeBuddy 中途接入时可能只有 PreToolUse / PostToolUse 等事件，没有之前的 UserPromptSubmit。
+没有显式标题时，hook 在拥有 transcript 的机器上由 codebuddy-session-title.js 读取对应
+session 的首条用户输入，并继续标记 session_title_from_prompt；只检查配置目录 projects 内、
+文件名与 session ID 一致的真实路径。支持 CLI 的 user/message.content 和 IDE 的
+message/role:user/content:input_text，跳过工具结果、内部消息与 IDE 前置的 system-reminder
+块，沿用完整首行的密钥检查和 40 字符截断。读取通常在第一个 32 KiB 块找到标题，最多
+扫描 256 KiB，不保存标题缓存、不上传 transcript；文件缺失、损坏或超限时保持原回退。
+找到首条真实用户消息但密钥过滤拒绝时，会保留“已找到首问”的信息，不再改取当前
+后续提问。记录显式携带 sessionId/session_id 时（包括空值）必须严格匹配；打开文件时
+不跟随替换的软链接，并核对验证时与 descriptor 的 dev/ino，读取对象变更就放弃标题。
+
+CLI 本地命令（例如 /model）会写入 type:message/role:user 的 command-caveat、command-name
+和 local-command-stdout 记录，随后才出现真实用户输入。标题读取和直接 prompt 回退跳过
+这些明确的系统/命令包装（也含 local-command-stderr），不跳过普通斜杠技能消息。启动和
+认证通知可能没有 session_id；CodeBuddy hook 与 /state 入口均丢弃无 ID/default 占位事件，
+避免在真实 CLI 会话旁创建 codebuddy:default 卡片，stdout 与原生审批流程不变。
+旧 hook 已写入的命令包装 prompt 标题也会由状态机更正：只在
+sessionTitleFromPrompt=true 且标题匹配上述系统/命令包装时放弃旧标题，允许后续有效
+提问或正式标题补上；新来的包装 prompt 不再被认领。有效首问、正式标题以及
+firstSeenAt 不因这项更正而改变。远端 hook 仍须通过 Settings 的部署 / 修复 Hook 升级。
+
+SessionEnd 通过 /state 清理同 canonical session、同 agent 的所有未决阻塞审批，含普通
+Bash/Read 等工具审批。主会话结束覆盖该会话全部子代理，子代理结束只清自身请求；
+其他 profile、agent、会话保持不变。清理使用 no-decision 和 agent_gone/decided:false，
+取消本地与远程审批通道并撤销 pending membership；CodeBuddy/Claude HTTP 连接立即断开，
+由原生流程接管，既不发送 allow/deny，也不等客户端的 600 秒 hook 超时。迟到按钮、
+热键与自动化回调不能重新决定已退出 pending 的请求。
+
+CodeBuddy 卡片顺序使用状态机记录的 firstSeenAt（首次接受真实生命周期事件），后续
+工具、提示、完成、通知不改变该时间；Dashboard/HUD 因而不会随并行任务交替上报而交换
+位置。其他 agent 仍按 updatedAt 排序，菜单仍按状态优先级；最近会话摘要、时间显示、
+超时清理继续使用 updatedAt。firstSeenAt 是主进程生成的显示顺序，不接受 hook 输入，
+SessionEnd 删除后重新观察才分配新值。
+
+导航机制的纯分类在 session-focus.js；需要现有本机前端的目标由
+session-focus-runtime.js 异步核验，再通过共享 snapshot 的 canFocus 提供给 Dashboard、
+HUD 与快捷导航。CodeBuddy 远程 IDE 在首次核验前、找不到本机应用、缺少深链支持或
+多个可用发行版时隐藏跳转按钮。打开、关闭应用不需要新 hook 事件：主进程定期复查，
+可用性变化单独广播，不改变会话状态、活动时间、排序或审批。Codex 持久线程和 DSH
+桌面协议本身可以启动应用，保留原来的打开能力，不受现有窗口检查约束。
+
+macOS / Linux 的普通 CLI 共用 terminal-focus-availability.js 的异步进程表和按 socket
+共享的 tmux 查询。普通 GUI 父进程（例如后台工具服务所属的 ChatGPT）不能被当成终端；
+只接受已知终端、编辑器，或该 agent 注册的自身应用。tmux server 的祖先进程、旧 sourcePid 和旧 client 都不能证明当前
+终端可用；需要该 pane 所属 session 的现有本机 GUI client，SSH-only、control mode
+及 detached 情况不提供跳转按钮。点击时复查并使用当前 client / GUI PID，但 canonical
+sourcePid 继续承担生命周期用途。Windows 普通终端保留既有窗口聚焦路径。
+Windows 的 CodeBuddy 应用可用性轮询使用进程内 K32EnumProcesses 和既有的映像读取 API，
+不周期启动 PowerShell；原生查询不可用时按未确认处理。Orca / herdr 的显式 pane carrier 保留既有导航合约。查询有超时、并发和缓存上限，
+同一持久 agent 的短命 hook PID 不使按钮反复消失；退出时取消查询与定时器。
+
+已有 cmux / Superset 载体继续使用自己的 workspace/pane 聚焦；只有应用的 GUI
+可执行文件可作为前端，其同名 CLI helper 不作证据。Linux 编辑器沿用既有 GUI
+名称；CodeBuddy 与独立 CLI 同名，必须同时有 CodeBuddyIDE 来源标记才认作 IDE。
+审批卡片没有会话行时，permission owner 在撤掉 pending 之前签发仅供本次跳转的
+内存凭据。它限时、只能消费一次，跳转仍重新查询本机进程；会话创建/结束、身份
+变化或退出后拒绝使用，不写入 snapshot、hook、prefs，也不恢复旧卡片。
+主会话结束通过已接受的生命周期回调取消凭据，即使没有可删除的会话行；子代理
+结束不取消父会话目标，可回复的 Codex 会话继续保留既有导航。
+
+CodeBuddyIDE 的 Remote SSH 会话在 macOS / Windows 本机也可导航：核验后 snapshot
+给出 codebuddy-ide 目标，点击时只枚举本机正在运行的 CodeBuddy，核验 product.json 和
+/conversation/open 支持，要求恰好一个可用版本，再交给 CodeBuddy 按 rawSessionId 找到
+自己的 IDE / Agents 窗口。远端 PID 从不参与本机发现，找不到、有多个版本或深链失败时
+不回退到远端终端；CLI、WSL、headless、占位 ID 和 Linux 不进入该例外，Direct Send
+仍保持手动粘贴。现有本机会话继续使用自身进程链选择版本。
+
 自定义 HTTP Agent（动态注册，state-only）：
   Settings 选择本机可执行文件
     → customApplications 生成稳定 custom-... ID（只代表注册，不证明应用是 AI，也不安装 hook）
@@ -667,7 +734,7 @@ DeepSeek Harness 权限气泡（approval waterfall，阻塞）：
   web profile 与桌面版共用同一条 adapter；macOS 已真机验证开着 DND 时桌面版弹自己的原生审批框并能作答；Windows 上桌面版的会话已真机验证（宿主开着也能加载新加的插件），审批尚未真机验证（见 dsh-setup.md）。
 
 远程 SSH 状态同步（反向端口转发）：
-  远程服务器上的 Claude Code / Codex CLI
+  远程服务器上的 Claude Code / Codex CLI / Copilot CLI / CodeBuddy
     → secure hooks 只 POST 到 profile pin 住的远端转发端口
     → SSH 隧道落到该 profile 的临时本地 ingress
     → ingress 校验 routing nonce 并写入 profileId canonical namespace
@@ -889,6 +956,10 @@ Settings Agent 页的 Install 会执行对应 sync 并把 `integrationInstalled=
 
 CodeBuddy 的 PermissionRequest HTTP 所有权只认严格的本机 managed URL，或版本化 marker `clawd-on-desk.permission.v1`。旧 `name:"clawd"` 只有在 URL 同时属于 managed local endpoint 时才会迁移；同名第三方/custom URL 注册和卸载均不触碰。进程内 startup、Settings install/clear/repair 显式传 `{mode:"local"}` 或 `{mode:"custom",url}`；裸 CLI 与 WSL deploy 用 `{mode:"preserve"}`，防止把 marker-owned custom URL 意外改回 localhost。
 
+CodeBuddy 的 HTTP PermissionRequest 请求体不带 `agent_id`（CodeBuddy Code 2.146 / 2.184 实测只有 `client`、`agent_type:"cli"`、`session_id`、`tool_*`、`permission_suggestions` 等字段），服务端默认会把它归为 `claude-code`，导致 agent 开关、权限条目和决策策略都按 Claude Code 走。因此安装器给指向 managed URL 的权限 hook 写入 `headers: { "X-Clawd-Agent-Id": "codebuddy" }`（CodeBuddy HTTP hook 原生支持 `headers`），已有 hook 缺头时补上并保留其他头；自定义 URL 保持用户原样。`resolveHookAgentId` 只在 body 没有 `agent_id`、`hook_source` 和 subagent 标记时读这个头，且只接受注册表中声明 `httpHook` 的 agent，其他值回落默认。Remote SSH ingress 原样转发请求头，所以本机和远程同一套规则；它要求权限 URL 的 query 只有 `nonce`，不能改用 query 传 agent。
+
+安装器写 `~/.codebuddy/settings.json` 时保留原文件权限位（0600 的配置可能带 provider token），并先 realpath 再原子写入，软链接到 dotfiles 的配置写回目标文件而不是被替换。
+
 ### Claude 多配置目录（#1250）
 
 Claude Code 用 `CLAUDE_CONFIG_DIR` 选择配置目录（settings、会话、登录），很多人同时用 `~/.claude` 和 `~/.claude-work`。Clawd 仍是**单进程单桌宠**：
@@ -1038,7 +1109,23 @@ opencode、MiMo Code、OpenClaw、Hermes 和 DeepSeek Harness 是 plugin 形式�
 - 远程场景只通过 Settings Remote SSH controller 部署：`runtimeKey → layout` 解析、
   installId/profileId/nonce 身份、原子 lease/fencing、持久部署事务和 profile 专属 ingress
   共同把远端 hook 事件回送到本地 Clawd；`scripts/remote-deploy.sh` 已 fail-fast 停用
-- Remote SSH deploy 的 agent 集合是 Claude Code / Codex / Copilot hooks 加 Hermes plugin。
+- Remote SSH deploy 的 agent 集合是 Claude Code / Codex / Copilot / CodeBuddy hooks 加 Hermes plugin。
+  CodeBuddy 是 `secureDeploy` 内 Claude 权限回读之后、Hermes 之前的 `install-codebuddy`
+  阶段，只在 POSIX `account-default` 且远端存在 `~/.codebuddy` 时运行：远端
+  `codebuddy-install.js --remote` 写入带 `--clawd-ssh-remote` 的 command hook 和带部署
+  nonce 的 `PermissionRequest` URL，同一条 fenced 命令里再用上传的安装器回读：每个事件恰好
+  一条运行部署目录 `codebuddy-hook.js` 的远端形态命令，其 Node 与部署 Node 的 realpath 相同；
+  path/query 传输恰好一个 nonce、端口、URL 形态和 `X-Clawd-Agent-Id` 头都正确的权限 hook，
+  native 传输则一个都不能有。CodeBuddy Code 和 CodeBuddy IDE Remote SSH 窗口在远端启动的 agent 读同一个
+  `~/.codebuddy/settings.json`，所以一次部署同时覆盖两者。它不增加身份事务步骤，失败只让
+  事务保持未提交；成功后像 Hermes 一样只打开本机 `enabled`，不设 `integrationInstalled`。
+  远程注册和卸载按命令 token 判断所有权：只认 Clawd 的精确命令形态，且脚本 realpath 等于部署
+  目录里的 `codebuddy-hook.js`；只提到脚本名或运行别处同名脚本的命令不碰。卸载在删除 identity
+  之前运行，只删 nonce 与端口都等于当前 identity 的权限 URL，identity 不可读时直接失败。
+  本机 Clawd 安装的 CodeBuddy 集成不受影响。
+  安装器和回读复用 `json-utils.readJsonFile` 的 BOM 处理，避免已正确配置且未重写的
+  UTF-8 BOM 文件在验证时误报损坏。命令脚本路径完全相同时直接比较，只有别名路径
+  才读 realpath；不增加跨部署缓存，后续部署仍重新检查别名。
   Hermes 是 `secureDeploy` 内的 `hermes-files` → `install-hermes` 两个阶段，跑在 installer
   loop 和 `claude-permission` 之后，是部署的最后一次远程变更，复用同一条 serialized
   transport、lease 与 fencing。

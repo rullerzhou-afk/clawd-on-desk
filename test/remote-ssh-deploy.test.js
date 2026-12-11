@@ -3723,3 +3723,182 @@ test("PR #1366 follow-up: reverse lock exit 125 retains the original unknown acq
     deps: deployDeps({ spawn: recorder.spawn }),
   }), (error) => error.code === "lock_acquire_unknown" && error.recoveryCode === "manual_lock_inspection_required");
 });
+
+// ── CodeBuddy phase ──
+//
+// The CodeBuddy registration runs after every identity-tracked component and
+// before the Hermes phase. It is keyed by command content, not by spawn index,
+// because its position follows the optional Codex monitor step.
+function isCodeBuddyInstallerRun(command) {
+  return command.includes("codebuddy-install.js") && command.includes("'--remote'") && !command.includes("'--uninstall'");
+}
+
+function codebuddySpawn(options = {}) {
+  const preflight = {
+    ok: true, identity: false, legacyTraces: 0,
+    claudePresent: true, codexPresent: true, copilotPresent: true,
+    ...(options.codebuddyPresent === undefined ? {} : { codebuddyPresent: options.codebuddyPresent }),
+  };
+  let index = 0;
+  return makeRecordingSpawn((child, meta) => {
+    const current = index++;
+    const command = String((meta && meta.args && meta.args.at(-1)) || "");
+    let response = { code: 0 };
+    if (current === 0) response = { code: 0, stdout: "CLAWD_REMOTE_HOME=/home/remote-user\n" };
+    else if (current === 1) response = { code: 0, stdout: `${nodeProbeStdout()}\n` };
+    else if (current === 3) response = { code: 0, stdout: `${JSON.stringify(preflight)}\n` };
+    else if (current === 14) response = { code: 0, stdout: "managed\n" };
+    if (isCodeBuddyInstallerRun(command)) {
+      response = options.installer || { code: 0, stdout: "Clawd CodeBuddy hooks\nmanaged\n" };
+    }
+    queueMicrotask(() => {
+      if (response.stdout) child.stdout.emit("data", Buffer.from(response.stdout));
+      if (response.stderr) child.stderr.emit("data", Buffer.from(response.stderr));
+      child.emit("exit", response.code, null);
+      child.emit("close", response.code, null);
+    });
+  });
+}
+
+test("CodeBuddy phase: registers and reads back in one fenced command when ~/.codebuddy exists", async () => {
+  const recorder = codebuddySpawn({ codebuddyPresent: true });
+  const runtime = makeRuntimeStub();
+  const stepUpdates = [];
+  const result = await secureDeploy({
+    ...secureFixture(),
+    runtime,
+    deps: deployDeps({
+      spawn: recorder.spawn,
+      onIdentityStep: async (name, update) => stepUpdates.push([name, update]),
+    }),
+  });
+  assert.equal(result.ok, true, result.message);
+  assert.deepEqual(result.codebuddy, { status: "ok", permission: "managed" });
+  // No new identity transaction step: the persisted schema stays frozen.
+  assert.deepEqual(stepUpdates.map(([name]) => name), IDENTITY_STEP_NAMES);
+
+  const commands = recorder.calls.map(lastArg);
+  const installIndex = commands.findIndex(isCodeBuddyInstallerRun);
+  assert.ok(installIndex > 14, "runs after the Claude permission read-back");
+  const command = commands[installIndex];
+  assert.match(command, /leaseId/, "fenced by the deployment lease");
+  assert.ok(command.includes("'/home/remote-user/.claude/hooks/codebuddy-install.js' '--remote'"));
+  assert.ok(command.includes("CLAWD_REMOTE_IDENTITY_PATH='/home/remote-user/.claude/hooks/clawd-remote.json'"));
+  assert.ok(command.includes('const nodeBin="/usr/bin/node"'), "read-back compares against the verified remote Node");
+  assert.ok(command.includes('const transport="path"'), "read-back expects the profile's permission transport");
+  assert.ok(command.includes("/home/remote-user/.codebuddy/settings.json"), "read-back reads the CodeBuddy settings");
+  assert.ok(commands.indexOf(command) < commands.length - 1, "lease release still runs last");
+  assert.match(commands.at(-1), /rm -rf/);
+
+  const steps = runtime.events
+    .filter(({ payload }) => payload && payload.step === "install-codebuddy")
+    .map(({ payload }) => [payload.status, payload.message]);
+  assert.deepEqual(steps, [["start", null], ["ok", null]]);
+});
+
+test("CodeBuddy phase: not applicable when ~/.codebuddy is absent or the preflight is older", async () => {
+  for (const codebuddyPresent of [false, undefined]) {
+    const recorder = codebuddySpawn({ codebuddyPresent });
+    const runtime = makeRuntimeStub();
+    const result = await secureDeploy({
+      ...secureFixture(), runtime, deps: deployDeps({ spawn: recorder.spawn }),
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.codebuddy, null);
+    assert.equal(recorder.calls.some((call) => isCodeBuddyInstallerRun(lastArg(call))), false);
+    const steps = runtime.events
+      .filter(({ payload }) => payload && payload.step === "install-codebuddy")
+      .map(({ payload }) => [payload.status, payload.message]);
+    assert.deepEqual(steps, [["ok", "not applicable"]], String(codebuddyPresent));
+  }
+});
+
+test("CodeBuddy phase: a failed install or read-back fails the deploy and leaves the transaction uncommitted", async () => {
+  const recorder = codebuddySpawn({
+    codebuddyPresent: true,
+    installer: { code: 3, stderr: "verification failed" },
+  });
+  const runtime = makeRuntimeStub();
+  const result = await secureDeploy({
+    ...secureFixture(), runtime, deps: deployDeps({ spawn: recorder.spawn }),
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.step, "install-codebuddy");
+  assert.equal(result.reason, "codebuddy_install_failed");
+  assert.equal(result.transactionReady, undefined);
+  assert.match(lastArg(recorder.calls.at(-1)), /rm -rf/, "the lease is still released");
+});
+
+test("CodeBuddy phase: reports native approval when the profile keeps approvals in CodeBuddy", async () => {
+  const recorder = codebuddySpawn({
+    codebuddyPresent: true,
+    installer: { code: 0, stdout: "native\n" },
+  });
+  const runtime = makeRuntimeStub();
+  const result = await secureDeploy({
+    ...secureFixture({ profile: { remotePermissionTransport: "native" } }),
+    runtime, deps: deployDeps({ spawn: recorder.spawn }),
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.codebuddy, { status: "ok", permission: "native" });
+  const command = recorder.calls.map(lastArg).find(isCodeBuddyInstallerRun);
+  assert.ok(command.includes("CLAWD_REMOTE_PERMISSION_TRANSPORT='native'"));
+  assert.ok(command.includes('const transport="native"'), "read-back requires no managed permission hook");
+});
+
+test("CodeBuddy preflight is account-default only and its read-back never targets an isolated root", () => {
+  const { resolveRemoteRuntimeLayout } = require("../src/remote-ssh-layout");
+  const account = resolveRemoteRuntimeLayout({ runtimeMode: "account-default", remoteHome: "/home/remote-user" });
+  const isolated = resolveRemoteRuntimeLayout({
+    runtimeMode: "profile-isolated", runtimeKey: "runtime_a", remoteHome: "/home/remote-user",
+  });
+  assert.equal(__test.resolveRemoteCodeBuddyHome(account), "/home/remote-user/.codebuddy");
+  assert.equal(__test.resolveRemoteCodeBuddyHome(isolated), null);
+  const profile = { id: "p", runtimeMode: "profile-isolated" };
+  const isolatedPreflight = __test.buildOwnershipPreflightScript({ profile, layout: isolated, installId: "c".repeat(64) });
+  assert.doesNotMatch(isolatedPreflight, /codebuddy/);
+  const accountPreflight = __test.buildOwnershipPreflightScript({ profile, layout: account, installId: "c".repeat(64) });
+  assert.match(accountPreflight, /codebuddyPresent:fs\.existsSync\("\/home\/remote-user\/\.codebuddy"\)/);
+  assert.match(accountPreflight, /"codebuddy-hook\.js"/);
+  assert.throws(() => __test.buildCodeBuddyVerifyScript(isolated), /account-default/);
+});
+
+test("secure cleanup removes the remote CodeBuddy hooks before the shipped installer is deleted", async () => {
+  const profile = { ...secureFixture().profile, installId: "c".repeat(64), remoteHome: "/home/remote-user" };
+  let index = 0;
+  const recorder = makeRecordingSpawn((child, meta) => {
+    const current = index++;
+    const isHermesCleanup = String(meta.args.at(-1)).includes("'--uninstall' '--remote' '--json'");
+    const response = isHermesCleanup
+      ? { code: 0, stdout: hermesInstallerStdout({ operation: "uninstall", targets: [hermesResultTarget(HERMES_ROOT_HOME, "root", { action: "removed" })] }) }
+      : current === 1
+      ? { code: 0, stdout: `${JSON.stringify({ ok: true, identity: true, legacyTraces: 0 })}\n` }
+      : { code: 0 };
+    queueMicrotask(() => {
+      if (response.stdout) child.stdout.emit("data", Buffer.from(response.stdout));
+      child.emit("exit", response.code, null);
+      child.emit("close", response.code, null);
+    });
+  });
+  const cleaned = await secureUninstallRemoteIntegrations({
+    profile,
+    runtime: makeRuntimeStub(),
+    deps: { spawn: recorder.spawn, nodeBin: "/usr/bin/node", randomBytes: () => Buffer.alloc(16, 0xcd) },
+  });
+  assert.equal(cleaned.ok, true);
+  const commands = recorder.calls.map(lastArg);
+  const codebuddyIndex = commands.findIndex((command) =>
+    command.includes("codebuddy-install.js") && command.includes("'--uninstall' '--remote'"));
+  const removalIndex = commands.findIndex((command) =>
+    command.includes("rm -f") && command.includes("codebuddy-install.js"));
+  assert.ok(codebuddyIndex >= 0, "CodeBuddy remote uninstall must run");
+  assert.ok(removalIndex > codebuddyIndex, "hook files are removed only after the CodeBuddy uninstaller ran");
+  assert.match(commands[codebuddyIndex], /if \[ -f '[^']*codebuddy-install\.js' \]; then/);
+  assert.match(commands[codebuddyIndex], /leaseId/);
+  // Its ownership test reads the deployment identity, so it must see the
+  // identity path and run before the identity file is deleted.
+  assert.ok(commands[codebuddyIndex].includes("CLAWD_REMOTE_IDENTITY_PATH='/home/remote-user/.claude/hooks/clawd-remote.json'"));
+  const identityRemovalIndex = commands.findIndex((command) =>
+    command.includes("rm -f") && command.includes("clawd-remote.json"));
+  assert.ok(identityRemovalIndex > codebuddyIndex, "the identity outlives the CodeBuddy uninstaller");
+});

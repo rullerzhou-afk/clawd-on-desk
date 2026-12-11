@@ -2,12 +2,17 @@
 // Clawd — CodeBuddy hook (stdin JSON with hook_event_name; stdout JSON for gating hooks)
 // Registered in ~/.codebuddy/settings.json by hooks/codebuddy-install.js
 // CodeBuddy uses Claude Code-compatible hook format with identical event names.
+// Remote SSH registrations append --clawd-ssh-remote: the hook then reads the
+// deployed identity, secure marker and host prefix next to this file.
 
+const os = require("os");
+const { readTranscriptPromptTitleInfo, normalizeCodeBuddySessionId, isNonUserPromptText } = require("./codebuddy-session-title");
 const {
   postStateToRunningServer,
   readHostPrefix,
   applyWslSourceFields,
   readWindowsProcessChainHookContext,
+  applySshRemoteFlag,
 } = require("./server-config");
 const {
   createPidResolver,
@@ -73,6 +78,7 @@ function looksSecretishPromptTitle(value) {
 
 function extractPromptTitle(prompt) {
   if (typeof prompt !== "string") return null;
+  if (isNonUserPromptText(prompt)) return null;
   for (const line of prompt.split(/\r?\n/)) {
     const candidate = line.trim();
     if (!candidate) continue;
@@ -88,10 +94,16 @@ function extractPromptTitle(prompt) {
 // the wire marker can never disagree with the chosen title. A native title that
 // cleans down to nothing (for example control characters only) falls through to
 // the prompt and is then marked as prompt-derived.
-function resolveSessionTitle(payload, event) {
+function resolveSessionTitle(payload, event, options = {}) {
   if (!payload || typeof payload !== "object") return { title: null, fromPrompt: false };
   const sessionTitle = normalizeTitle(payload.session_title);
   if (sessionTitle) return { title: sessionTitle, fromPrompt: false };
+  if (event !== "SessionEnd") {
+    const promptTitle = readTranscriptPromptTitleInfo(payload, extractPromptTitle, options);
+    // A known first prompt with no safe title must not fall through to a
+    // later prompt merely because the first one was rejected by the filter.
+    if (promptTitle) return { title: promptTitle.title, fromPrompt: !!promptTitle.title };
+  }
   if (event === "UserPromptSubmit") {
     const title = extractPromptTitle(payload.prompt);
     return { title, fromPrompt: !!title };
@@ -214,6 +226,15 @@ function run() {
         return;
       }
 
+      // Startup/authentication notifications can fire before CodeBuddy has a
+      // conversation. Reporting them as "default" creates a second ghost
+      // card beside the CLI session. Only real session identities get state.
+      const sessionId = normalizeCodeBuddySessionId(payload && payload.session_id);
+      if (!sessionId) {
+        finish(outLine);
+        return;
+      }
+
       const { state, event } = mapped;
 
       // Write stdout before the synchronous process-tree walk (which can take
@@ -237,10 +258,11 @@ function run() {
         && runtimeObservation.agentMode === "b1a-authoritative";
       if (hookName === "SessionStart" && !remote && !authoritativeProcessChain) resolve();
 
-      const sessionId = (payload && payload.session_id) || "default";
       const cwd = (payload && payload.cwd) || "";
 
-      const pidMetadata = authoritativeProcessChain ? {} : resolve({
+      // Remote PIDs mean nothing on the desktop and are never sent, so a
+      // remote hook skips the process walk entirely.
+      const pidMetadata = (authoritativeProcessChain || remote) ? {} : resolve({
           namespace: "codebuddy",
           sessionId,
           cacheCwd: cwd,
@@ -292,6 +314,7 @@ function run() {
 }
 
 if (require.main === module) {
+  applySshRemoteFlag({ argv: process.argv, env: process.env, scriptDir: __dirname, homedir: os.homedir() });
   run();
 }
 
