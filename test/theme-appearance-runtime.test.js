@@ -99,8 +99,8 @@ function createRuntime(options = {}) {
   const settings = options.settings || createSettingsController();
   const stateRuntime = {
     cleanup: () => calls.push("state.cleanup"),
+    cancelThemeVisualTimers: () => calls.push("state.cancelThemeVisualTimers"),
     refreshTheme: () => calls.push("state.refreshTheme"),
-    startStaleCleanup: () => calls.push("state.startStaleCleanup"),
     ...(options.stateRuntime || {}),
   };
   const tickRuntime = {
@@ -185,7 +185,8 @@ describe("issue #1323: theme runtime appearance", () => {
     runtime.syncActiveThemeAppearance();
 
     assert.strictEqual(runtime.getActiveTheme()._appearance, "dark");
-    assert.ok(calls.includes("state.cleanup"));
+    assert.ok(calls.includes("state.cancelThemeVisualTimers"));
+    assert.ok(!calls.includes("state.cleanup"));
     assert.ok(calls.includes("bumpPoster"));
   });
 

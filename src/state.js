@@ -1737,7 +1737,13 @@ function evictOldestSessionIfNeeded(sessionId) {
     }
   }
 
-  if (oldestId) deleteSessionWithCompletionCleanup(oldestId, "max-sessions-evict");
+  if (oldestId) {
+    const oldest = sessions.get(oldestId);
+    if (oldest && oldest.agentId === "kimi-cli") {
+      disposeKimiSessionState(oldestId, "kimi-session-evicted");
+    }
+    deleteSessionWithCompletionCleanup(oldestId, "max-sessions-evict");
+  }
 }
 
 // Sets / clears `requiresCompletionAck` based on the current event.
@@ -4848,6 +4854,19 @@ function isSettingsPreviewVisual() { return currentVisualSource === VISUAL_SOURC
 function getCurrentHitBox() { return currentHitBox; }
 function getStartupRecoveryActive() { return startupRecoveryActive; }
 
+// A theme reload only invalidates the timers bound to the old theme's artwork:
+// a queued svgOverride and its min-display/auto-return durations come from the
+// theme being replaced. Session tracking is a runtime concept that survives the
+// switch; every hold keeps its own deadline and event-driven release. The eye
+// resend and wake poll are re-armed by applyState when the new artwork lands.
+// Quit uses cleanup() instead; this narrow form must never tear down sessions.
+function cancelThemeVisualTimers() {
+  clearPendingStateTimer();
+  if (autoReturnTimer) { clearTimeout(autoReturnTimer); autoReturnTimer = null; }
+  if (eyeResendTimer) { clearTimeout(eyeResendTimer); eyeResendTimer = null; }
+  stopWakePoll();
+}
+
 function cleanup() {
   codexProcessExitRecovery.clear();
   deferredCodexCompletionCues.clear();
@@ -4899,6 +4918,7 @@ return {
   // Read-only, unmerged account windows for source-specific alert deduplication.
   getAccountQuotaSnapshot: () => accountQuota.snapshot({ mergeSources: false }),
   startStaleCleanup, stopStaleCleanup, startWakePoll, stopWakePoll,
+  cancelThemeVisualTimers,
   getSvgOverride, getPetPresentationSessions, refreshPetPresentation, cleanStaleSessions, startStartupRecovery, endStartupRecovery, refreshTheme,
   detectRunningAgentProcesses, buildSessionSnapshot,
   emitSessionSnapshot, broadcastSessionSnapshot, getLastSessionSnapshot,
