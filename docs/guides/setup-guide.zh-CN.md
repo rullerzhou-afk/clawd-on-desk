@@ -102,6 +102,10 @@ Clawd 可以在 Node 的 SQLite 模块可用时读取 Cursor 标准桌面配置�
 
 **MiMo Code** — 使用 `~/.config/mimocode/` 下当前生效的 plugin 配置：`config.json` → `mimocode.json` → 默认 `mimocode.jsonc`，后者优先。需要本机 MiMo Code 追踪时，先到 **Settings → AI 编程工具** 安装；安装且启用后，Clawd 才会在启动时继续同步生效的 plugin entry。也可以手动执行 `npm run install:mimocode-plugin`。MiMo Code 与 opencode 使用同一套 plugin SDK 和 Allow / Always / Deny 权限行为；`task` 创建的子会话不参与可见的多会话动画聚合。
 
+**MiMo Desktop（Xiaomi MiMo）** 与 CLI 共用 **MiMo Code** 开关。先打开一次桌面端，再在 Clawd 中安装 MiMo Code 集成。若已安装并启用，重启 Clawd 即可同步。随后请完全退出并重新打开 MiMo Desktop，Windows 上可从系统托盘退出。无需另外安装 CLI。
+
+桌面端只加载在自己的 `engine-config` 目录注册的插件。检测到桌面端生成的 `mimocode.json` 后，Clawd 会在同目录的 `mimocode.jsonc` 中单独注册插件，保留桌面端每次启动时重建的工具列表。Windows 上该目录是 `%APPDATA%\Xiaomi MiMo\engine-config`。如果两端都在使用，诊断会分别检查两份注册，卸载会清理两处的 Clawd 条目。
+
 **MiniMax Code** — 实验性的 state-only 集成，覆盖 `mcode` CLI 和 MiniMax Code 桌面端。Clawd 将本地插件安装到 `<MINIMAX_DATA_DIR 或 MAVIS_DATA_DIR 或 ~/.minimax>/plugins/clawd-state/`；可在 **Settings → AI 编程工具** 安装 / 卸载，也可手动运行 `npm run install:minimax-hooks` / `npm run uninstall:minimax-hooks`。macOS 和 Windows 桌面端通常会自动发现插件；如果 hook 未运行，可执行 `mcode plugin enable clawd-state@local` 或在应用的插件面板启用。Doctor 只能检查插件文件，不能读取应用内的启用状态。插件上报 10 个状态事件（含 `SessionEnd`），不注册 `PermissionRequest`；MiniMax 的 hook 执行上限为 1–10 秒，人工审批仍由 MiniMax 原生处理。已有非空目录需先验证 `.clawd-managed.json` 所有权；空目录可替换，卸载仅移除经验证属于 Clawd 的目录。若中断后留下 `.clawd-minimax-staging-*` / `.clawd-minimax-removing-*`，请手动删除；`plugins/` 与数据目录必须在同一文件系统。会话标题取首次 prompt 的第一行，并在同一会话中保持不变。
 
 **Pi** — 使用全局 extension 目录 `~/.pi/agent/extensions/clawd-on-desk`。需要本机 Pi 追踪时，先到 **Settings → AI 编程工具** 安装；安装且启用后，Clawd 才会在启动时继续同步 extension。也可以手动执行 `npm run install:pi-extension`。交互式 Pi 会话会向 Clawd 上报生命周期和工具活动，但 Pi 是 state-only：Clawd 不显示权限气泡、不调用 Pi 终端确认，并保留 Pi 默认 YOLO 执行行为。

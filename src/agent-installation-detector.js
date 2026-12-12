@@ -15,6 +15,7 @@ const codebuddy = require("../hooks/codebuddy-install");
 const openclaw = require("../hooks/openclaw-install");
 const grok = require("../hooks/grok-install");
 const qoder = require("../hooks/qoder-install");
+const mimocode = require("../hooks/mimocode-install");
 const { commandMatchesMarker } = require("../hooks/json-utils");
 const { identifyCustomApplication, isLaunchable } = require("./custom-applications");
 
@@ -227,8 +228,10 @@ function resolveAgentPaths(descriptor, options) {
   const env = options.env || process.env;
   const platform = options.platform || process.platform;
 
-  if (descriptor.agentId === "qoder") {
-    const configTargets = qoder.resolveQoderConfigTargets({ homeDir, env, platform });
+  if (descriptor.agentId === "qoder" || descriptor.agentId === "mimocode") {
+    const configTargets = descriptor.agentId === "qoder"
+      ? qoder.resolveQoderConfigTargets({ homeDir, env, platform })
+      : mimocode.resolveMimocodeConfigTargets(options);
     const primary = configTargets.find((target) => dirExists(options.fs || fs, target.parentDir)) || configTargets[0];
     return finalizeAgentPaths(descriptor, { ...primary, configTargets }, options);
   }

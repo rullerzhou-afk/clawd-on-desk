@@ -466,7 +466,10 @@ describe("mimocode installer wrapper surface (plan §5 contract)", () => {
 function spawnCli(args, homeDir) {
   const result = spawnSync(process.execPath, [INSTALLER_PATH, ...args], {
     encoding: "utf8",
-    env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir },
+    env: {
+      ...process.env, HOME: homeDir, USERPROFILE: homeDir,
+      APPDATA: path.join(homeDir, "AppData", "Roaming"), XDG_CONFIG_HOME: path.join(homeDir, ".config"),
+    },
   });
   return { status: result.status, stdout: `${result.stdout || ""}${result.stderr || ""}` };
 }

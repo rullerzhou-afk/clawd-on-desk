@@ -600,9 +600,11 @@ opencode 托管 generation 注册（#1026）：
   modified/corrupt/unknown/owner-conflict needs-review 无 Fix，masked ambiguous 作为 supplementary warning
   只影响 modal attention，不改变 aggregate。
 
+MiMo Code CLI 与 Xiaomi MiMo Desktop 共用 `mimocode` 安装和启用状态。Desktop 的 Node 引擎按插件注册来源过滤，只保留 `MIMOCODE_CONFIG_DIR`（`Xiaomi MiMo/engine-config`）内的注册。Desktop 启动时重建 `mimocode.json`，再合并 `mimocode.jsonc` 的插件来源。安装器、Doctor 和清理流程将后者作为独立目标，禁止对桌面端套用 CLI 的多文件候选和清理规则。Windows 26.1209 验证，其他平台仅按相同目录结构探测。
+
 MiMo Code 状态同步（in-process plugin，~0ms 延迟）：
   MiMo Code 触发事件（session.created / session.status / message.part.updated 等）
-    → hooks/mimocode-plugin/index.mjs（插件跑在 mimo.exe 进程内，共享 @mimo-ai/plugin SDK）
+    → hooks/mimocode-plugin/index.mjs（插件跑在 CLI 的 Bun 进程或桌面端的 Node 引擎内，共享 @mimo-ai/plugin SDK）
     → translateEvent 映射（与 opencode 同源的事件名 → PascalCase Clawd event 名）
     → session.created 的 event.properties.info.parentID 会被记录为 child → parent 映射，child 状态上报带 headless: true
     → fire-and-forget HTTP POST 127.0.0.1:23333/state
