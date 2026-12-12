@@ -52,12 +52,32 @@ test("damaged catalog restores its last valid revision; future versions are read
   const [pet] = store.update({ op: "create", name: "Snow" }).pets;
   store.update({ op: "rename", id: pet.id, name: "Cloud" });
   fs.writeFileSync(file, "{");
-  assert.deepEqual(createCompanionPetsStore(dir).snapshot().pets, [pet]);
+  const restored = createCompanionPetsStore(dir);
+  assert.deepEqual(restored.snapshot().pets, [pet]);
   assert.deepEqual(JSON.parse(fs.readFileSync(file)).pets, [pet]);
+  restored.update({ op: "rename", id: pet.id, name: "Sky" });
+  assert.equal(createCompanionPetsStore(dir).snapshot().pets[0].name, "Sky");
+  assert.deepEqual(JSON.parse(fs.readFileSync(file + ".bak")).pets, [pet]);
   assert.ok(!fs.readdirSync(dir).some(f => f.includes(".tmp-")));
   fs.writeFileSync(file, '{"version":27}');
   assert.throws(() => createCompanionPetsStore(dir).update({ op: "enable", enabled: true }), /read-only/);
   assert.equal(fs.readFileSync(file, "utf8"), '{"version":27}');
+});
+
+test("an unreadable catalog with no valid revision stays read-only and preserves both files", t => {
+  const invalid = '{"version":1,"enabled":true,"pets":[{}],"assignments":{}}';
+  for (const [main, backup] of [["{", "["], [invalid, "{}"], ["{", invalid], [invalid, null], [null, "{"]]) {
+    const dir = directory(t);
+    const file = path.join(dir, "companion-pets.json");
+    if (main !== null) fs.writeFileSync(file, main);
+    if (backup !== null) fs.writeFileSync(file + ".bak", backup);
+    fs.writeFileSync(path.join(dir, "profiles.json"), "[]");
+    const store = createCompanionPetsStore(dir);
+    assert.throws(() => store.update({ op: "enable", enabled: true }), /read-only/);
+    for (const [target, original] of [[file, main], [file + ".bak", backup]]) {
+      assert.equal(fs.existsSync(target) ? fs.readFileSync(target, "utf8") : null, original);
+    }
+  }
 });
 
 test("imports prior pet ids, tool ownership and individual preferences exactly once", t => {

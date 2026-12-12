@@ -2,6 +2,7 @@
 
 const { buildLatestLocalCodexProcessIds, isSupersededLocalCodexProcessSession } = require("./state-session-dedupe");
 const { isVerifiedChildProjection } = require("./codex-subagent-presentation");
+const { isBlockingPermissionEntry } = require("./approval-reminder-session");
 const { getStatePriority } = require("./state-priority");
 const { isDoneEvent } = require("./state-session-snapshot");
 const { isWorkingLikeState } = require("./state-stale-cleanup");
@@ -23,15 +24,16 @@ function displayedCompanionId(catalog, agentId) {
 
 // Use the accepted event time, so unrelated sessions and repeated snapshots
 // neither restart the celebration nor require a periodic refresh.
-function projectCompanionState(petId, catalog, { sessions, pendingPermissions = [], quiet = false, isNotificationEnabled }, now = Date.now()) {
+function projectCompanionState(petId, catalog, {
+  sessions, pendingPermissions = [], quiet = false, mainSleeping = false, isNotificationEnabled,
+}, now = Date.now()) {
   if (!catalog?.enabled || !catalog.pets.some(pet => pet.id === petId && pet.visible)) {
     return { state: "idle", expiresAt: null };
   }
   if (quiet) return { state: "sleeping", expiresAt: null };
 
   const assigned = agentId => catalog.assignments[agentId] === petId;
-  if (pendingPermissions.some(entry => entry && assigned(entry.agentId)
-    && !entry.res?.writableEnded && !entry.res?.destroyed)) {
+  if (pendingPermissions.some(entry => isBlockingPermissionEntry(entry) && assigned(entry.agentId))) {
     return { state: "notification", expiresAt: null };
   }
   const latestCodexIds = buildLatestLocalCodexProcessIds(sessions);
@@ -39,8 +41,10 @@ function projectCompanionState(petId, catalog, { sessions, pendingPermissions = 
   let completedUntil = 0;
   for (const [id, session] of sessions) {
     if (!assigned(session.agentId) || session.headless) continue;
-    if (isSupersededLocalCodexProcessSession(id, session, latestCodexIds) && !isVerifiedChildProjection(session)) continue;
+    // A projected wait belongs to the conversation even when a newer one
+    // shares its process. Process deduplication applies to work and completion.
     if (session.state === "notification") return { state: "notification", expiresAt: null };
+    if (isSupersededLocalCodexProcessSession(id, session, latestCodexIds) && !isVerifiedChildProjection(session)) continue;
     if (isWorkingLikeState(session.state) && getStatePriority(session.state) > getStatePriority(workState)) workState = session.state;
     if (session.state !== "idle") continue;
     const events = session.recentEvents || [];
@@ -56,7 +60,7 @@ function projectCompanionState(petId, catalog, { sessions, pendingPermissions = 
   }
   if (workState !== "idle") return { state: workState, expiresAt: null };
   if (completedUntil > now) return { state: "happy", expiresAt: completedUntil };
-  return { state: "idle", expiresAt: null };
+  return { state: mainSleeping ? "sleeping" : "idle", expiresAt: null };
 }
 
 module.exports = { displayedCompanionId, projectCompanionState };

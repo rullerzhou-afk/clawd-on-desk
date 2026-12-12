@@ -109,12 +109,15 @@ function createCompanionPetsStore(directory, sizes) {
       if (raw?.version > 1) { locked = true; break; }
       catalog = validate(raw);
       if (target !== file) atomicWriteJson(file, catalog);
+      locked = false;
       found = true;
       break;
     } catch (err) {
       if (err.code === "ENOENT") continue;
-      found = true;
-      if (err.code) { locked = true; break; }
+      // A parse/validation error can be recovered only by a valid backup.
+      // Until then neither existing revision is safe to overwrite.
+      locked = true;
+      if (err.code) break;
     }
   }
   if (!found && !locked) {

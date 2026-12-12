@@ -14,6 +14,11 @@ function catalog() {
   };
 }
 
+function childActivity(phase) {
+  return { childId: "codex:00000000-0000-4000-8000-000000000002", turnId: "child-turn",
+    occurredAt: Date.now(), phase, terminal: phase === "stop" };
+}
+
 test("visible companions take only tool presentation, hiding or disabling returns ownership to the main pet", () => {
   const config = catalog();
   assert.equal(displayedCompanionId(config, "git"), null);
@@ -34,7 +39,7 @@ test("completion expires once; active work or a live wait overrides it immediate
     ["1", { state: "idle", agentId: "codex", recentEvents: [{ event: "Stop", at: 1000 }] }],
   ]);
   const pendingPermissions = [];
-  const read = (now, options = {}) => projectCompanionState("snow", config, { sessions, pendingPermissions, ...options }, now);
+  const read = now => projectCompanionState("snow", config, { sessions, pendingPermissions }, now);
   assert.deepEqual(read(1000), { state: "happy", expiresAt: 6000 });
   assert.deepEqual(read(5999), { state: "happy", expiresAt: 6000 });
   assert.deepEqual(read(6000), { state: "idle", expiresAt: null });
@@ -43,13 +48,45 @@ test("completion expires once; active work or a live wait overrides it immediate
   assert.deepEqual(read(1500), { state: "executing", expiresAt: null });
   sessions.set("4", { state: "juggling", agentId: "codex" });
   assert.equal(read(1600).state, "juggling");
-  pendingPermissions.push({ agentId: "codex", sessionId: "orphan", res: {} });
+  pendingPermissions.push({ agentId: "kimi-cli", sessionId: "orphan", res: {} });
   assert.deepEqual(read(2100), { state: "notification", expiresAt: null });
-  assert.deepEqual(read(2200, { quiet: true }), { state: "sleeping", expiresAt: null });
   pendingPermissions[0].res.writableEnded = true;
   assert.equal(read(2400).state, "juggling");
   config.pets[0].visible = false;
   assert.equal(read(2400).state, "idle");
+});
+
+test("natural sleep follows idle only, while DND suppresses every companion pose", () => {
+  const config = catalog();
+  for (const [session, expected, expiresAt] of [
+    [{ state: "idle" }, "sleeping", null],
+    [{ state: "working" }, "working", null],
+    [{ state: "notification" }, "notification", null],
+    [{ state: "idle", recentEvents: [{ event: "Stop", at: 1000 }] }, "happy", 6000],
+  ]) {
+    const sessions = new Map([["s", { agentId: "codex", ...session }]]);
+    const read = (quiet, mainSleeping, now = 2000) =>
+      projectCompanionState("snow", config, { sessions, quiet, mainSleeping }, now);
+    assert.deepEqual(read(false, true), { state: expected, expiresAt });
+    assert.deepEqual(read(true, false), { state: "sleeping", expiresAt: null });
+    assert.deepEqual(read(true, true), { state: "sleeping", expiresAt: null });
+    if (expiresAt) assert.deepEqual(read(false, true, expiresAt), { state: "sleeping", expiresAt: null });
+  }
+});
+
+test("only blocking permission entries can override work directly, including during natural sleep", () => {
+  const config = catalog();
+  config.assignments["kiro-desktop"] = "cloud";
+  const sessions = new Map([["s", { agentId: "claude-code", state: "working" }]]);
+  const read = (entry, quiet = false) => projectCompanionState("cloud", config, {
+    sessions, mainSleeping: true, quiet, pendingPermissions: [{ agentId: "claude-code", ...entry }],
+  }).state;
+  for (const entry of [
+    { isClaudeTurnAskNotify: true }, { agentId: "kiro-desktop", isKiroDesktopNotify: true },
+    { headless: true }, { res: { destroyed: true } }, { res: { writableEnded: true } },
+  ]) assert.equal(read(entry), "working", JSON.stringify(entry));
+  assert.equal(read({ res: {} }), "notification");
+  assert.equal(read({ res: {} }, true), "sleeping");
 });
 
 test("native terminal waits override work and completion, respecting the tool's notification preference", () => {
@@ -66,21 +103,27 @@ test("native terminal waits override work and completion, respecting the tool's 
 function stateHarness(t, config, overrides = {}, minDisplay = {}) {
   themeLoader.init(path.resolve(__dirname, "../../src"));
   const theme = structuredClone(themeLoader.loadTheme("clawd"));
-  theme.minDisplay = minDisplay;
+  theme.timings.minDisplay = minDisplay;
+  const cues = [];
   const ctx = {
     theme, lang: "en", pendingPermissions: [],
     isAgentDisplayedOnMainPet: id => !displayedCompanionId(config, id),
-    t: key => key, playSound() {}, sendToRenderer() {}, sendToHitWin() {}, syncHitWin() {},
+    playSound: name => cues.push(name), flashTaskbar: () => cues.push("flash"),
+    t: key => key, sendToRenderer() {}, sendToHitWin() {}, syncHitWin() {},
     buildContextMenu() {}, buildTrayMenu() {}, ...overrides,
   };
   const api = initState(ctx);
   t.after(() => api.cleanup());
-  return { api, ctx };
+  const read = (pet = "snow") => projectCompanionState(pet, config, {
+    sessions: api.getCompanionPresentationSessions(), pendingPermissions: ctx.pendingPermissions,
+    quiet: ctx.doNotDisturb, mainSleeping: api.getCurrentState() === "sleeping",
+  }).state;
+  return { api, ctx, cues, read };
 }
 
 test("real state updates preserve the full Dashboard/HUD snapshot, approvals and accepted completion", t => {
   const config = catalog();
-  const { api, ctx } = stateHarness(t, config);
+  const { api, ctx, cues, read } = stateHarness(t, config);
   api.updateSession("codex:s", "working", "UserPromptSubmit", { agentId: "codex" });
   assert.equal(api.resolveDisplayState(), "idle");
   assert.equal(api.getCurrentState(), "idle");
@@ -93,9 +136,10 @@ test("real state updates preserve the full Dashboard/HUD snapshot, approvals and
   assert.equal(api.getCurrentState(), "idle");
   assert.equal(ctx.pendingPermissions[0], request);
   assert.equal(api.buildSessionSnapshot().sessions.find(row => row.id === "codex:s").pendingAttention, true);
-  const read = () => projectCompanionState("snow", config, {
-    sessions: api.getCompanionPresentationSessions(), pendingPermissions: ctx.pendingPermissions,
-  }).state;
+  assert.equal(api.getCompanionPresentationSessions().get("codex:s").state, "notification");
+  assert.equal(api.sessions.get("codex:s").state, "working");
+  api.refreshPendingAttention();
+  assert.deepEqual(cues, ["confirm"]);
   assert.equal(read(), "notification");
   ctx.pendingPermissions.pop();
   api.refreshPendingAttention();
@@ -109,13 +153,231 @@ test("real state updates preserve the full Dashboard/HUD snapshot, approvals and
   api.updateSession("codex:s", "attention", "Stop", { agentId: "codex" });
   assert.equal(api.getCurrentState(), "idle");
   assert.equal(read(), "happy");
+  assert.deepEqual(cues, ["confirm", "complete", "flash"]);
   assert.equal(api.buildSessionSnapshot().sessions.find(row => row.id === "codex:s").badge, "done");
+});
+
+test("assigned completions ring and flash once per turn without disturbing the main pet", t => {
+  const { api, cues, read } = stateHarness(t, catalog());
+  const opts = { agentId: "codex" };
+  api.applyState("sleeping");
+  api.updateSession("s", "working", "UserPromptSubmit", opts);
+  assert.equal(read(), "working");
+  api.updateSession("s", "attention", "Stop", opts);
+  api.updateSession("s", "attention", "event_msg:task_complete", opts);
+  assert.equal(read(), "happy");
+  assert.equal(api.getCurrentState(), "sleeping");
+  assert.deepEqual(cues, ["complete", "flash"]);
+  api.updateSession("s", "thinking", "UserPromptSubmit", opts);
+  api.updateSession("s", "attention", "Stop", opts);
+  assert.deepEqual(cues, ["complete", "flash", "complete", "flash"]);
+});
+
+test("companion cues honor DND, disabled one-shots and request-specific mutes", t => {
+  const { api, ctx, cues } = stateHarness(t, catalog());
+  const opts = { agentId: "codex" };
+  ctx.doNotDisturb = true;
+  api.updateSession("a", "attention", "Stop", opts);
+  api.updateSession("b", "notification", "PermissionRequest", opts);
+  ctx.pendingPermissions.push({ ...opts, sessionId: "b", isCodex: true });
+  api.refreshPendingAttention();
+  ctx.doNotDisturb = false;
+  api.refreshPendingAttention();
+  api.updateSession("a", "attention", "Stop", opts);
+  api.setState("attention", null, { visualAgent: "codex", muteStateSounds: true });
+  api.setState("notification", null, { visualAgent: "codex", muteStateSounds: true });
+  api.updateSession("c", "notification", "PermissionRequest", { ...opts, muteNotificationSound: true });
+  ctx.isAgentNotificationHookEnabled = () => false;
+  api.updateSession("d", "notification", "Notification", opts);
+  ctx.isOneshotDisabled = () => true;
+  api.updateSession("e", "attention", "Stop", opts);
+  api.updateSession("f", "notification", "PermissionRequest", opts);
+  assert.deepEqual(cues, []);
+  ctx.isOneshotDisabled = () => false;
+  api.updateSession("g", "notification", "PermissionRequest", opts);
+  api.updateSession("h", "attention", "Stop", { ...opts, muteNotificationSound: true });
+  assert.deepEqual(cues, ["confirm", "complete", "flash"]);
+});
+
+test("a confirmed Claude completion still signals its companion while Kimi holds the main pet", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const config = catalog();
+  delete config.assignments["kimi-cli"];
+  const { api, cues } = stateHarness(t, config);
+  api.updateSession("k", "notification", "PermissionRequest", { agentId: "kimi-cli" });
+  const opts = { agentId: "claude-code", backgroundTasksCount: 1, assistantLastOutput: "Done" };
+  api.updateSession("c", "attention", "Stop", opts);
+  api.updateSession("muted", "attention", "Stop", { ...opts, muteStateSounds: true });
+  assert.deepEqual(cues, ["confirm"]);
+  t.mock.timers.tick(2000);
+  assert.equal(api.getCurrentState(), "notification");
+  assert.deepEqual(cues, ["confirm", "complete", "flash"]);
+});
+
+test("a companion rings only for newly pending waits, excluding Copilot's already signalled hook", t => {
+  const config = catalog();
+  config.assignments["kiro-desktop"] = config.assignments["copilot-cli"] = "snow";
+  const kiro = new Set(), copilot = new Set();
+  const { api, ctx, cues, read } = stateHarness(t, config, {
+    getKiroDesktopPendingSessionIds: () => kiro, getCopilotTerminalWaitSessionIds: () => copilot,
+  });
+  api.updateSession("k", "working", "PreToolUse", { agentId: "kiro-desktop" });
+  api.updateSession("s", "thinking", "UserPromptSubmit", { agentId: "codex" });
+  api.applyState("error");
+  kiro.add("k");
+  api.refreshPendingAttention();
+  api.refreshPendingAttention();
+  assert.equal(read(), "notification");
+  assert.deepEqual(cues, ["confirm"]);
+  kiro.clear();
+  ctx.pendingPermissions.push({ agentId: "codex", sessionId: "s", isCodexNotify: true });
+  api.refreshPendingAttention();
+  api.refreshPendingAttention();
+  assert.deepEqual(cues, ["confirm", "confirm"]);
+  ctx.pendingPermissions.pop();
+  api.refreshPendingAttention();
+  api.updateSession("p", "notification", "Notification", { agentId: "copilot-cli" });
+  copilot.add("p");
+  api.refreshPendingAttention();
+  assert.deepEqual(cues, ["confirm", "confirm", "confirm"]);
+  assert.equal(api.getCurrentState(), "error");
+});
+
+test("pending Codex approvals and native questions ring once each across hook and refresh", t => {
+  const { api, ctx, cues } = stateHarness(t, catalog());
+  const opts = { agentId: "codex" };
+  api.updateSession("s", "working", "UserPromptSubmit", opts);
+  for (const [event, flag, muted] of [
+    ["PermissionRequest", "isCodex", false], ["CodexUserInputRequest", "isCodexUserInputNotify", false],
+    ["PermissionRequest", "isCodex", true],
+  ]) {
+    ctx.pendingPermissions.push({ ...opts, sessionId: "s", [flag]: true });
+    api.updateSession("s", "notification", event, { ...opts, muteNotificationSound: muted });
+    api.refreshPendingAttention();
+    api.refreshPendingAttention();
+    ctx.pendingPermissions.pop();
+    api.refreshPendingAttention();
+    assert.deepEqual(cues.splice(0), muted ? [] : ["confirm"], event);
+  }
+});
+
+test("a live Codex approval can precede session metadata without creating a Dashboard row", t => {
+  const { api, ctx, cues, read } = stateHarness(t, catalog());
+  const request = { agentId: "codex", sessionId: "new", isCodex: true, res: {} };
+  ctx.pendingPermissions.push(request);
+  api.updateSession("new", "notification", "PermissionRequest", { agentId: "codex" });
+  api.refreshPendingAttention();
+  assert.equal(api.sessions.size, 0);
+  assert.equal(read(), "notification");
+  assert.deepEqual(cues, ["confirm"]);
+  request.res.destroyed = true;
+  api.refreshPendingAttention();
+  assert.equal(read(), "idle");
+  assert.equal(api.buildSessionSnapshot().sessions.length, 0);
+});
+
+test("a newer Codex session on the same process cannot mask a live approval", t => {
+  const { api, ctx, read } = stateHarness(t, catalog());
+  for (const [id, updatedAt] of [["old", 1], ["new", 2]]) {
+    api.sessions.set(id, { agentId: "codex", state: "working", agentPid: 100, updatedAt });
+  }
+  ctx.pendingPermissions.push({ agentId: "codex", sessionId: "old", isCodex: true, res: {} });
+  assert.equal(read(), "notification");
+  ctx.pendingPermissions.pop();
+  assert.equal(read(), "working");
+});
+
+test("hiding a companion transfers pending visuals without replaying the cue or doubling main-pet sounds", t => {
+  const config = catalog();
+  const { api, ctx, cues } = stateHarness(t, config);
+  const opts = { agentId: "codex" };
+  api.updateSession("s", "working", "UserPromptSubmit", opts);
+  ctx.pendingPermissions.push({ ...opts, sessionId: "s", isCodex: true });
+  api.refreshPendingAttention();
+  config.pets[0].visible = false;
+  api.refreshPetPresentation({ ownershipChanged: true });
+  api.refreshPendingAttention();
+  assert.equal(api.getCurrentState(), "notification");
+  assert.deepEqual(cues, ["confirm"]);
+  ctx.pendingPermissions.pop();
+  api.refreshPendingAttention();
+  ctx.pendingPermissions.push({ ...opts, sessionId: "s", isCodex: true });
+  api.updateSession("s", "notification", "PermissionRequest", opts);
+  api.refreshPendingAttention();
+  ctx.pendingPermissions.pop();
+  api.refreshPendingAttention();
+  api.updateSession("s", "attention", "Stop", opts);
+  api.updateSession("s", "attention", "event_msg:task_complete", opts);
+  assert.deepEqual(cues, ["confirm", "confirm", "complete", "flash"]);
+});
+
+test("assigned Codex completion waits for the last child and never replays a duplicate Stop", t => {
+  const { api, cues, read } = stateHarness(t, catalog());
+  const opts = { agentId: "codex" };
+  api.updateSession("s", "thinking", "UserPromptSubmit", opts);
+  assert.equal(api.updateCodexSubagentActivity("s", childActivity("start")), true);
+  api.updateSession("s", "attention", "Stop", opts);
+  api.updateSession("s", "attention", "event_msg:task_complete", opts);
+  assert.equal(read(), "juggling");
+  assert.deepEqual(cues, []);
+  assert.equal(api.updateCodexSubagentActivity("s", childActivity("stop")), true);
+  api.updateSession("s", "attention", "Stop", opts);
+  assert.equal(api.getCurrentState(), "idle");
+  assert.deepEqual(cues, ["complete", "flash"]);
+});
+
+test("a delayed companion completion cannot replay a muted event or ring during DND", t => {
+  const { api, ctx, cues } = stateHarness(t, catalog());
+  const opts = { agentId: "codex" };
+  for (const mode of ["muted", "dnd-at-stop", "dnd-at-release"]) {
+    api.updateSession("s", "thinking", "UserPromptSubmit", opts);
+    api.updateCodexSubagentActivity("s", childActivity("start"));
+    ctx.doNotDisturb = mode === "dnd-at-stop";
+    api.updateSession("s", "attention", "Stop", { ...opts, muteStateSounds: mode === "muted" });
+    ctx.doNotDisturb = mode === "dnd-at-release";
+    api.updateCodexSubagentActivity("s", childActivity("stop"));
+    ctx.doNotDisturb = false;
+    assert.deepEqual(cues, [], mode);
+  }
+});
+
+test("active Codex ephemeral filtering is read-only and preserves projected children, questions and completion", t => {
+  const { api, ctx, read } = stateHarness(t, catalog(), { sessionHudHideActiveCodexEphemeral: true });
+  const opts = { agentId: "codex", hookSource: "codex-official", codexClientEphemeral: true, codexOriginator: "Codex Desktop" };
+  for (const [state, event] of [["thinking", "UserPromptSubmit"], ["working", "PreToolUse"]]) {
+    api.updateSession("s", state, event, opts);
+    const canonical = api.sessions.get("s");
+    const before = structuredClone(canonical);
+    assert.equal(read(), "idle");
+    assert.equal(api.getCompanionPresentationSessions().has("s"), false);
+    assert.equal(api.sessions.get("s"), canonical);
+    assert.deepEqual(canonical, before);
+    assert.equal(api.buildSessionSnapshot().sessions.find(row => row.id === "s").hudHiddenByPreference, true);
+    ctx.sessionHudHideActiveCodexEphemeral = false;
+    assert.equal(read(), state);
+    ctx.sessionHudHideActiveCodexEphemeral = true;
+  }
+  for (const flag of ["isCodex", "isCodexUserInputNotify"]) {
+    const pending = { agentId: "codex", sessionId: "s", [flag]: true };
+    ctx.pendingPermissions.push(pending);
+    assert.equal(api.getCompanionPresentationSessions().get("s").state, "notification");
+    assert.equal(read(), "notification");
+    assert.equal(ctx.pendingPermissions.pop(), pending);
+  }
+  api.updateCodexSubagentActivity("s", childActivity("start"));
+  assert.equal(read(), "juggling");
+  api.updateCodexSubagentActivity("s", childActivity("stop"));
+  assert.equal(read(), "idle");
+  assert.equal(api.sessions.get("s").state, "working");
+  api.updateSession("s", "attention", "Stop", opts);
+  assert.equal(read(), "happy");
 });
 
 test("an assigned Kimi approval never pins the main animation and stays actionable without a session", t => {
   const config = catalog();
-  const { api } = stateHarness(t, config);
+  const { api, cues } = stateHarness(t, config);
   api.updateSession("kimi:orphan", "notification", "PermissionRequest", { agentId: "kimi-cli" });
+  assert.deepEqual(cues, ["confirm"]);
   assert.equal(api.getCurrentState(), "idle");
   assert.equal(api.resolveDisplayState(), "idle");
   assert.equal(api.sessions.has("kimi:orphan"), false);
@@ -130,17 +392,19 @@ test("a queued completion rechecks its owner before it can animate the main pet"
   const config = catalog();
   config.enabled = false;
   const poses = [];
-  const { api } = stateHarness(t, config, {
+  const { api, cues } = stateHarness(t, config, {
     sendToRenderer(channel, state) { if (channel === "state-change") poses.push(state); },
   }, { working: 1500 });
   api.updateSession("codex:s", "working", "UserPromptSubmit", { agentId: "codex" });
   api.updateSession("codex:s", "attention", "Stop", { agentId: "codex" });
   assert.equal(api.getCurrentState(), "working");
+  assert.deepEqual(cues, []);
   config.enabled = true;
   api.refreshPetPresentation({ ownershipChanged: true });
   t.mock.timers.tick(2000);
   assert.equal(api.getCurrentState(), "idle");
   assert.ok(!poses.includes("attention"));
+  assert.deepEqual(cues, ["complete", "flash"]);
   assert.equal(projectCompanionState("snow", config, { sessions: api.getCompanionPresentationSessions() }).state, "happy");
 });
 
