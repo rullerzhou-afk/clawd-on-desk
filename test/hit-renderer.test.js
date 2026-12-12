@@ -56,7 +56,7 @@ function createHarness({ isMac = false, sendState = {} } = {}) {
       } },
       hitAPI: {
         onThemeConfig: (cb) => { apiHandlers.themeConfig = cb; },
-        dragLock: (v) => apiCalls.push(["dragLock", v]),
+        dragLock: (...args) => apiCalls.push(["dragLock", ...args]),
         dragMove: () => apiCalls.push(["dragMove"]),
         dragEnd: (intentional) => apiCalls.push(["dragEnd", intentional]),
         showContextMenu: () => apiCalls.push(["showContextMenu"]),
@@ -100,13 +100,13 @@ function createHarness({ isMac = false, sendState = {} } = {}) {
     apiHandlers.stateSync({ currentState: "idle", miniMode: false, dndEnabled: false });
   }
 
-  function pointerup({ button = 0, ctrlKey = false, metaKey = false, clientX = 100 } = {}) {
-    fakeDocument._dispatch("pointerup", { button, ctrlKey, metaKey, clientX });
+  function pointerup({ button = 0, ctrlKey = false, metaKey = false, clientX = 100, clientY = 100, pointerId = 1, pointerType = "mouse" } = {}) {
+    fakeDocument._dispatch("pointerup", { button, ctrlKey, metaKey, clientX, clientY, pointerId, pointerType });
   }
 
-  function pointerdown({ button = 0, pointerId = 1, clientX = 100, clientY = 100 } = {}) {
+  function pointerdown({ button = 0, pointerId = 1, clientX = 100, clientY = 100, pointerType = "mouse" } = {}) {
     const cb = area.listeners.get("pointerdown");
-    if (cb) cb({ button, pointerId, clientX, clientY });
+    if (cb) cb({ button, pointerId, pointerType, clientX, clientY });
   }
 
   function pointermove({ clientX = 100, clientY = 100, buttons = 1 } = {}) {
@@ -125,6 +125,30 @@ function createHarness({ isMac = false, sendState = {} } = {}) {
 }
 
 describe("hit-renderer drag-move backpressure", () => {
+  it("preserves the Windows mouse displacement when released before the first frame", () => {
+    const h = createHarness();
+    h.pointerdown({ clientX: 80, clientY: 45 });
+    h.pointermove({ clientX: 50, clientY: 52 });
+    h.pointerup({ clientX: 36, clientY: 61 });
+    const unlock = h.apiCalls.find(([name, locked]) => name === "dragLock" && !locked);
+    assert.deepStrictEqual({ ...unlock[2] }, { x: -44, y: 16 });
+    assert.equal(h.fireTimer(t => t.ms === 16), false);
+    assert.equal(h.apiCalls.some(([name]) => name === "revealSessionHud"), false);
+  });
+
+  it("omits release displacement for clicks, interruptions, other pointers and other platforms", () => {
+    for (const kind of ["click", "cancel", "pen", "touch", "mismatch", "mac", "linux"]) {
+      const h = createHarness({ isMac: kind === "mac" });
+      if (kind === "linux") h.context.window.hitPlatform.platform = "linux";
+      h.pointerdown({ pointerType: ["touch", "pen"].includes(kind) ? kind : "mouse" });
+      if (kind !== "click") h.pointermove({ clientX: 150 });
+      if (kind === "cancel") h.apiHandlers.forceDragRelease();
+      h.pointerup({ clientX: 150, pointerId: kind === "mismatch" ? 2 : 1 });
+      const unlock = h.apiCalls.find(([name, locked]) => name === "dragLock" && !locked);
+      assert.equal(unlock?.[2], undefined, kind);
+    }
+  });
+
   it("holds the next drag-move until main replies, then sends one catch-up; release drops it", async () => {
     const h = createHarness();
     const replies = [];

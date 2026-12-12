@@ -4660,6 +4660,42 @@ describe("manual show intent hook (#935 override latch)", () => {
 });
 
 describe("stranded drag-lock release (#997 / #998)", () => {
+  it("applies a quick Windows drop once, including when all cursor samples were identical", () => {
+    for (const withFrame of [false, true]) {
+      const { runtime } = createRuntime();
+      const start = runtime.getPetWindowBounds();
+      runtime.setDragLocked(true);
+      runtime.beginDragSnapshot();
+      if (withFrame) runtime.moveWindowForDrag();
+      runtime.setDragLocked(false, { x: 44, y: 16 });
+      runtime.setDragLocked(false, { x: 90, y: 50 });
+      assert.deepEqual(runtime.getPetWindowBounds(), { ...start, x: start.x + 44, y: start.y + 16 });
+    }
+  });
+
+  it("keeps sampled motion, external placement and invalid drops out of the fallback", () => {
+    for (const kind of ["moved", "returned", "relocated", "resized", "invalid", "non-Windows", "cancel"]) {
+      const cursor = { x: 130, y: 100 };
+      const { runtime } = createRuntime({ cursor: () => ({ ...cursor }), isWin: kind !== "non-Windows" });
+      runtime.setDragLocked(true);
+      runtime.beginDragSnapshot();
+      if (kind === "moved" || kind === "returned") {
+        cursor.x += 10;
+        runtime.moveWindowForDrag();
+        if (kind === "returned") {
+          cursor.x -= 10;
+          runtime.moveWindowForDrag();
+        }
+      }
+      if (kind === "relocated") runtime.applyPetWindowBounds({ ...runtime.getPetWindowBounds(), x: 230 });
+      if (kind === "resized") runtime.applyPetWindowBounds({ ...runtime.getPetWindowBounds(), width: 140 });
+      const expected = runtime.getPetWindowBounds();
+      const delta = kind === "invalid" ? { x: NaN, y: 8 } : { x: 42, y: 32 };
+      runtime.setDragLocked(false, kind === "cancel" ? undefined : delta);
+      assert.deepEqual(runtime.getPetWindowBounds(), expected, kind);
+    }
+  });
+
   it("fires the onStrandedDragLockReleased hook on every real release", () => {
     const released = [];
     const harness = createRuntime({

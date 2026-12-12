@@ -2538,11 +2538,30 @@ function createPetWindowRuntime(options = {}) {
   // drag-end finally block) — both call this exact setter with false, so
   // triggering the release on the true->false transition here covers both
   // without pet-interaction-ipc.js needing to know reconcile internals.
-  function setDragLocked(value) {
+  function setDragLocked(value, releaseDelta) {
     const next = !!value;
     const wasLocked = dragLocked;
     dragLocked = next;
-    if (wasLocked && !next) releaseReconcileProtection();
+    if (wasLocked && !next) {
+      releaseReconcileProtection();
+      if (isWin && releaseDelta) applyMissedDragMove(releaseDelta);
+    }
+  }
+
+  // Only fill in a completely missed gesture. A live cursor sample wins
+  // even if the pet was dragged back to its starting point.
+  function applyMissedDragMove(delta) {
+    if (!dragSnapshot || dragSnapshot.sampledMotion || getMiniMode() || getMiniTransitioning()
+      || !isLiveWindow(getRenderWindow())) return;
+    if (!Number.isSafeInteger(delta.x) || !Number.isSafeInteger(delta.y)
+      || Math.abs(delta.x) > 65535 || Math.abs(delta.y) > 65535 || (!delta.x && !delta.y)) return;
+    const { cursor, bounds } = dragSnapshot;
+    const current = getPetWindowBounds();
+    if (!current || current.x !== bounds.x || current.y !== bounds.y
+      || current.width !== dragSnapshot.size.width || current.height !== dragSnapshot.size.height) return;
+    const target = computeAnchoredDragBounds(dragSnapshot,
+      { x: cursor.x + delta.x, y: cursor.y + delta.y }, looseClampPetToDisplays);
+    if (target) applyPetWindowBounds(target);
   }
 
   // A drag lock whose closing mouse-up was swallowed (UAC secure desktop, RDP
@@ -2597,11 +2616,11 @@ function createPetWindowRuntime(options = {}) {
     if (!isLiveWindow(getRenderWindow())) return;
     if (!dragSnapshot) return;
 
-    const bounds = computeAnchoredDragBounds(
-      dragSnapshot,
-      getCursorScreenPoint(),
-      looseClampPetToDisplays
-    );
+    const cursor = getCursorScreenPoint();
+    if (cursor && (cursor.x !== dragSnapshot.cursor.x || cursor.y !== dragSnapshot.cursor.y)) {
+      dragSnapshot.sampledMotion = true;
+    }
+    const bounds = computeAnchoredDragBounds(dragSnapshot, cursor, looseClampPetToDisplays);
     if (!bounds) return;
 
     applyPetWindowBounds(bounds);

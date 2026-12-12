@@ -160,8 +160,8 @@ function registerPetInteractionIpc(options = {}) {
     setAccessoryMirror(!!mirrored);
   });
 
-  on("drag-lock", (_event, locked) => {
-    setDragLocked(!!locked);
+  on("drag-lock", (_event, locked, releaseDelta) => {
+    setDragLocked(!!locked, releaseDelta);
     if (locked) {
       setMouseOverPet(true);
       cancelRoam();

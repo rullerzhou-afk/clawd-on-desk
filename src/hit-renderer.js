@@ -37,6 +37,7 @@ window.hitAPI.onStateSync((data) => {
 let isDragging = false;
 let didDrag = false;
 let mouseDownX, mouseDownY;
+let mouseDragPointerId = null;
 let lastDragClientX;
 let dragReactionDirection = null;
 let dragMoveRAF = null;
@@ -90,6 +91,8 @@ area.addEventListener("pointerdown", (e) => {
   if (e.button === 0) {
     if (miniMode) { didDrag = false; return; }
     area.setPointerCapture(e.pointerId);
+    mouseDragPointerId = window.hitPlatform?.platform === "win32" && e.pointerType === "mouse"
+      ? e.pointerId : null;
     isDragging = true;
     didDrag = false;
     mouseDownX = e.clientX;
@@ -133,11 +136,22 @@ document.addEventListener("pointermove", (e) => {
 // Only the pointerup is an intentional release, which may throw the pet when
 // gravity is on; the context menu, lost capture or focus and the other paths
 // here interrupt the drag, and the pet just drops.
-function stopDrag(intentional = false) {
+function stopDrag(intentional = false, release) {
   if (!isDragging) return;
   clearQueuedDragMove();
   isDragging = false;
-  window.hitAPI.dragLock(false);
+  // The hit window stays fixed during capture. If the drag ends before main
+  // observes any motion, the release still has the displacement in local DIP.
+  if (intentional && didDrag && mouseDragPointerId != null
+    && release?.pointerType === "mouse" && release.pointerId === mouseDragPointerId) {
+    window.hitAPI.dragLock(false, {
+      x: Math.round(release.clientX - mouseDownX),
+      y: Math.round(release.clientY - mouseDownY),
+    });
+  } else {
+    window.hitAPI.dragLock(false);
+  }
+  mouseDragPointerId = null;
   area.classList.remove("dragging");
   if (didDrag) {
     window.hitAPI.dragEnd(intentional === true);
@@ -152,7 +166,7 @@ function stopDrag(intentional = false) {
 document.addEventListener("pointerup", (e) => {
   if (e.button !== 0) return;
   const wasDrag = didDrag;
-  stopDrag(true);
+  stopDrag(true, e);
   if (wasDrag) return;
 
   // macOS Ctrl-click is the system right-click gesture. Let the OS / our

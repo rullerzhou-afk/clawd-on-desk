@@ -37,7 +37,7 @@ contextBridge.exposeInMainWorld("hitAPI", {
   // Theme config push (for hot-switch; additionalArguments won't update on reload)
   onThemeConfig: (cb) => ipcRenderer.on("theme-config", (_, cfg) => cb(cfg)),
   // Sends → main
-  dragLock: (locked) => ipcRenderer.send("drag-lock", locked),
+  dragLock: (locked, releaseDelta) => ipcRenderer.send("drag-lock", locked, releaseDelta),
   dragMove: () => ipcRenderer.invoke("drag-move"),
   dragEnd: (intentional) => ipcRenderer.send("drag-end", intentional === true),
   showContextMenu: () => ipcRenderer.send("show-context-menu"),
