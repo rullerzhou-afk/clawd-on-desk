@@ -100,6 +100,7 @@ function createRuntime(options = {}) {
   const stateRuntime = {
     cleanup: () => calls.push("state.cleanup"),
     refreshTheme: () => calls.push("state.refreshTheme"),
+    startStaleCleanup: () => calls.push("state.startStaleCleanup"),
     ...(options.stateRuntime || {}),
   };
   const tickRuntime = {

@@ -85,6 +85,7 @@ function createRuntime(options = {}) {
   const stateRuntime = {
     cleanup: () => calls.push("state.cleanup"),
     refreshTheme: () => calls.push("state.refreshTheme"),
+    startStaleCleanup: () => calls.push("state.startStaleCleanup"),
     ...(options.stateRuntime || {}),
   };
   const tickRuntime = {
@@ -115,7 +116,7 @@ function createRuntime(options = {}) {
   const runtime = createThemeRuntime({
     themeLoader,
     settingsController: createSettingsController(options.settings || {}),
-    getRenderWindow: () => ({ isDestroyed: () => false }),
+    getRenderWindow: () => options.renderWindow || ({ isDestroyed: () => false }),
     getHitWindow: () => ({ isDestroyed: () => false }),
     getStateRuntime: () => stateRuntime,
     getTickRuntime: () => tickRuntime,
@@ -131,7 +132,8 @@ function createRuntime(options = {}) {
     clampToScreenVisual: (x, y) => ({ x, y }),
     flushRuntimeStateToPrefs: () => calls.push("flushPrefs"),
     syncHitStateAfterLoad: () => calls.push("syncHitState"),
-    syncRendererStateAfterLoad: () => calls.push("syncRendererState"),
+    syncRendererStateAfterLoad: options.syncRendererStateAfterLoad
+      || (() => calls.push("syncRendererState")),
     syncHitWin: () => calls.push("syncHitWin"),
     syncSessionHudVisibility: () => calls.push("syncSessionHud"),
     startMainTick: () => calls.push("startMainTick"),
@@ -276,6 +278,7 @@ describe("theme-runtime active ownership", () => {
       "state.refreshTheme",
       "tick.refreshTheme",
       "sequencer.run",
+      "state.startStaleCleanup",
       ["applyBounds", { x: 10, y: 20, width: 100, height: 100 }],
       "syncHitState",
       "syncRendererState",
@@ -284,6 +287,113 @@ describe("theme-runtime active ownership", () => {
       "startMainTick",
       "flushPrefs",
     ]);
+  });
+
+  it("restarts the stale-session sweep after a theme reload completes", () => {
+    makeFixture();
+    const { runtime, calls } = createRuntime();
+    runtime.loadInitialTheme("clawd");
+
+    runtime.activateTheme("calico");
+
+    const cleanupAt = calls.indexOf("state.cleanup");
+    const restartAt = calls.indexOf("state.startStaleCleanup");
+    assert.notStrictEqual(restartAt, -1);
+    assert.ok(restartAt > cleanupAt);
+  });
+
+  it("does not restart the stale-session sweep until the reload finishes", () => {
+    makeFixture();
+    let finishReload = null;
+    const { runtime, calls } = createRuntime({
+      sequencer: {
+        run(callbacks) {
+          finishReload = callbacks.onReloadFinished;
+        },
+        cleanup() {},
+      },
+    });
+    runtime.loadInitialTheme("clawd");
+
+    runtime.activateTheme("calico");
+
+    assert.ok(!calls.includes("state.startStaleCleanup"));
+    finishReload();
+    assert.ok(calls.includes("state.startStaleCleanup"));
+  });
+
+  it("restarts the stale-session sweep when the reload falls back", () => {
+    makeFixture();
+    const { runtime, calls } = createRuntime({
+      sequencer: {
+        run(callbacks) {
+          callbacks.onFallback();
+        },
+        cleanup() {},
+      },
+    });
+    runtime.loadInitialTheme("clawd");
+
+    runtime.activateTheme("calico");
+
+    assert.ok(calls.includes("state.startStaleCleanup"));
+  });
+
+  it("restarts the stale-session sweep when the sequencer throws synchronously", () => {
+    makeFixture();
+    const { runtime, calls } = createRuntime({
+      sequencer: { run() { throw new Error("sequencer exploded"); }, cleanup() {} },
+    });
+    runtime.loadInitialTheme("clawd");
+
+    runtime.activateTheme("calico");
+
+    assert.ok(calls.includes("state.startStaleCleanup"));
+  });
+
+  it("restarts the stale-session sweep even when the render window is gone", () => {
+    makeFixture();
+    let windowLive = true;
+    let finishReload = null;
+    const { runtime, calls } = createRuntime({
+      renderWindow: { isDestroyed: () => !windowLive },
+      sequencer: {
+        run(callbacks) {
+          finishReload = callbacks.onReloadFinished;
+        },
+        cleanup() {},
+      },
+    });
+    runtime.loadInitialTheme("clawd");
+
+    runtime.activateTheme("calico");
+    windowLive = false;
+    finishReload();
+
+    assert.ok(!calls.includes("startMainTick"));
+    assert.ok(calls.includes("state.startStaleCleanup"));
+  });
+
+  it("restarts the stale-session sweep before a window sync that throws", () => {
+    makeFixture();
+    let finishReload = null;
+    const { runtime, calls } = createRuntime({
+      sequencer: {
+        run(callbacks) {
+          finishReload = callbacks.onReloadFinished;
+        },
+        cleanup() {},
+      },
+      syncRendererStateAfterLoad: () => {
+        calls.push("syncRendererState");
+        throw new Error("renderer sync exploded");
+      },
+    });
+    runtime.loadInitialTheme("clawd");
+    runtime.activateTheme("calico");
+
+    assert.throws(() => finishReload(), /renderer sync exploded/);
+    assert.ok(calls.includes("state.startStaleCleanup"));
   });
 
   it("refreshes active theme hitbox overrides without running the full reload protocol", () => {
