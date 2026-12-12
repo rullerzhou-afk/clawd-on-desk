@@ -672,7 +672,7 @@ const _settingsController = createSettingsController({
     refreshActiveThemeHitboxOverrides: (id, overrideMap) =>
       themeRuntime.refreshActiveThemeHitboxOverrides(id, overrideMap),
     getThemeInfo: (id) => themeRuntime.getThemeInfo(id),
-    removeThemeDir: (id) => themeRuntime.removeThemeDir(id),
+    removeThemeDir: (id) => { themeRuntime.removeThemeDir(id); companionPets?.invalidateThemes(); },
     getActiveTheme: () => themeRuntime.getActiveTheme(),
     waitForThemeReloadSettled: (opts) => themeRuntime.waitForThemeReloadSettled(opts),
     // Lazy getter: the official-theme owner is constructed after the controller
@@ -901,6 +901,7 @@ function safeConsoleError(...args) {
 }
 
 // ── Theme loader ──
+let companionPets = null;
 const themeLoader = require("./theme-loader");
 const createCodexPetMain = require("./codex-pet-main");
 const createOfficialThemeMain = require("./official-theme-main");
@@ -1041,7 +1042,7 @@ codexPetMain = createCodexPetMain({
   getSettingsWindow,
   path,
   reloadActiveTheme: () => themeRuntime.reloadActiveTheme(),
-  rebuildAllMenus: () => rebuildAllMenus(),
+  rebuildAllMenus: () => { companionPets?.invalidateThemes(); rebuildAllMenus(); },
   settingsController: _settingsController,
   shell,
   themeLoader,
@@ -1060,7 +1061,7 @@ officialThemeMain = createOfficialThemeMain({
   settingsController: _settingsController,
   getActiveTheme: () => getActiveTheme(),
   waitForThemeReloadSettled: (opts) => themeRuntime.waitForThemeReloadSettled(opts),
-  rebuildAllMenus: () => rebuildAllMenus(),
+  rebuildAllMenus: () => { companionPets?.invalidateThemes(); rebuildAllMenus(); },
   sendToSettingsWindow: (channel, payload) => broadcastSettingsWindow(channel, payload),
   getLang: () => lang,
 });
@@ -1777,7 +1778,9 @@ function requestClickReaction(file, duration) {
 }
 
 function sendToRenderer(channel, ...args) {
+  if (channel === "pet-hidden-change") companionPets?.sync();
   if (channel === "state-change") {
+    companionPets?.scheduleSync();
     return requestDisplayedVisual(args[0], args[1], args[2] || {});
   }
   return sendRawToRenderer(channel, ...args);
@@ -2219,10 +2222,14 @@ const _runtimeAgentGate = createRuntimeAgentGate({
   // but only a clean load after restart can re-open agent paths.
   isAuthoritative: () => !_initialPrefsRecovered && !_settingsController.hasReadFailure(),
 });
-const refreshPermissionPresentation = require("./permission-presentation-refresh")({
+const _refreshMainPermissionPresentation = require("./permission-presentation-refresh")({
   getStateRuntime: () => _state,
   isDisposed: () => isQuitting,
 });
+function refreshPermissionPresentation() {
+  _refreshMainPermissionPresentation();
+  companionPets?.scheduleSync();
+}
 const createCodexRemoteFallbackNotice = require("./codex-remote-fallback-notice");
 const {
   isCodexRemoteFallbackSuppressed: isRemoteFallbackSuppressed,
@@ -2561,6 +2568,8 @@ const recapRuntime = createRecapRuntime({
 
 const codexProfiles = loadCodexProfiles({ logWarn: console.warn });
 const _stateCtx = {
+  onCompanionActivityChanged: () => companionPets?.scheduleSync(),
+  get isAgentDisplayedOnMainPet() { return companionPets?.snapshot().enabled ? companionPets.isDisplayedOnMain : undefined; },
   get theme() { return getActiveTheme(); },
   get win() { return win; },
   get hitWin() { return hitWin; },
@@ -2573,7 +2582,7 @@ const _stateCtx = {
   get kimiQuotaCollectionEnabled() { return kimiQuotaCollectionEnabled; },
   get quotaMergeSources() { return quotaMergeSources; },
   get doNotDisturb() { return doNotDisturb; },
-  set doNotDisturb(v) { doNotDisturb = v; },
+  set doNotDisturb(v) { doNotDisturb = v; companionPets?.scheduleSync(); },
   get miniMode() { return _mini.getMiniMode(); },
   get miniTransitioning() { return _mini.getMiniTransitioning(); },
   get mouseOverPet() { return mouseOverPet; },
@@ -2623,6 +2632,7 @@ const _stateCtx = {
   buildTrayMenu: () => buildTrayMenu(),
   debugLog: (msg) => sessionLog(msg),
   broadcastSessionSnapshot: (snapshot) => {
+    companionPets?.scheduleSync();
     quotaAlertsRuntime?.observeQuota();
     reconcilePowerSaveBlocker();
     broadcastDashboardSessionSnapshot(snapshot);
@@ -4915,7 +4925,35 @@ function showResumeInput(t) {
   });
 }
 
+const companionSettings = {
+  snapshot: () => companionPets?.snapshot() || { enabled: false, pets: [], assignments: {} },
+  action: payload => companionPets.action(payload),
+};
+
+function startCompanionPets() {
+  const { createCompanionPetsStore } = require("./companion-pets-store");
+  const { createCompanionPets } = require("./companion-pets");
+  companionPets = createCompanionPets({
+    store: createCompanionPetsStore(app.getPath("userData"), SIZES),
+    createWindows: savePosition => require("./companion-pet-runtime").createCompanionPetRuntime({
+      BrowserWindow, ipcMain, screen, Menu: require("electron").Menu, sizes: SIZES, getMainBounds: getPetWindowBounds,
+      savePosition, hidePet: id => companionPets.action({ op: "visibility", id, visible: false }),
+      openManagement: () => settingsWindowRuntime.open({ tab: "companions" }), t,
+    }),
+    getFacts: () => ({ sessions: _state.getCompanionPresentationSessions(), pendingPermissions,
+      isNotificationEnabled: id => _runtimeAgentGate.isAgentNotificationHookEnabled(id),
+      quiet: doNotDisturb, mainSleeping: _state.getCurrentState() === "sleeping" }),
+    getWindowOptions: () => ({ hidden: petWindowRuntime.isPetEffectivelyHidden(), alwaysOnTop: getPetAlwaysOnTopEffective(),
+      dark: nativeTheme.shouldUseDarkColors, lowPowerIdleMode, allowEdgePinning: allowEdgePinningCached }),
+    refreshMain: () => _state.refreshPetPresentation({ ownershipChanged: true }),
+    changed: () => { rebuildAllMenus(); broadcastSettingsWindow("settings:companions-changed"); },
+    knownAgent: id => !!getAgent(id) || (_settingsController.get("customApplications") || []).some(a => a.id === id),
+    knownTheme: id => themeLoader.discoverThemes().some(theme => theme.id === id),
+  });
+}
+
 const _menuCtx = {
+  companions: companionSettings,
   get win() { return win; },
   get petAlwaysOnTop() { return getPetAlwaysOnTopEffective(); },
   get sessions() { return sessions; },
@@ -5147,10 +5185,10 @@ const SETTINGS_MIRROR_SETTERS = {
   sessionStaleMs: (v) => { sessionStaleMs = v; }, workingStaleMs: (v) => { workingStaleMs = v; },
   codexWorkingStaleMs: (v) => { codexWorkingStaleMs = v; },
   detachedIdleStaleMs: (v) => { detachedIdleStaleMs = v; },
-  soundMuted: (v) => { soundMuted = v; }, soundVolume: (v) => { soundVolume = v; }, lowPowerIdleMode: (v) => { lowPowerIdleMode = v; },
+  soundMuted: (v) => { soundMuted = v; }, soundVolume: (v) => { soundVolume = v; }, lowPowerIdleMode: (v) => { lowPowerIdleMode = v; companionPets?.scheduleSync(); },
   keepAwakeWhileWorking: (v) => { keepAwakeWhileWorking = v; },
   petTint: (v) => { petTint = v; },
-  allowEdgePinning: (v) => { allowEdgePinningCached = v; }, disableMiniMode: (v) => { disableMiniModeCached = v; }, eyeTrackingEnabled: (v) => { eyeTrackingEnabledCached = v; }, keepSizeAcrossDisplays: (v) => { keepSizeAcrossDisplaysCached = v; resetKeepSizeFrozen(); },
+  allowEdgePinning: (v) => { allowEdgePinningCached = v; companionPets?.sync(); }, disableMiniMode: (v) => { disableMiniModeCached = v; }, eyeTrackingEnabled: (v) => { eyeTrackingEnabledCached = v; }, keepSizeAcrossDisplays: (v) => { keepSizeAcrossDisplaysCached = v; resetKeepSizeFrozen(); },
   fullscreenOverlay: (v) => { fullscreenOverlayCached = v; },
   fullscreenAutoHide: (v) => {
     fullscreenAutoHideCached = v;
@@ -5163,6 +5201,7 @@ const SETTINGS_MIRROR_SETTERS = {
   // pet cannot return to all ordinary Spaces. Other platforms apply now.
   petAlwaysOnTop: (v) => {
     petAlwaysOnTopCached = v;
+    companionPets?.scheduleSync();
     if (!isMac) topmostRuntime.applyPetAlwaysOnTopPreference();
   },
   freeRoam: (v) => { _roam.setEnabled(v); },
@@ -5527,6 +5566,14 @@ quotaAlertsRuntime = createQuotaAlertsRuntime({
 });
 
 const settingsIpcRuntime = registerSettingsIpc({
+  companions: companionSettings,
+  confirmCompanionDelete: async name => {
+    const { response } = await dialog.showMessageBox(getSettingsWindow(), {
+      type: "question", message: t("companionDeleteConfirm").replace("{name}", () => name),
+      buttons: [t("cancel"), t("companionDelete")], defaultId: 0, cancelId: 0,
+    });
+    return response === 1;
+  },
   ipcMain,
   app,
   BrowserWindow,
@@ -6067,7 +6114,7 @@ const _miniCtx = {
   get win() { return win; },
   get currentSize() { return currentSize; },
   get doNotDisturb() { return doNotDisturb; },
-  set doNotDisturb(v) { doNotDisturb = v; },
+  set doNotDisturb(v) { doNotDisturb = v; companionPets?.scheduleSync(); },
   get currentState() { return _state.getCurrentState(); },
   get mouseOverPet() { return mouseOverPet; },
   get dragLocked() { return petWindowRuntime.isDragLocked(); },
@@ -6535,14 +6582,16 @@ if (!gotTheLock) {
     try { syncDiscordPresence("startup"); }
     catch (err) { console.warn("Clawd: discord presence startup failed:", err && err.message); }
     queueFeishuApprovalSync("startup");
+    startCompanionPets();
     createWindow();
     try { recapRuntime.start(); }
     catch (err) { console.warn("Clawd: local recap startup failed:", err && err.code ? err.code : "storage-error"); }
+    companionPets.sync();
     // nativeTheme reads are only used to pick an appearance, so subscribing
     // after the pet window exists keeps startup free of extra reloads. The
     // first did-finish-load repeats the resolution once because the value
     // read before app.whenReady is not guaranteed on every platform.
-    systemThemeAppearanceHandler = () => themeRuntime.syncActiveThemeAppearance();
+    systemThemeAppearanceHandler = () => { themeRuntime.syncActiveThemeAppearance(); companionPets?.scheduleSync(); };
     nativeTheme.on("updated", systemThemeAppearanceHandler);
     if (win && !win.isDestroyed()) {
       win.webContents.once("did-finish-load", () => themeRuntime.syncActiveThemeAppearance());
@@ -6672,6 +6721,7 @@ if (!gotTheLock) {
 
   app.on("before-quit", (event) => {
     quotaNotificationIpc.dispose();
+    companionPets?.dispose();
     isQuitting = true;
     if (!appQuitDrainReady) {
       event.preventDefault();
