@@ -247,7 +247,7 @@ function createThemeRuntime(options = {}) {
     const miniRuntime = getMiniRuntime();
     let preservedVirtualBounds = getPetWindowBounds();
 
-    callMethod(stateRuntime, "cleanup");
+    callMethod(stateRuntime, "cancelThemeVisualTimers");
     callMethod(tickRuntime, "cleanup");
     callMethod(miniRuntime, "cleanup");
     // Do not clear pending permission bubbles, sessions, or displayHint here;
@@ -279,10 +279,6 @@ function createThemeRuntime(options = {}) {
       reloadSettled = true;
       reloadInProgress = false;
       resolveReloadWaiters({ status: "settled" });
-      // state.cleanup() earlier in this switch stopped the stale-session sweep.
-      // Restart it before the window syncs below: it runs in the main process,
-      // so it needs no live window and a failed sync must not leave it stopped.
-      callMethod(stateRuntime, "startStaleCleanup");
       if (
         preservedVirtualBounds &&
         !(typeof miniRuntime.getMiniTransitioning === "function" && miniRuntime.getMiniTransitioning()) &&
