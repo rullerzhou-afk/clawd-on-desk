@@ -5365,6 +5365,7 @@ const _updaterCtx = {
   get lang() { return lang; },
   t, rebuildAllMenus, updateLog,
   showUpdateBubble: (payload) => showUpdateBubble(payload),
+  setUpdateBubbleProgress: (progress) => _updateBubble.setUpdateBubbleProgress(progress),
   hideUpdateBubble: () => hideUpdateBubble(),
   setUpdateVisualState: (kind) => _state.setUpdateVisualState(kind),
   applyState: (state, svgOverride) => applyState(state, svgOverride),

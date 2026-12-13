@@ -1080,6 +1080,7 @@ Remote SSH 有两条明确分开的 transport 路径：
 - ready 提示按下载记录与呈现代次隔离，旧 Promise 不能隐藏后来的进度/错误气泡或将新状态改回 idle；只有用户明确选择安装才调用 `quitAndInstall`。下载中、ready 或安装中，后台发现及迟到结果不能覆盖当前阶段。`quitAndInstall` 同步抛错时保留同进程的下载记录，可用同一暂存包重试；`electron-updater` 报 error（包括 macOS 上 Squirrel 在 `update-downloaded` 之后暂存失败）时一律清掉记录，重试重新走检查和下载：同一版本的缓存还在时 `electron-updater` 直接复用、不重新下载，否则正常重下；之后 Squirrel 重新开始暂存。这不是跨重启安装器缓存。
 - 旧版 DMG 没有 ZIP 更新载荷，不能自举到首个支持应用内更新的桥接版；现有用户仍需手动安装桥接版一次。单元/metadata/包结构验证不等于同一 Developer ID 的 A→B 真机升级证据
 - 托盘菜单里的 “Check for Updates” 可以手动触发
+- 打包更新点下载后先显示“准备中”，收到 electron-updater 的 `download-progress` 后，在气泡、菜单、About 显示同一个整数百分比。被采纳的进度至少间隔约 1 秒（900 ms，100% 例外）；缓存命中时没有进度；整包下载的响应没有 `content-length` 时也整个下载都没有进度，这些情况直接从“准备中”变成“更新就绪”。百分比只在 `downloading` 状态内生效，迟到事件不覆盖 ready/error。气泡进度原地刷新，不重置自动关闭计时，也不重新打开已关闭的气泡；菜单是新打开时读当前进度。git 模式不显示进度
 
 ## i18n
 

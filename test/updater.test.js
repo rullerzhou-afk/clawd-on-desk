@@ -2244,6 +2244,428 @@ describe("downloaded update reuse after the ready bubble closes", () => {
   });
 });
 
+describe("packaged update download progress", () => {
+  const translations = {
+    updating: "Updating…",
+    updatePreparing: "Preparing Update…",
+    updateDownloadingPercent: "Downloading Update… {percent}%",
+    updateDownloadProgress: "{percent}% downloaded",
+  };
+
+  function progressFixture({ context = {}, deps = {}, autoUpdater = {}, availableResult = "primary" } = {}) {
+    const handlers = {};
+    const snapshots = [];
+    const builtMenus = [];
+    const bubbleProgress = [];
+    const bubbles = [];
+    const registrationOrder = [];
+    const lookups = { release: 0 };
+    let clock = 1_000_000;
+    let updater;
+    updater = initUpdater(makeCtx({
+      t: (key) => translations[key] || key,
+      onUpdateCheckStatusChanged: (snapshot) => snapshots.push(snapshot),
+      rebuildAllMenus: () => {
+        builtMenus.push({ state: updater.getUpdateCheckSnapshot().state, item: updater.getUpdateMenuItem() });
+      },
+      setUpdateBubbleProgress: (progress) => bubbleProgress.push(progress),
+      showUpdateBubble: async (payload) => {
+        bubbles.push(payload);
+        if (payload.mode === "available") return typeof availableResult === "function" ? availableResult() : availableResult;
+        return payload.defaultAction || null;
+      },
+      ...context,
+    }), makeDeps({
+      now: () => clock,
+      autoUpdaterFactory: () => ({
+        on(event, handler) { registrationOrder.push(`on:${event}`); handlers[event] = handler; },
+        checkForUpdates: async () => ({ updateInfo: { version: "0.5.11" } }),
+        downloadUpdate() { registrationOrder.push("downloadUpdate"); },
+        quitAndInstall() {},
+        ...autoUpdater,
+      }),
+      httpsGetImpl: (options, callback) => {
+        lookups.release += 1;
+        makeLatestReleaseResponse({ tag_name: "v0.5.11" })(options, callback);
+      },
+      ...deps,
+    }));
+    updater.setupAutoUpdater();
+    return {
+      updater,
+      handlers,
+      snapshots,
+      bubbles,
+      bubbleProgress,
+      registrationOrder,
+      lookups,
+      lastMenu: () => builtMenus.at(-1).item,
+      everyMenuLabel: () => builtMenus.map((entry) => entry.item.label),
+      percentHistory: () => snapshots.filter((snapshot) => "percent" in snapshot).map((snapshot) => snapshot.percent),
+      activity: () => [snapshots.length, builtMenus.length, bubbleProgress.length],
+      report: (value) => handlers["download-progress"](value),
+      advance: (ms) => { clock += ms; },
+    };
+  }
+
+  async function startDownload(harness) {
+    await harness.handlers["update-available"]({ version: "0.5.11" });
+  }
+
+  for (const entry of ["manual confirmation", "scheduled download intent"]) {
+    it(`shows the download as preparing before any progress arrives (${entry})`, async () => {
+      const h = progressFixture();
+      if (entry === "manual confirmation") await h.updater.checkForUpdates(true);
+      else await h.updater.checkForUpdates({ trigger: "manual", intent: "download" });
+      await h.handlers["update-available"]({ version: "0.5.11" });
+
+      assert.deepStrictEqual(h.updater.getUpdateCheckSnapshot(), { state: "downloading", version: "0.5.11" });
+      assert.strictEqual(h.lastMenu().label, "Preparing Update…");
+      assert.strictEqual(h.lastMenu().enabled, false);
+      const download = h.bubbles.at(-1);
+      assert.strictEqual(download.mode, "downloading");
+      assert.strictEqual(download.title, "Updating…");
+      assert.strictEqual(download.message, "Preparing Update…");
+      assert.strictEqual(download.version, "0.5.11");
+      assert.deepStrictEqual(download.progress, { percent: null });
+      assert.strictEqual(h.registrationOrder.filter((step) => step === "downloadUpdate").length, 1);
+    });
+  }
+
+  it("publishes the floored percentage to the snapshot, menu, and bubble", async () => {
+    const h = progressFixture();
+    await startDownload(h);
+
+    h.report({ percent: 42.7 });
+
+    assert.deepStrictEqual(h.updater.getUpdateCheckSnapshot(), { state: "downloading", version: "0.5.11", percent: 42 });
+    assert.strictEqual(h.lastMenu().label, "Downloading Update… 42%");
+    assert.deepStrictEqual(h.bubbleProgress, [{ percent: 42, message: "42% downloaded" }]);
+  });
+
+  it("keeps an integer zero percent", async () => {
+    const h = progressFixture();
+    await startDownload(h);
+
+    h.report({ percent: 0 });
+
+    assert.strictEqual(h.updater.getUpdateCheckSnapshot().percent, 0);
+    assert.strictEqual(h.lastMenu().label, "Downloading Update… 0%");
+    assert.deepStrictEqual(h.bubbleProgress, [{ percent: 0, message: "0% downloaded" }]);
+  });
+
+  it("ignores a progress event that rounds to the percentage already shown", async () => {
+    const h = progressFixture();
+    await startDownload(h);
+    h.report({ percent: 42.1 });
+    const before = h.activity();
+
+    h.advance(1_000);
+    h.report({ percent: 42.9 });
+
+    assert.deepStrictEqual(h.activity(), before);
+    assert.deepStrictEqual(h.percentHistory(), [42]);
+  });
+
+  it("accepts at most one progress event per second, except for 100%", async () => {
+    const h = progressFixture();
+    await startDownload(h);
+
+    h.report({ percent: 33 });
+    h.advance(10);
+    h.report({ percent: 66 });
+    h.advance(10);
+    h.report({ percent: 100 });
+    assert.deepStrictEqual(h.percentHistory(), [33, 100]);
+
+    h.advance(900);
+    h.report({ percent: 50 });
+    assert.deepStrictEqual(h.percentHistory(), [33, 100, 50], "a lower value after the interval is shown as-is");
+
+    h.advance(899);
+    h.report({ percent: 51 });
+    assert.deepStrictEqual(h.percentHistory(), [33, 100, 50]);
+
+    h.advance(1);
+    h.report({ percent: 51 });
+    assert.deepStrictEqual(h.percentHistory(), [33, 100, 50, 51]);
+
+    // A system clock that moved backwards must not hold progress back.
+    h.advance(-3_600_000);
+    h.report({ percent: 52 });
+    assert.deepStrictEqual(h.percentHistory(), [33, 100, 50, 51, 52]);
+  });
+
+  it("goes from preparing straight to ready without a percentage when the download is served from cache", async () => {
+    const h = progressFixture();
+    await startDownload(h);
+
+    await h.handlers["update-downloaded"]({ version: "0.5.11" });
+
+    assert.deepStrictEqual(h.updater.getUpdateCheckSnapshot(), { state: "ready", version: "0.5.11" });
+    assert.deepStrictEqual(h.percentHistory(), []);
+    assert.ok(h.everyMenuLabel().every((label) => !String(label).includes("%")));
+    assert.deepStrictEqual(h.bubbleProgress, []);
+    assert.strictEqual(h.lastMenu().label, "Update Ready");
+    assert.strictEqual(h.lastMenu().enabled, true);
+  });
+
+  it("shows a single 100% before a fast download becomes ready", async () => {
+    const h = progressFixture();
+    await startDownload(h);
+
+    h.report({ percent: 100 });
+    await h.handlers["update-downloaded"]({ version: "0.5.11" });
+
+    assert.deepStrictEqual(h.percentHistory(), [100]);
+    assert.strictEqual(h.lastMenu().label, "Update Ready");
+    assert.strictEqual(h.lastMenu().enabled, true);
+  });
+
+  it("leaves the percentage behind on ready and error and ignores progress outside downloading", async () => {
+    const h = progressFixture({ availableResult: () => new Promise(() => {}) });
+    await h.updater.checkForUpdates({ trigger: "manual", intent: "download" });
+    await h.handlers["update-available"]({ version: "0.5.11" });
+    h.report({ percent: 42 });
+
+    const steps = [
+      ["ready", () => h.handlers["update-downloaded"]({ version: "0.5.11" })],
+      // The snapshot stays on ready while the installer quits the app.
+      ["ready", () => h.updater.getUpdateMenuItem().click()],
+      ["error", () => h.handlers.error(new Error("fixture staging failure"))],
+      ["idle", () => h.updater.clearUpdateError()],
+      // The prompt stays open; only the synchronous part up to its first await matters here.
+      ["available", () => { h.handlers["update-available"]({ version: "0.5.12" }); }],
+    ];
+    for (const [state, step] of steps) {
+      await step();
+      assert.strictEqual(h.updater.getUpdateCheckSnapshot().state, state);
+      assert.ok(!String(h.lastMenu().label).includes("%"), `${state} menu label must not keep a percentage`);
+      const snapshot = h.updater.getUpdateCheckSnapshot();
+      const before = h.activity();
+
+      h.advance(1_000);
+      h.report({ percent: 55 });
+
+      assert.deepStrictEqual(h.activity(), before, state);
+      assert.deepStrictEqual(h.updater.getUpdateCheckSnapshot(), snapshot, state);
+    }
+  });
+
+  it("starts a fresh throttle window when the same version downloads again after an error", async () => {
+    const h = progressFixture();
+    await startDownload(h);
+    h.report({ percent: 42 });
+    await h.handlers.error(new Error("fixture download failure"));
+    assert.strictEqual(h.updater.getUpdateCheckSnapshot().state, "error");
+
+    await startDownload(h);
+    h.advance(10);
+    h.report({ percent: 0 });
+
+    assert.strictEqual(h.updater.getUpdateCheckSnapshot().percent, 0);
+    assert.strictEqual(h.lastMenu().label, "Downloading Update… 0%");
+  });
+
+  it("rebuilds the tray menu after a download error so it is clickable and has no percentage", async () => {
+    const h = progressFixture();
+    await startDownload(h);
+    h.report({ percent: 42 });
+    assert.strictEqual(h.lastMenu().enabled, false);
+
+    await h.handlers.error(new Error("fixture download failure"));
+
+    assert.strictEqual(h.updater.getUpdateCheckSnapshot().state, "error");
+    assert.ok(!String(h.lastMenu().label).includes("%"));
+    assert.strictEqual(h.lastMenu().enabled, true);
+  });
+
+  it("rebuilds the tray menu after a manual update check fails", async () => {
+    const offline = (options, callback) => ({
+      on(event, handler) {
+        if (event === "error") handler(Object.assign(new Error("fixture offline"), { code: "ENETDOWN" }));
+        return this;
+      },
+      setTimeout() {},
+    });
+    const h = progressFixture({ deps: { httpsGetImpl: offline } });
+
+    await h.updater.checkForUpdates(true);
+
+    assert.strictEqual(h.updater.getUpdateCheckSnapshot().state, "error");
+    assert.strictEqual(h.lastMenu().label, "Check for Updates");
+    assert.strictEqual(h.lastMenu().enabled, true);
+  });
+
+  const backgroundCheckFailures = [
+    ["the release lookup fails", () => {
+      const offline = (options, callback) => ({
+        on(event, handler) {
+          if (event === "error") handler(Object.assign(new Error("fixture offline"), { code: "ENETDOWN" }));
+          return this;
+        },
+        setTimeout() {},
+      });
+      return progressFixture({ deps: { httpsGetImpl: offline } });
+    }],
+    ["the updater is unavailable", () => progressFixture({
+      deps: { autoUpdaterFactory: () => null },
+    })],
+    ["the updater throws", () => progressFixture({
+      autoUpdater: { checkForUpdates: () => Promise.reject(new Error("fixture updater failure")) },
+    })],
+    ["the source checkout cannot be read", () => progressFixture({
+      deps: {
+        app: { isPackaged: false, getVersion: () => "0.5.10", relaunch() {}, exit() {} },
+        fsImpl: { statSync: () => ({ isDirectory: () => true }) },
+        execFileImpl: (_command, _args, _options, callback) => {
+          process.nextTick(() => callback(new Error("fixture git failure")));
+        },
+      },
+    })],
+  ];
+
+  for (const [cause, createHarness] of backgroundCheckFailures) {
+    it(`rebuilds the tray menu after a background update check fails because ${cause}`, async () => {
+      const h = createHarness();
+
+      await h.updater.checkForUpdates(false);
+
+      assert.strictEqual(h.updater.getUpdateCheckSnapshot().state, "error");
+      assert.ok(h.everyMenuLabel().includes("Checking for Updates..."), "the check must have built a checking menu first");
+      assert.notStrictEqual(h.lastMenu().label, "Checking for Updates...");
+      assert.strictEqual(h.lastMenu().enabled, true);
+    });
+  }
+
+  it("rebuilds the tray menu after an installer failure and lets a click reopen the ready prompt", async () => {
+    const h = progressFixture({
+      autoUpdater: {
+        quitAndInstall() { throw new Error("fixture temporary install failure"); },
+      },
+    });
+    await h.handlers["update-downloaded"]({ version: "0.5.11" });
+    const lookupsBefore = h.lookups.release;
+
+    await h.updater.getUpdateMenuItem().click();
+
+    assert.strictEqual(h.updater.getUpdateCheckSnapshot().state, "error");
+    assert.notStrictEqual(h.lastMenu().label, "Update Ready");
+    assert.strictEqual(h.lastMenu().enabled, true);
+
+    const bubblesBefore = h.bubbles.length;
+    await h.updater.getUpdateMenuItem().click();
+    assert.ok(h.bubbles.slice(bubblesBefore).some((bubble) => bubble.mode === "ready"));
+    assert.strictEqual(h.lookups.release, lookupsBefore);
+  });
+
+  it("returns the current percentage when a manual check arrives during a download", async () => {
+    const h = progressFixture();
+    await startDownload(h);
+    h.report({ percent: 42 });
+    const before = h.activity();
+    const lookupsBefore = h.lookups.release;
+
+    const snapshot = await h.updater.checkForUpdates(true);
+
+    assert.deepStrictEqual(snapshot, { state: "downloading", version: "0.5.11", percent: 42 });
+    assert.deepStrictEqual(h.activity(), before);
+    assert.strictEqual(h.lookups.release, lookupsBefore);
+  });
+
+  it("registers the download-progress listener before the first download starts", async () => {
+    const h = progressFixture();
+
+    await startDownload(h);
+
+    assert.ok(
+      h.registrationOrder.indexOf("on:download-progress") < h.registrationOrder.indexOf("downloadUpdate"),
+      "electron-updater only reports progress when a listener exists when the download begins"
+    );
+    h.report({ percent: 42 });
+    assert.strictEqual(h.updater.getUpdateCheckSnapshot().percent, 42);
+  });
+
+  it("keeps the git-mode menu label unchanged while a source update runs", async () => {
+    const builtMenus = [];
+    const bubbles = [];
+    const stdoutByArgs = new Map([
+      ["rev-parse --abbrev-ref HEAD", "main"],
+      ["fetch origin main", ""],
+      ["rev-parse HEAD", "aaaaaaaa"],
+      ["rev-parse origin/main", "bbbbbbbb"],
+      ["show origin/main:package.json", JSON.stringify({ version: "0.5.11" })],
+      ["status --porcelain", ""],
+    ]);
+    let updater;
+    updater = initUpdater(makeCtx({
+      t: (key) => (key === "updating" ? "Updating…" : key),
+      rebuildAllMenus: () => {
+        builtMenus.push({ state: updater.getUpdateCheckSnapshot().state, item: updater.getUpdateMenuItem() });
+      },
+      showUpdateBubble: async (payload) => {
+        bubbles.push(payload);
+        if (payload.mode === "available") return "primary";
+        return payload.defaultAction || null;
+      },
+    }), makeDeps({
+      app: { isPackaged: false, getVersion: () => "0.5.10", relaunch() {}, exit() {} },
+      fsImpl: { statSync: () => ({ isDirectory: () => true }) },
+      execFileImpl: (_command, args, _options, callback) => {
+        const key = args.join(" ");
+        process.nextTick(() => {
+          if (key === "pull origin main") callback(new Error("fixture pull failure"));
+          else callback(null, stdoutByArgs.get(key) || "");
+        });
+      },
+    }));
+
+    await updater.checkForUpdates(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const downloading = builtMenus.find((entry) => entry.state === "downloading");
+    assert.ok(downloading);
+    assert.strictEqual(downloading.item.label, "Updating…");
+    assert.ok(builtMenus.every((entry) => entry.item.label !== "Preparing Update…"));
+    assert.strictEqual(bubbles.at(-1).mode, "error");
+    assert.ok(!("progress" in bubbles.find((bubble) => bubble.mode === "downloading")));
+  });
+});
+
+it("normalizes download progress into a clamped integer percentage", () => {
+  const normalize = initUpdater.__test.normalizeDownloadPercent;
+
+  assert.strictEqual(normalize({ percent: 0, transferred: 50, total: 100 }), 0);
+  assert.strictEqual(normalize({ percent: 42.9 }), 42);
+  assert.strictEqual(normalize({ transferred: 42, total: 100 }), 42);
+  assert.strictEqual(normalize({ transferred: 1, total: 3 }), 33);
+  assert.strictEqual(normalize({ percent: -5 }), 0);
+  assert.strictEqual(normalize({ percent: 140 }), 100);
+  assert.strictEqual(normalize({ transferred: 300, total: 200 }), 100);
+
+  for (const progress of [
+    null,
+    undefined,
+    "42",
+    42,
+    {},
+    { percent: "42" },
+    { percent: NaN },
+    { percent: Infinity },
+    { percent: null },
+    { transferred: "42", total: 100 },
+    { transferred: 42 },
+    { transferred: 42, total: 0 },
+    { transferred: 42, total: -100 },
+    { transferred: -1, total: 100 },
+    { transferred: NaN, total: 100 },
+    { transferred: 42, total: Infinity },
+  ]) {
+    assert.strictEqual(normalize(progress), null, JSON.stringify(progress) || String(progress));
+  }
+});
+
 describe("updater Windows ARM64 migration helpers", () => {
   beforeEach(() => {
     mock.restoreAll();
