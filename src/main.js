@@ -200,6 +200,7 @@ const createAgentRuntimeMain = require("./agent-runtime-main");
 const { loadCodexProfiles } = require("./codex-profiles");
 const createFloatingWindowRuntime = require("./floating-window-runtime");
 const createPetWindowRuntime = require("./pet-window-runtime");
+const { createWinDragWatchdog } = require("./win-drag-watchdog");
 const { createRendererConfigChannel } = require("./renderer-config-channel");
 const { collectRequiredAssetFiles } = require("./theme-schema");
 const { describeGeometrySync } = require("./pet-accessory-state");
@@ -1209,13 +1210,14 @@ const petWindowRuntime = createPetWindowRuntime({
   // display, manual hide) funnels through releaseStrandedDragLock and hence
   // through this hook: one full cross-process cleanup instead of each caller
   // reimplementing it.
-  onStrandedDragLockReleased: () => {
+  onStrandedDragLockReleased: (dragId) => {
+    dragWatchdog.disarm();
     idlePaused = false;
     mouseOverPet = false;
     // An alive renderer with a phantom capture (its isDragging still true
     // because the closing event was swallowed) drops it through the normal
     // stop path, so gesture state, drag reaction and the input gate unwind.
-    sendToHitWin("force-drag-release");
+    sendToHitWin("force-drag-release", dragId);
   },
   screen,
   isWin,
@@ -1289,6 +1291,13 @@ const petWindowRuntime = createPetWindowRuntime({
   // whichever of its own three transition-end points comes next.
   notifyMiniTopologyChangedDuringTransition: () => _mini.notifyTopologyChangedDuringTransition(),
   exitMiniMode: () => exitMiniMode(),
+});
+
+const dragWatchdog = createWinDragWatchdog({
+  isWin,
+  onStrandedRelease: (dragId) => {
+    if (petWindowRuntime.releaseStrandedDragLock(dragId)) petWindowRuntime.syncHitWin();
+  },
 });
 
 function getObjRect(bounds) {
@@ -2975,6 +2984,7 @@ const _tickCtx = {
   getObjRect,
   getHitRectScreen,
   getAssetPointerPayload,
+  tickDragWatchdog: () => dragWatchdog.tick(),
   // Never drag, menus or hover; null → use the regular cursor query.
   getVisualCursorPoint: _kwinCursor ? () => _kwinCursor.getPoint() : null,
   get roam() { return _roam; },
@@ -5758,6 +5768,7 @@ function createWindow() {
     },
     onRenderProcessGone: (details, ownedHitWin) => {
       safeConsoleError("hitWin renderer crashed:", details.reason);
+      dragWatchdog.disarm();
       petWindowRuntime.setDragLocked(false);
       petWindowRuntime.clearDragSnapshot();
       idlePaused = false;
@@ -5814,8 +5825,16 @@ function createWindow() {
       if (value) {
         _mini.cancelPendingMiniPeek(true);
         topmostRuntime.raisePetWindows();
+      } else {
+        dragWatchdog.disarm();
       }
       petWindowRuntime.setDragLocked(value);
+    },
+    onDragWatchdogStart: (drag) => dragWatchdog.onDragStart(drag),
+    onDragWatchdogMove: () => dragWatchdog.onDragMove(),
+    onDragWatchdogEnd: () => dragWatchdog.disarm(),
+    onDragLockAcquired: () => {
+      if (_tick && typeof _tick.scheduleSoon === "function") _tick.scheduleSoon(50);
     },
     setMouseOverPet: (value) => { mouseOverPet = !!value; },
     cancelRoam: () => _roam.cancelRoam(),

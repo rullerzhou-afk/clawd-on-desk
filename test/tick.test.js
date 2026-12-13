@@ -747,6 +747,49 @@ describe("tick adaptive polling", () => {
     ctx = null;
   });
 
+  it("ticks the drag watchdog while cursor polling is skipped in working state", () => {
+    const theme = cloneTheme(_defaultTheme);
+    let watchdogTicks = 0;
+
+    ctx = makeCtx(theme, statesSeen);
+    ctx.currentState = "working";
+    ctx.dragLocked = true;
+    ctx.tickDragWatchdog = () => { watchdogTicks++; };
+    tickApi = loader.initTick(ctx);
+    tickApi.startMainTick();
+    mock.timers.tick(1);
+
+    assert.equal(watchdogTicks, 1);
+    assert.equal(cursorCalls, 0, "the watchdog must not require a cursor poll");
+  });
+
+  it("scheduleSoon(50) pulls a delayed background tick forward when drag-lock(true) arrives", () => {
+    const theme = cloneTheme(_defaultTheme);
+    let watchdogTicks = 0;
+    let dragLocked = false;
+
+    ctx = makeCtx(theme, statesSeen);
+    ctx.currentState = "working";
+    Object.defineProperty(ctx, "dragLocked", {
+      get() { return dragLocked; },
+      set(value) {
+        dragLocked = !!value;
+        if (dragLocked) tickApi.scheduleSoon(50);
+      },
+      configurable: true,
+    });
+    ctx.tickDragWatchdog = () => { watchdogTicks++; };
+    tickApi = loader.initTick(ctx);
+    tickApi.startMainTick();
+    mock.timers.tick(1);
+
+    ctx.dragLocked = true;
+    mock.timers.tick(49);
+    assert.equal(watchdogTicks, 0);
+    mock.timers.tick(1);
+    assert.equal(watchdogTicks, 1);
+  });
+
   it("backs off idle cursor polling below the old fixed 20Hz rate", () => {
     const theme = cloneTheme(_defaultTheme);
 

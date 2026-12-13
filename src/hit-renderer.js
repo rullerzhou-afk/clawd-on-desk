@@ -36,6 +36,11 @@ window.hitAPI.onStateSync((data) => {
 // --- Drag state ---
 let isDragging = false;
 let didDrag = false;
+let nextDragId = 0;
+let activeDragId = null;
+let activeDragPointerId = null;
+let suppressedClickPointerId = null;
+let suppressLateClick = false;
 let mouseDownX, mouseDownY;
 let lastDragClientX;
 let dragReactionDirection = null;
@@ -88,15 +93,20 @@ function clearQueuedDragMove() {
 // --- Pointer handlers ---
 area.addEventListener("pointerdown", (e) => {
   if (e.button === 0) {
+    suppressLateClick = false;
+    suppressedClickPointerId = null;
     if (miniMode) { didDrag = false; return; }
     area.setPointerCapture(e.pointerId);
     isDragging = true;
     didDrag = false;
+    const dragId = ++nextDragId;
+    activeDragId = dragId;
+    activeDragPointerId = e.pointerId;
     mouseDownX = e.clientX;
     mouseDownY = e.clientY;
     lastDragClientX = e.clientX;
     dragReactionDirection = null;
-    window.hitAPI.dragLock(true);
+    window.hitAPI.dragLock(true, e.pointerType, dragId);
     area.classList.add("dragging");
   }
 });
@@ -133,11 +143,20 @@ document.addEventListener("pointermove", (e) => {
 // Only the pointerup is an intentional release, which may throw the pet when
 // gravity is on; the context menu, lost capture or focus and the other paths
 // here interrupt the drag, and the pet just drops.
-function stopDrag(intentional = false) {
+function stopDrag(intentional = false, options = {}) {
   if (!isDragging) return;
+  const cancelledPointerId = activeDragPointerId;
+  const releasedId = activeDragId;
+  const hadMoved = didDrag;
   clearQueuedDragMove();
   isDragging = false;
-  window.hitAPI.dragLock(false);
+  activeDragId = null;
+  activeDragPointerId = null;
+  if (options.swallowLateClick === true && !hadMoved) {
+    suppressLateClick = true;
+    suppressedClickPointerId = cancelledPointerId;
+  }
+  window.hitAPI.dragLock(false, undefined, releasedId);
   area.classList.remove("dragging");
   if (didDrag) {
     window.hitAPI.dragEnd(intentional === true);
@@ -151,6 +170,17 @@ function stopDrag(intentional = false) {
 
 document.addEventListener("pointerup", (e) => {
   if (e.button !== 0) return;
+  if (
+    !isDragging
+    && suppressLateClick
+    && (e.pointerId === undefined || suppressedClickPointerId === undefined || e.pointerId === suppressedClickPointerId)
+  ) {
+    suppressLateClick = false;
+    suppressedClickPointerId = null;
+    return;
+  }
+  suppressLateClick = false;
+  suppressedClickPointerId = null;
   const wasDrag = didDrag;
   stopDrag(true);
   if (wasDrag) return;
@@ -183,8 +213,10 @@ window.addEventListener("blur", () => stopDrag());
 // primary display / send to display / hide show). If this renderer is alive
 // and still holding a phantom capture, drop it through the normal stop path
 // so gesture state, drag reaction and the input gate all unwind together.
-window.hitAPI.onForceDragRelease(() => {
-  if (isDragging) stopDrag();
+window.hitAPI.onForceDragRelease((releaseDragId) => {
+  if (!isDragging) return;
+  if (releaseDragId != null && releaseDragId !== activeDragId) return;
+  stopDrag(false, { swallowLateClick: true });
 });
 
 // --- Click reaction logic (2-click = poke, 4-click = flail) ---

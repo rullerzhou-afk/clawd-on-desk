@@ -56,7 +56,7 @@ function createHarness({ isMac = false, sendState = {} } = {}) {
       } },
       hitAPI: {
         onThemeConfig: (cb) => { apiHandlers.themeConfig = cb; },
-        dragLock: (v) => apiCalls.push(["dragLock", v]),
+        dragLock: (...args) => apiCalls.push(["dragLock", ...args]),
         dragMove: () => apiCalls.push(["dragMove"]),
         dragEnd: (intentional) => apiCalls.push(["dragEnd", intentional]),
         showContextMenu: () => apiCalls.push(["showContextMenu"]),
@@ -100,13 +100,27 @@ function createHarness({ isMac = false, sendState = {} } = {}) {
     apiHandlers.stateSync({ currentState: "idle", miniMode: false, dndEnabled: false });
   }
 
-  function pointerup({ button = 0, ctrlKey = false, metaKey = false, clientX = 100 } = {}) {
-    fakeDocument._dispatch("pointerup", { button, ctrlKey, metaKey, clientX });
+  function pointerup(options = {}) {
+    fakeDocument._dispatch("pointerup", {
+      button: 0,
+      pointerId: 1,
+      ctrlKey: false,
+      metaKey: false,
+      clientX: 100,
+      ...options,
+    });
   }
 
-  function pointerdown({ button = 0, pointerId = 1, clientX = 100, clientY = 100 } = {}) {
+  function pointerdown(options = {}) {
     const cb = area.listeners.get("pointerdown");
-    if (cb) cb({ button, pointerId, clientX, clientY });
+    if (cb) cb({
+      button: 0,
+      pointerId: 1,
+      pointerType: "mouse",
+      clientX: 100,
+      clientY: 100,
+      ...options,
+    });
   }
 
   function pointermove({ clientX = 100, clientY = 100, buttons = 1 } = {}) {
@@ -494,6 +508,60 @@ describe("hit-renderer stranded drag release", () => {
       [true, false],
     );
   });
+
+  it("force-drag-release only releases the matching per-drag ID", () => {
+    const h = createHarness();
+    h.pointerdown({});
+    h.apiHandlers.forceDragRelease(1);
+
+    assert.deepStrictEqual(
+      h.apiCalls.filter((c) => c[0] === "dragLock").map((c) => c[1]),
+      [true, false],
+    );
+  });
+
+  it("force-drag-release ignores a stale mismatched drag ID", () => {
+    const h = createHarness();
+    h.pointerdown({});
+    h.apiHandlers.forceDragRelease(999);
+
+    assert.deepStrictEqual(
+      h.apiCalls.filter((c) => c[0] === "dragLock").map((c) => c[1]),
+      [true],
+    );
+  });
+
+  it("force-drag-release without an ID preserves legacy user-invoked recovery", () => {
+    const h = createHarness();
+    h.pointerdown({});
+    h.apiHandlers.forceDragRelease(undefined);
+
+    assert.deepStrictEqual(
+      h.apiCalls.filter((c) => c[0] === "dragLock").map((c) => c[1]),
+      [true, false],
+    );
+  });
+
+  for (const { label, downPointerId, latePointerId, ctrlKey } of [
+    { label: "plain click", downPointerId: 7, latePointerId: 7, ctrlKey: false },
+    { label: "Ctrl+click with a missing late pointer ID", downPointerId: 7, latePointerId: undefined, ctrlKey: true },
+    { label: "Ctrl+click with missing pointer IDs", downPointerId: undefined, latePointerId: undefined, ctrlKey: true },
+  ]) {
+    it(`swallows a forced sub-threshold press's late ${label}, then allows the next real click`, () => {
+      const h = createHarness();
+      h.pointerdown({ pointerId: downPointerId });
+      h.apiHandlers.forceDragRelease(1);
+      h.apiCalls.length = 0;
+
+      h.pointerup({ pointerId: latePointerId, ctrlKey });
+      assert.deepStrictEqual(h.apiCalls, [], "the late pointerup must not click or open Dashboard");
+
+      h.pointerdown({ pointerId: 99 });
+      h.pointerup({ pointerId: 99 });
+      assert.strictEqual(h.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+      assert.strictEqual(h.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+    });
+  }
 
   it("does not start a drag in mini mode, so buttons=0 has nothing to release", () => {
     const h = createHarness({ sendState: { currentState: "idle", miniMode: true, dndEnabled: false } });
