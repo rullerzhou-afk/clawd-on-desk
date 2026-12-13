@@ -376,6 +376,7 @@ function createSettingsEffectRouter(options = {}) {
     if (
       "sessionHudEnabled" in changes
       || "sessionHudShowStateLabels" in changes
+      || "sessionHudStateLabelStyle" in changes
       || "sessionHudShowElapsed" in changes
       || "sessionHudShowContextUsage" in changes
       || "sessionHudShowQuota" in changes

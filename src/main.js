@@ -1435,6 +1435,7 @@ let bubbleFollowPreference = _settingsController.get("bubbleFollowPreference");
 let bubbleFixedCorner = _settingsController.get("bubbleFixedCorner");
 let sessionHudEnabled = _settingsController.get("sessionHudEnabled");
 let sessionHudShowStateLabels = _settingsController.get("sessionHudShowStateLabels");
+let sessionHudStateLabelStyle = _settingsController.get("sessionHudStateLabelStyle");
 let sessionHudShowElapsed = _settingsController.get("sessionHudShowElapsed");
 let sessionHudShowContextUsage = _settingsController.get("sessionHudShowContextUsage");
 let sessionHudShowQuota = _settingsController.get("sessionHudShowQuota");
@@ -3282,6 +3283,7 @@ const _sessionHud = require("./session-hud")({
   get petHidden() { return petWindowRuntime.isPetEffectivelyHidden(); },
   get sessionHudEnabled() { return sessionHudEnabled; },
   get sessionHudShowStateLabels() { return sessionHudShowStateLabels; },
+  get sessionHudStateLabelStyle() { return sessionHudStateLabelStyle; },
   get sessionHudShowElapsed() { return sessionHudShowElapsed; },
   get sessionHudShowContextUsage() { return sessionHudShowContextUsage; },
   get sessionHudShowQuota() { return sessionHudShowQuota; },
@@ -5129,6 +5131,7 @@ const SETTINGS_MIRROR_SETTERS = {
   bubbleFixedCorner: (v) => { bubbleFixedCorner = v; },
   sessionHudEnabled: (v) => { sessionHudEnabled = v; },
   sessionHudShowStateLabels: (v) => { sessionHudShowStateLabels = v; },
+  sessionHudStateLabelStyle: (v) => { sessionHudStateLabelStyle = v; },
   sessionHudShowElapsed: (v) => { sessionHudShowElapsed = v; },
   sessionHudShowContextUsage: (v) => { sessionHudShowContextUsage = v; },
   sessionHudShowQuota: (v) => { sessionHudShowQuota = v; },

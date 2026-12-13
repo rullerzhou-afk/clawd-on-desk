@@ -197,6 +197,7 @@ const SCHEMA = {
   },
   sessionHudEnabled: { type: "boolean", default: true },
   sessionHudShowStateLabels: { type: "boolean", default: true },
+  sessionHudStateLabelStyle: { type: "string", default: "classic", enum: ["classic", "text", "dot-text"] },
   sessionHudShowElapsed: { type: "boolean", default: false },
   sessionHudShowContextUsage: { type: "boolean", default: true },
   // Display-only and opt-in: completed ordinary ephemeral side chats are also
