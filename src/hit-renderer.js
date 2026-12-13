@@ -39,8 +39,8 @@ let didDrag = false;
 let nextDragId = 0;
 let activeDragId = null;
 let activeDragPointerId = null;
-let suppressedClickPointerId = null;
-let suppressLateClick = false;
+const suppressedClickPointerIds = new Set();
+let suppressLegacyLateClick = false;
 let mouseDownX, mouseDownY;
 let lastDragClientX;
 let dragReactionDirection = null;
@@ -90,12 +90,21 @@ function clearQueuedDragMove() {
   dragMoveRAF = null;
 }
 
+function isForeignDragPointer(event) {
+  return isDragging
+    && event != null
+    && event.pointerId != null
+    && activeDragPointerId != null
+    && event.pointerId !== activeDragPointerId;
+}
+
 // --- Pointer handlers ---
 area.addEventListener("pointerdown", (e) => {
   if (e.button === 0) {
+    if (e.isPrimary === false) return;
     if (isDragging) stopDrag(false);
-    suppressLateClick = false;
-    suppressedClickPointerId = null;
+    if (e.pointerId != null) suppressedClickPointerIds.delete(e.pointerId);
+    suppressLegacyLateClick = false;
     if (miniMode) { didDrag = false; return; }
     area.setPointerCapture(e.pointerId);
     isDragging = true;
@@ -114,7 +123,7 @@ area.addEventListener("pointerdown", (e) => {
 
 document.addEventListener("pointermove", (e) => {
   if (isDragging) {
-    if (e && e.pointerId != null && activeDragPointerId != null && e.pointerId !== activeDragPointerId) return;
+    if (isForeignDragPointer(e)) return;
     // A swallowed pointerup (UAC secure desktop, RDP reconnect, fullscreen
     // transition) leaves isDragging and the main-process drag lock stranded
     // while hover moves keep flowing. The first move with no pressed button
@@ -155,8 +164,14 @@ function stopDrag(intentional = false) {
   activeDragId = null;
   activeDragPointerId = null;
   if (!intentional && !hadMoved) {
-    suppressLateClick = true;
-    suppressedClickPointerId = cancelledPointerId;
+    if (cancelledPointerId != null) {
+      if (suppressedClickPointerIds.size >= 16) {
+        suppressedClickPointerIds.delete(suppressedClickPointerIds.values().next().value);
+      }
+      suppressedClickPointerIds.add(cancelledPointerId);
+    } else {
+      suppressLegacyLateClick = true;
+    }
   }
   window.hitAPI.dragLock(false, undefined, releasedId);
   area.classList.remove("dragging");
@@ -171,19 +186,25 @@ function stopDrag(intentional = false) {
 }
 
 document.addEventListener("pointerup", (e) => {
-  if (e.button !== 0) return;
-  if (isDragging && e && e.pointerId != null && activeDragPointerId != null && e.pointerId !== activeDragPointerId) return;
-  if (
-    !isDragging
-    && suppressLateClick
-    && (e.pointerId === undefined || suppressedClickPointerId === undefined || e.pointerId === suppressedClickPointerId)
-  ) {
-    suppressLateClick = false;
-    suppressedClickPointerId = null;
+  if (e.button !== 0 || e.isPrimary === false) return;
+  if (isForeignDragPointer(e)) {
+    if (e.pointerId != null) suppressedClickPointerIds.delete(e.pointerId);
     return;
   }
-  suppressLateClick = false;
-  suppressedClickPointerId = null;
+  if (!isDragging) {
+    if (e.pointerId != null && suppressedClickPointerIds.has(e.pointerId)) {
+      suppressedClickPointerIds.delete(e.pointerId);
+      return;
+    }
+    if (suppressLegacyLateClick) {
+      suppressLegacyLateClick = false;
+      return;
+    }
+    if (e.pointerId == null && suppressedClickPointerIds.size > 0) {
+      suppressedClickPointerIds.delete(suppressedClickPointerIds.values().next().value);
+      return;
+    }
+  }
   const wasDrag = didDrag;
   stopDrag(true);
   if (wasDrag) return;
@@ -209,11 +230,11 @@ document.addEventListener("pointerup", (e) => {
 });
 
 area.addEventListener("pointercancel", (e) => {
-  if (isDragging && e && e.pointerId != null && activeDragPointerId != null && e.pointerId !== activeDragPointerId) return;
+  if (isForeignDragPointer(e)) return;
   stopDrag();
 });
 area.addEventListener("lostpointercapture", (e) => {
-  if (isDragging && e && e.pointerId != null && activeDragPointerId != null && e.pointerId !== activeDragPointerId) return;
+  if (isForeignDragPointer(e)) return;
   if (isDragging) stopDrag();
 });
 window.addEventListener("blur", () => stopDrag());

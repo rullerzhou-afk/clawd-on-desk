@@ -563,6 +563,52 @@ describe("hit-renderer stranded drag release", () => {
     });
   }
 
+  for (const [interruption, interrupt] of [
+    ["force-drag-release", (h) => h.apiHandlers.forceDragRelease(1)],
+    ["buttons=0", (h) => h.pointermove({ pointerId: 1, buttons: 0 })],
+  ]) {
+    it(`swallows cancelled mouse A's late Ctrl+pointerup after touch B finishes first (${interruption})`, () => {
+      const h = createHarness();
+      h.pointerdown({ pointerId: 1, pointerType: "mouse", isPrimary: true });
+      interrupt(h);
+      h.pointerdown({ pointerId: 2, pointerType: "touch", isPrimary: true, clientX: 200, clientY: 200 });
+      h.pointerup({ pointerId: 2, isPrimary: true, clientX: 200 });
+      assert.strictEqual(h.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+      assert.strictEqual(h.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+      h.fireTimer((t) => t.ms === 400);
+      h.apiCalls.length = 0;
+
+      h.pointerup({ pointerId: 1, isPrimary: true, ctrlKey: true });
+      assert.deepStrictEqual(h.apiCalls, []);
+
+      h.pointerdown({ pointerId: 1, pointerType: "mouse", isPrimary: true });
+      h.pointerup({ pointerId: 1, isPrimary: true });
+      assert.strictEqual(h.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+      assert.strictEqual(h.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+    });
+  }
+
+  it("ignores secondary touch pointers without interrupting the primary drag", () => {
+    const h = createHarness();
+    h.pointerdown({ pointerId: 2, pointerType: "touch", isPrimary: true });
+    h.pointermove({ pointerId: 2, clientX: 120, clientY: 100, buttons: 1 });
+    h.apiCalls.length = 0;
+
+    for (const ctrlKey of [false, true]) {
+      h.pointerdown({ pointerId: 3, pointerType: "touch", isPrimary: false, clientX: 140 });
+      h.pointerup({ pointerId: 3, isPrimary: false, ctrlKey, clientX: 140 });
+    }
+
+    assert.deepStrictEqual(h.apiCalls, []);
+
+    h.pointerup({ pointerId: 2, isPrimary: true, clientX: 120 });
+    assert.deepStrictEqual(h.apiCalls, [
+      ["dragLock", false, undefined, 1],
+      ["dragEnd", true],
+      ["endDragReaction"],
+    ]);
+  });
+
   it("finishes drag A before press B when force-drag-release(A) is delayed", () => {
     const h = createHarness();
     h.pointerdown({ pointerId: 1 });
