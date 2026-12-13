@@ -113,6 +113,7 @@ const PET_TINT_FILTER_TOKEN_RE =
 let tc = window.themeConfig || {};
 
 function initWithConfig(cfg) {
+  warmRasterImages.clear();
   tc = cfg || {};
   _viewBox = tc.viewBox || { x: -15, y: -25, width: 45, height: 45 };
   _layout = tc.layout || null;
@@ -596,6 +597,9 @@ let _miniViewBox = null;
 let _fileViewBoxes = {};
 let _dragSvg;
 let _dragSvgs;
+const warmRasterImages = new Map();
+const MAX_WARM_RASTERS = 12;
+const DRAG_RASTER_WAIT_MS = 64;
 let isDragReacting = false;
 let currentDragSvg = null;
 let currentDragDirection = null;
@@ -2764,11 +2768,33 @@ function cancelPendingSwap(reason = "superseded", options = {}) {
   return true;
 }
 
+// Keep a small pool of decoded local textures shared by a theme's poses.
+// Retain standalone images, never an old SVG document. A warm entry is not
+// proof that a new SVG layer loaded: check each document independently.
+function warmSharedRaster(objectEl, href) {
+  if (!_dragSvg || isDragReacting || typeof window.Image !== "function") return;
+  if (warmRasterImages.size >= MAX_WARM_RASTERS || !/^(?:[\w-]+\/)*[\w.-]+\.(?:png|webp)$/i.test(href)) return;
+  try {
+    const url = new URL(href, objectEl.data);
+    if (url.protocol !== "file:" || url.host || warmRasterImages.has(url.href)) return;
+    const image = new window.Image();
+    image.fetchPriority = "low";
+    image.src = url.href;
+    image.decode().catch(() => {
+      if (warmRasterImages.get(url.href) === image) warmRasterImages.delete(url.href);
+    });
+    warmRasterImages.set(url.href, image);
+  } catch { /* Warming is optional. */ }
+}
+
+function isLiveRasterObject(objectEl) {
+  return objectEl.isConnected && (objectEl === clawdEl || objectEl === pendingNext);
+}
+
 // A loaded SVG can still paint a broken-image icon above its vector fallback.
-// Inspect only the current document's own raster elements, without fetching
-// another copy or delaying the swap for image decoding.
-function guardSvgRasterLayers(objectEl, attempt = 0) {
-  if (objectEl !== clawdEl || !objectEl.isConnected) return;
+// Only drag swaps collect promises for a short, bounded pre-paint wait.
+function guardSvgRasterLayers(objectEl, attempt = 0, pending = null) {
+  if (!isLiveRasterObject(objectEl)) return;
   let root;
   try {
     root = objectEl.contentDocument?.documentElement;
@@ -2787,7 +2813,7 @@ function guardSvgRasterLayers(objectEl, attempt = 0) {
     const href = source();
     if (!href || /^(?:#|data:)/i.test(href) || !/\.(?:png|webp)(?:[?#]|$)/i.test(href)) continue;
     const current = () => {
-      if (objectEl !== clawdEl || !objectEl.isConnected || !image.isConnected) return false;
+      if (!isLiveRasterObject(objectEl) || !image.isConnected) return false;
       try {
         return objectEl.contentDocument?.documentElement === root;
       } catch {
@@ -2822,17 +2848,20 @@ function guardSvgRasterLayers(objectEl, attempt = 0) {
     // sprite stays visible while its decode is pending.
     if (typeof image.decode === "function") {
       const underlay = image.previousElementSibling;
-      if (underlay?.localName === "g"
-        && /(?:^|[\s-])(?:backup|fallback)(?:\s|$)/i.test(underlay.getAttribute("class") || "")) {
-        hide();
-      }
+      const backed = underlay?.localName === "g"
+        && /(?:^|[\s-])(?:backup|fallback)(?:\s|$)/i.test(underlay.getAttribute("class") || "");
+      if (backed) hide();
       const settle = (err) => {
         if (receivedEvent || source() !== href) return;
         if (err?.name === "EncodingError") hide();
-        else restore();
+        else {
+          restore();
+          if (!err && backed && current()) warmSharedRaster(objectEl, href);
+        }
       };
       try {
-        image.decode().then(() => settle(), settle);
+        const decoded = image.decode().then(() => settle(), settle);
+        if (backed && pending) pending.push(decoded);
       } catch (err) {
         settle(err);
       }
@@ -2907,12 +2936,38 @@ function swapToFile(file, state, useObjectChannel, options = {}) {
       next.__clawdSwapCancelled = null;
       if (typeof options.onError === "function") options.onError(reason);
     };
-    next.__clawdSwapCancelled = finishSwapError;
+    let rasterTimer = null;
+    let rastersChecked = false;
+    next.__clawdSwapCancelled = (reason) => {
+      if (rasterTimer !== null) clearTimeout(rasterTimer);
+      rasterTimer = null;
+      finishSwapError(reason);
+    };
 
     const swap = () => {
-      if (pendingNext !== next) return;
+      if (pendingNext !== next || rasterTimer !== null) return;
       const commitState = getPendingSwapState(next, state);
       if (deferSwapUntilAccessorySettles(file, commitState, next, swap)) return;
+      if (!rastersChecked) {
+        rastersChecked = true;
+        const leavingDrag = currentDisplayedSvg && (currentDisplayedSvg === _dragSvg
+          || currentDisplayedSvg === _dragSvgs.left || currentDisplayedSvg === _dragSvgs.right);
+        const pending = leavingDrag || (isDragReacting && currentDragSvg === file) ? [] : null;
+        guardSvgRasterLayers(next, 0, pending);
+        if (pending?.length) {
+          // Keep the previous pose until all backed layers are ready. A slow
+          // decoder must not stall motion or prevent a later state taking over.
+          const resume = () => {
+            if (rasterTimer === null) return;
+            clearTimeout(rasterTimer);
+            rasterTimer = null;
+            swap();
+          };
+          rasterTimer = setTimeout(resume, DRAG_RASTER_WAIT_MS);
+          Promise.allSettled(pending).then(resume);
+          return;
+        }
+      }
       if (swapToken === activeSwapToken) clearSwapVisibilityRescueTimer();
       const fadeInMs = (_transitions[file] && _transitions[file].in) || 0;
       const fadeOutMs = (currentDisplayedSvg && _transitions[currentDisplayedSvg] && _transitions[currentDisplayedSvg].out) || 0;
@@ -2941,7 +2996,6 @@ function swapToFile(file, state, useObjectChannel, options = {}) {
       currentDisplayedSvg = file;
       currentDisplayedState = commitState;
       currentDisplayedAssetUrl = url;
-      guardSvgRasterLayers(next);
       next.style.opacity = "1";
       applyMiniFlip(next, commitState);
       refreshAccessoryLayout();

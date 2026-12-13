@@ -370,6 +370,7 @@ function createRendererHarness(options = {}) {
         ...(options.themeConfig || {}),
       },
       electronAPI,
+      Image: options.Image,
       devicePixelRatio: options.devicePixelRatio ?? 1,
       matchMedia: options.withoutMatchMedia ? undefined : (query) => {
         const mediaQuery = { query, listeners: [] };
@@ -3406,6 +3407,139 @@ describe("raster layers in object-channel SVGs", () => {
     resolve();
     await Promise.resolve();
     assert.equal(pending.style.visibility, "hidden");
+  });
+
+  function dragHarness(extra = {}) {
+    return createRendererHarness({
+      themeConfig: {
+        assetsPath: "file:///themes/example/assets",
+        rendering: { svgChannel: "object" },
+        dragSvg: "drag.svg",
+        dragSvgs: { left: "drag.svg", right: "drag.svg" },
+      },
+      ...extra,
+    });
+  }
+
+  function startDrag(harness, images) {
+    harness.electronHandlers.onStartDragReaction("left");
+    const next = harness.api.pendingNext;
+    const { root } = attachDirectionalSvgDocument(next);
+    for (const image of images) root.appendChild(image);
+    next.listeners.get("load")();
+    return next;
+  }
+
+  it("preloads bounded local backed artwork once per theme and ignores unrelated sources", async () => {
+    const urls = [];
+    const harness = dragHarness({ Image: class {
+      decode() { urls.push(this.src); return Promise.resolve(); }
+    } });
+    const layers = ["media/head.png", "media/head.png", "body.webp", "../other.png",
+      "https://example.invalid/body.png", "//server/path.png", "file:///other.png"].map(src => {
+      const image = backedLayer(() => Promise.resolve());
+      image.setAttribute("href", src);
+      return image;
+    });
+    mount(harness, "idle.svg", layers);
+    await Promise.resolve();
+    assert.deepEqual(urls, ["file:///themes/example/assets/media/head.png", "file:///themes/example/assets/body.webp"]);
+    const more = Array.from({ length: 20 }, (_, i) => {
+      const image = backedLayer(() => Promise.resolve());
+      image.setAttribute("href", "media/part" + i + ".png");
+      return image;
+    });
+    mount(harness, "typing.svg", more);
+    await Promise.resolve();
+    assert.equal(urls.length, 12);
+    harness.api.initWithConfig({ assetsPath: "file:///themes/other/assets", dragSvg: "drag.svg" });
+    mount(harness, "idle.svg", [backedLayer(() => Promise.resolve())]);
+    await Promise.resolve();
+    assert.equal(urls.at(-1), "file:///themes/other/assets/body.png");
+  });
+
+  it("holds the old pose for healthy drag layers and commits the latest direction together", async () => {
+    const harness = dragHarness();
+    const prev = harness.api.clawdEl;
+    let ready;
+    const good = backedLayer(() => new Promise(ok => { ready = ok; }));
+    good.style.visibility = "visible";
+    const other = backedLayer(() => Promise.resolve());
+    const next = startDrag(harness, [good, other]);
+    assert.equal(next.style.opacity, "0");
+    assert.strictEqual(harness.api.clawdEl, prev);
+    harness.electronHandlers.onStartDragReaction("right");
+    ready();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.strictEqual(harness.api.clawdEl, next);
+    assert.equal(next.style.opacity, "1");
+    assert.equal(good.style.visibility, "visible");
+    assert.equal(next.contentDocument.documentElement.getAttribute("data-clawd-drag-direction"), "right");
+    assert.equal(harness.activeTimers().filter(t => t.ms === 64).length, 0);
+  });
+
+  it("bounds a stalled drag decode, keeps the backup, and restores late success", async () => {
+    const harness = dragHarness();
+    let ready;
+    const slow = backedLayer(() => new Promise(ok => { ready = ok; }));
+    slow.style.visibility = "inherit";
+    const next = startDrag(harness, [slow]);
+    assert.equal(drainActiveTimers(harness, timer => timer.ms === 64), 1);
+    assert.strictEqual(harness.api.clawdEl, next);
+    assert.equal(slow.style.visibility, "hidden");
+    ready();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(slow.style.visibility, "inherit");
+  });
+
+  it("keeps the drag visible while the returning working pose decodes", async () => {
+    const harness = dragHarness();
+    const drag = startDrag(harness, [backedLayer(() => Promise.resolve())]);
+    await new Promise(resolve => setImmediate(resolve));
+    harness.electronHandlers.onEndDragReaction();
+    harness.electronHandlers.onStateChange("working", "typing.svg");
+    const working = harness.api.pendingNext;
+    let ready;
+    const body = backedLayer(() => new Promise(ok => { ready = ok; }));
+    body.style.visibility = "visible";
+    attachFakeSvgDocument(working).root.appendChild(body);
+    working.listeners.get("load")();
+    assert.strictEqual(harness.api.clawdEl, drag);
+    assert.equal(working.style.opacity, "0");
+    ready();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.strictEqual(harness.api.clawdEl, working);
+    assert.equal(body.style.visibility, "visible");
+  });
+
+  it("does not commit a discarded drag after a quick release returns to working", async () => {
+    const harness = dragHarness();
+    let ready;
+    const next = startDrag(harness, [backedLayer(() => new Promise(ok => { ready = ok; }))]);
+    assert.strictEqual(harness.api.pendingNext, next);
+    harness.electronHandlers.onEndDragReaction();
+    harness.electronHandlers.onStateChange("working", "typing.svg");
+    const working = harness.api.pendingNext;
+    attachFakeSvgDocument(working);
+    working.listeners.get("load")();
+    ready();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(drainActiveTimers(harness, timer => timer.ms === 64), 0);
+    assert.strictEqual(harness.api.clawdEl, working);
+    assert.equal(next.isConnected, false);
+  });
+
+  it("does not defer plain drag sprites or expose a failed image on a warm cache hit", async () => {
+    const harness = dragHarness();
+    const plain = startDrag(harness, [layer("only.png", () => new Promise(() => {}))]);
+    assert.strictEqual(harness.api.clawdEl, plain);
+    harness.electronHandlers.onEndDragReaction();
+    mount(harness, "idle.svg", [backedLayer(() => Promise.resolve())]);
+    const failed = backedLayer(() => Promise.reject(new DOMException("bad", "EncodingError")));
+    const next = startDrag(harness, [failed]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.strictEqual(harness.api.clawdEl, next);
+    assert.equal(failed.style.visibility, "hidden");
   });
 
   it("handles late image errors on the object timeout path without requiring decode()", () => {
