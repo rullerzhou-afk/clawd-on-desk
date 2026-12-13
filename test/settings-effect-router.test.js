@@ -291,6 +291,14 @@ describe("settings-effect-router", () => {
     ]);
 
     calls.length = 0;
+    emit({ sessionStatusBadgeEnabled: true });
+    assert.deepStrictEqual(calls, [
+      ["updateMirrors", { sessionStatusBadgeEnabled: true }],
+      ["syncSessionHudVisibility"],
+      ["repositionFloatingBubbles"],
+    ]);
+
+    calls.length = 0;
     emit({ sessionHudEnabled: false });
     assert.deepStrictEqual(calls, [
       ["updateMirrors", { sessionHudEnabled: false }],
@@ -302,14 +310,6 @@ describe("settings-effect-router", () => {
     emit({ sessionHudShowStateLabels: false });
     assert.deepStrictEqual(calls, [
       ["updateMirrors", { sessionHudShowStateLabels: false }],
-      ["syncSessionHudVisibility"],
-      ["repositionFloatingBubbles"],
-    ]);
-
-    calls.length = 0;
-    emit({ sessionStatusBadgeEnabled: true });
-    assert.deepStrictEqual(calls, [
-      ["updateMirrors", { sessionStatusBadgeEnabled: true }],
       ["syncSessionHudVisibility"],
       ["repositionFloatingBubbles"],
     ]);
