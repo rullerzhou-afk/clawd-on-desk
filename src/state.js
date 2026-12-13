@@ -503,6 +503,10 @@ function isWakePollState(state) {
   return state === "dozing" || state === "collapsing" || state === "sleeping";
 }
 
+function isMainPetSleeping() {
+  return isWakePollState(currentState);
+}
+
 // ── Kimi CLI permission hold ──
 // Keeps the pet in notification state while Kimi is waiting for user approval.
 const kimiPermissionHolds = new Map();
@@ -3580,8 +3584,10 @@ function updateSession(sessionId, state, event, opts = {}) {
     }
 
     cleanStaleSessions();
-    const displayState = resolveDisplayState();
-    setState(displayState, getSvgOverride(displayState));
+    if (isAgentDisplayedOnMainPet((existing && existing.agentId) || srcAgentId)) {
+      const displayState = resolveDisplayState();
+      setState(displayState, getSvgOverride(displayState));
+    }
     return;
   }
 
@@ -3633,7 +3639,7 @@ function updateSession(sessionId, state, event, opts = {}) {
       && ctx.hasReplyableCompletionMapping(sessionId, endingSession) === true
     ) {
       debugSession(`session-end keep replyable ${describeSession(sessionId, endingSession)}`);
-      if (endedDelegatedChildren) {
+      if (endedDelegatedChildren && isAgentDisplayedOnMainPet((endingSession && endingSession.agentId) || srcAgentId)) {
         const resolved = resolveDisplayState();
         setState(resolved, getSvgOverride(resolved));
       }
@@ -3664,8 +3670,10 @@ function updateSession(sessionId, state, event, opts = {}) {
         return;
       }
     }
-    const displayState = resolveDisplayState();
-    setState(displayState, getSvgOverride(displayState));
+    if (isAgentDisplayedOnMainPet((endingSession && endingSession.agentId) || srcAgentId)) {
+      const displayState = resolveDisplayState();
+      setState(displayState, getSvgOverride(displayState));
+    }
     deferredCueSessions.some(playDeferredCodexCompletionCue);
     return;
   } else if (preservedState) {
@@ -5013,7 +5021,7 @@ return {
   clearSessionsByAgent,
   disposeAllKimiPermissionState,
   deriveSessionBadge,
-  getCurrentState, getDisplayRevision, getCurrentSvg, getCurrentHitBox, resolveHitBoxForSvg, getStartupRecoveryActive, isSettingsPreviewVisual,
+  getCurrentState, isMainPetSleeping, getDisplayRevision, getCurrentSvg, getCurrentHitBox, resolveHitBoxForSvg, getStartupRecoveryActive, isSettingsPreviewVisual,
   sessions, STATE_PRIORITY, ONESHOT_STATES, SLEEP_SEQUENCE,
   get STATE_SVGS() { return STATE_SVGS; },
   get HIT_BOXES() { return HIT_BOXES; },

@@ -4942,7 +4942,7 @@ function startCompanionPets() {
     }),
     getFacts: () => ({ sessions: _state.getCompanionPresentationSessions(), pendingPermissions,
       isNotificationEnabled: id => _runtimeAgentGate.isAgentNotificationHookEnabled(id),
-      quiet: doNotDisturb, mainSleeping: _state.getCurrentState() === "sleeping" }),
+      quiet: doNotDisturb, mainSleeping: _state.isMainPetSleeping() }),
     getWindowOptions: () => ({ hidden: petWindowRuntime.isPetEffectivelyHidden(), alwaysOnTop: getPetAlwaysOnTopEffective(),
       dark: nativeTheme.shouldUseDarkColors, lowPowerIdleMode, allowEdgePinning: allowEdgePinningCached }),
     refreshMain: () => _state.refreshPetPresentation({ ownershipChanged: true }),

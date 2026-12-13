@@ -116,7 +116,7 @@ function stateHarness(t, config, overrides = {}, minDisplay = {}) {
   t.after(() => api.cleanup());
   const read = (pet = "snow") => projectCompanionState(pet, config, {
     sessions: api.getCompanionPresentationSessions(), pendingPermissions: ctx.pendingPermissions,
-    quiet: ctx.doNotDisturb, mainSleeping: api.getCurrentState() === "sleeping",
+    quiet: ctx.doNotDisturb, mainSleeping: api.isMainPetSleeping(),
   }).state;
   return { api, ctx, cues, read };
 }
@@ -171,6 +171,64 @@ test("assigned completions ring and flash once per turn without disturbing the m
   api.updateSession("s", "thinking", "UserPromptSubmit", opts);
   api.updateSession("s", "attention", "Stop", opts);
   assert.deepEqual(cues, ["complete", "flash", "complete", "flash"]);
+});
+
+test("default Clawd natural sleep (dozing to collapsing) sleeps idle companions without sleeping active ones", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  let cursor = { x: 10, y: 10 };
+  const { api, ctx, read } = stateHarness(t, catalog(), {
+    mouseStillSince: Date.now(),
+    getCursorScreenPoint: () => cursor,
+  });
+  assert.equal(api.isMainPetSleeping(), false);
+  assert.equal(read(), "idle");
+
+  api.setState("yawning");
+  assert.equal(api.getCurrentState(), "yawning");
+  assert.equal(api.isMainPetSleeping(), false);
+  assert.equal(read(), "idle");
+
+  t.mock.timers.tick(ctx.theme.timings.yawnDuration);
+  assert.equal(api.getCurrentState(), "dozing");
+  assert.equal(api.isMainPetSleeping(), true);
+  assert.equal(read(), "sleeping");
+
+  // Start wake poll (500ms delay), then cross deepSleepTimeout.
+  // Default Clawd has no collapseDuration, so deep sleep rests at collapsing.
+  t.mock.timers.tick(500);
+  t.mock.timers.tick(ctx.theme.timings.deepSleepTimeout);
+  assert.equal(api.getCurrentState(), "collapsing");
+  t.mock.timers.tick(5000);
+  assert.equal(api.getCurrentState(), "collapsing");
+  assert.equal(api.isMainPetSleeping(), true);
+  assert.equal(read(), "sleeping");
+
+  api.updateSession("s", "working", "UserPromptSubmit", { agentId: "codex" });
+  assert.equal(api.getCurrentState(), "collapsing");
+  assert.equal(read(), "working");
+
+  api.updateSession("s", "attention", "Stop", { agentId: "codex" });
+  assert.equal(api.getCurrentState(), "collapsing");
+  assert.equal(read(), "happy");
+
+  t.mock.timers.tick(5000);
+  assert.equal(api.getCurrentState(), "collapsing");
+  assert.equal(read(), "sleeping");
+
+  api.updateSession("s", "idle", "SessionEnd", { agentId: "codex" });
+  assert.equal(api.getCurrentState(), "collapsing");
+  assert.equal(read(), "sleeping");
+
+  cursor = { x: 25, y: 25 };
+  t.mock.timers.tick(200);
+  assert.equal(api.getCurrentState(), "waking");
+  assert.equal(api.isMainPetSleeping(), false);
+  assert.equal(read(), "idle");
+
+  t.mock.timers.tick(ctx.theme.timings.wakeDuration);
+  assert.equal(api.getCurrentState(), "idle");
+  assert.equal(api.isMainPetSleeping(), false);
+  assert.equal(read(), "idle");
 });
 
 test("companion cues honor DND, disabled one-shots and request-specific mutes", t => {
