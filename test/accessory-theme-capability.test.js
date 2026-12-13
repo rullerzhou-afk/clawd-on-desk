@@ -5,6 +5,8 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 
+const { resolveAccessoryDescriptor } = require("../src/pet-accessory-descriptor");
+const { PET_ACCESSORY_SLOTS } = require("../src/pet-customization-catalog");
 const themeLoader = require("../src/theme-loader");
 const { buildThemeMetadata } = require("../src/theme-metadata");
 const {
@@ -168,6 +170,40 @@ describe("built-in accessory capability contracts", () => {
       /<g class="breathe-anim">[\s\S]*?<rect id="torso"/,
       "the exact target must inherit the visible body's breathing transform"
     );
+  });
+
+  it("keeps the reading idle's thought particles above only the headwear that clears the head", () => {
+    const theme = themeLoader.loadTheme("clawd", { strict: true });
+    const rendererConfig = themeLoader.createThemeContext(theme).getRendererConfig();
+    const file = "clawd-idle-reading.svg";
+    const attachments = rendererConfig.accessoryAttachments;
+    const base = attachments.files[file];
+
+    assert.strictEqual(base.behindPet, undefined);
+    assert.deepStrictEqual(base.staticFrame, { cx: 7.5, baseY: 6.5, width: 16 });
+
+    const behindPetItems = new Set();
+    for (const itemId of PET_ACCESSORY_SLOTS.head.ids) {
+      if (itemId === "none") continue;
+      const { behindPet, ...placement } = resolveAccessoryDescriptor({
+        attachments,
+        slot: "head",
+        itemId,
+        file,
+        state: "idle",
+      });
+      if (behindPet === true) {
+        behindPetItems.add(itemId);
+        assert.deepStrictEqual(placement, base, `${itemId} reading placement`);
+      } else {
+        assert.strictEqual(behindPet, undefined, itemId);
+      }
+    }
+    assert.deepStrictEqual(behindPetItems, new Set(["western-cowboy-hat", "halo"]));
+
+    // Clawd opts in through its head descriptors only.
+    const mouth = rendererConfig.mouthAccessoryAttachments.files[file];
+    assert.strictEqual(mouth && mouth.behindPet, undefined);
   });
 
   it("projects all Cloudling usages including DND and verifies exact dynamic targets", () => {

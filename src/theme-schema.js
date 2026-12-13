@@ -907,10 +907,18 @@ function normalizeAccessoryFileDescriptor(value, viewBox, pathName, errors) {
   }
   hasOnlyKeys(
     value,
-    new Set(["visibility", "staticFrame", "followTarget", "hitBoxPadding"]),
+    new Set(["visibility", "staticFrame", "followTarget", "hitBoxPadding", "behindPet"]),
     pathName,
     errors
   );
+  if (value.behindPet !== undefined && typeof value.behindPet !== "boolean") {
+    errors.push(`${pathName}.behindPet must be a boolean`);
+    return null;
+  }
+  if (value.visibility !== "hidden" && value.behindPet === true && value.staticFrame === undefined) {
+    errors.push(`${pathName}.behindPet requires staticFrame`);
+    return null;
+  }
   if (value.visibility !== undefined) {
     if (value.visibility !== "hidden") {
       errors.push(`${pathName}.visibility must be "hidden"`);
@@ -920,6 +928,7 @@ function normalizeAccessoryFileDescriptor(value, viewBox, pathName, errors) {
       value.staticFrame !== undefined
       || value.followTarget !== undefined
       || value.hitBoxPadding !== undefined
+      || value.behindPet !== undefined
     ) {
       errors.push(`${pathName} hidden descriptors cannot define placement`);
       return null;
@@ -956,6 +965,7 @@ function normalizeAccessoryFileDescriptor(value, viewBox, pathName, errors) {
     staticFrame,
     ...(followTarget ? { followTarget } : {}),
     ...(hitBoxPadding ? { hitBoxPadding } : {}),
+    ...(value.behindPet === true ? { behindPet: true } : {}),
   };
 }
 

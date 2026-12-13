@@ -11,6 +11,7 @@ const { createLinuxX11InputHint } = require("../../src/linux-x11-input-hint");
 const ROUNDS = 200;
 
 app.whenReady().then(() => {
+  console.log("LINUX_X11_INPUT_HINT_READY");
   const errors = [];
   const hint = createLinuxX11InputHint({
     isLinuxX11: true,

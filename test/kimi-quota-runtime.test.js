@@ -33,7 +33,7 @@ function harness(options = {}) {
   let nextId = credential && credential.credentialId === ID_A ? ID_B : ID_A;
   const credentialStore = {
     inspectMetadata: () => credential
-      ? { configured: true, credentialId: credential.credentialId }
+      ? { configured: true, credentialId: credential.credentialId, updatedAt: credential.updatedAt }
       : { configured: false },
     inspect: () => credential
       ? { configured: true, decryptable: true, credentialId: credential.credentialId }
@@ -80,6 +80,7 @@ function harness(options = {}) {
   return {
     runtime,
     commits,
+    credentialStore,
     get clears() { return clears; },
     get credential() { return credential; },
     get binding() { return binding; },
@@ -127,35 +128,61 @@ test("startup clears persisted quota when credentialId does not match", async ()
   assert.equal(h.commits.length, 0);
 });
 
-test("startup reconciles by opaque credential identity without decrypting the key", async () => {
-  let decryptInspections = 0;
-  let binding = { version: 1, lastQuotaCredentialId: ID_A, lastQuotaCapturedAt: 100 };
-  const runtime = createKimiQuotaRuntime({
-    credentialStore: {
-      inspectMetadata: () => ({ configured: true, credentialId: ID_A }),
-      inspect: () => {
-        decryptInspections += 1;
-        return { configured: true, decryptable: true, credentialId: ID_A };
-      },
-    },
-    bindingStore: {
-      read: () => ({ ...binding }),
-      write: (value) => { binding = { ...value }; return binding; },
-    },
-    client: { fetchUsage: async () => response() },
-    getSettingsSnapshot: () => ({
-      kimiQuotaCollectionEnabled: true,
-      agents: { "kimi-cli": { enabled: true } },
-    }),
-    setCollectionEnabled: async () => ({ status: "ok" }),
-    commitLocalKimiQuota: () => ({ accepted: true, persisted: true }),
-    clearLocalKimiQuota: () => ({ cleared: true, persisted: true }),
+test("Kimi status and lifecycle reconcile metadata without decrypting the key", async () => {
+  const h = harness({
+    enabled: true,
+    credential: { apiKey: "sk-old", credentialId: ID_A },
+    binding: { version: 1, lastQuotaCredentialId: ID_A, lastQuotaCapturedAt: 100 },
   });
+  let storageReads = 0;
+  h.credentialStore.inspect = h.credentialStore.load = () => {
+    storageReads++;
+    throw new Error("decrypting read");
+  };
+  assert.deepEqual(await h.runtime.initialize(), { status: "ok", initialized: true });
+  assert.equal(h.binding.lastQuotaCredentialId, ID_A);
+  assert.equal(h.runtime.getStatus().decryptable, true);
+  assert.equal((await h.runtime.onCollectionPreferenceChanged(true)).state, "ready");
+  assert.deepEqual(await h.runtime.disconnect(), { status: "ok", configured: true });
+  assert.equal((await h.runtime.onCollectionPreferenceChanged(false)).state, "configured-disabled");
+  assert.equal(storageReads, 0);
+});
 
-  const result = await runtime.initialize();
-  assert.deepEqual(result, { status: "ok", initialized: true });
-  assert.equal(decryptInspections, 0);
-  assert.equal(binding.lastQuotaCredentialId, ID_A);
+for (const [action, code, state] of [
+  ["refresh", "KIMI_QUOTA_CREDENTIAL_INVALID", "credential-unreadable"],
+  ["reconnect", "KIMI_QUOTA_STORAGE_UNAVAILABLE", "secure-storage-unavailable"],
+]) {
+  test(`Kimi ${action} reports ${state} until a successful credential read`, async () => {
+    const h = harness({ enabled: action === "refresh", credential: { apiKey: "sk-old", credentialId: ID_A } });
+    const load = h.credentialStore.load;
+    h.credentialStore.load = () => { throw Object.assign(new Error("unavailable"), { code }); };
+    assert.equal(h.runtime.getStatus().decryptable, true);
+    assert.equal((await h.runtime[action]()).status, "error");
+    assert.equal(h.runtime.getStatus().decryptable, true);
+    assert.equal(h.runtime.getStatus().state, state);
+    h.credentialStore.load = load;
+    assert.equal((await h.runtime[action]()).status, "ok");
+    assert.equal(h.runtime.getStatus().decryptable, true);
+    assert.equal(h.runtime.getStatus().state, "fresh");
+  });
+}
+
+test("Kimi tracks a response fence decryption failure only for the matching credential", async () => {
+  const h = harness({ enabled: true, credential: { apiKey: "sk-old", credentialId: ID_A } });
+  const load = h.credentialStore.load;
+  let loads = 0;
+  h.credentialStore.load = () => {
+    if (++loads === 2) throw Object.assign(new Error("unavailable"), { code: "KIMI_QUOTA_STORAGE_UNAVAILABLE" });
+    return load();
+  };
+  assert.deepEqual(await h.runtime.refresh(), { status: "error", reason: "credential-unreadable" });
+  assert.equal(h.commits.length, 0);
+  assert.equal(h.runtime.getStatus().decryptable, true);
+  assert.equal(h.runtime.getStatus().state, "secure-storage-unavailable");
+  h.credentialStore.save("sk-replacement");
+  assert.equal(h.runtime.getStatus().decryptable, true);
+  assert.notEqual(h.runtime.getStatus().state, "secure-storage-unavailable");
+  assert.equal(loads, 2);
 });
 
 test("response commit rechecks the canonical enabled gate", async () => {

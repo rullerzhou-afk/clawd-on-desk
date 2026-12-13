@@ -619,3 +619,587 @@ describe("pid-cache sweep — dual prefix v1 + v2 (§5.4)", () => {
     }
   });
 });
+
+describe("Windows snapshot failure backoff (#1432)", () => {
+  const base = 1_700_000_000_000;
+  // Keep fresh fixtures below the stale-age limit even if CI pauses.
+  const freshLockOffsetMs = 60 * 60 * 1000;
+  const lockPath = () => `${pc.snapshotBackoffFilePath(3000)}.lock`;
+
+  function writeLockOwner(pid, createdAt = Date.now() + freshLockOffsetMs) {
+    const token = `${pid}-${createdAt}-abc123`;
+    const ownerPath = path.join(lockPath(), "owner");
+    fs.mkdirSync(lockPath());
+    fs.writeFileSync(ownerPath, token, "utf8");
+    return { ownerPath, token };
+  }
+
+  function mockBackoffWait({ waitElapsedMs, afterOwnerJudgedDead } = {}) {
+    let elapsed = 0;
+    const waits = [];
+    pc.__setBackoffLockHooksForTests({
+      now: () => elapsed,
+      sleep(ms) {
+        waits.push(ms);
+        elapsed += waitElapsedMs ?? ms;
+      },
+      afterOwnerJudgedDead,
+    });
+    return waits;
+  }
+
+  function setLockMtime(dir, offsetMs) {
+    const time = new Date(Date.now() + offsetMs);
+    fs.utimesSync(dir, time, time);
+  }
+
+  function pendingBackoffLocks() {
+    const prefix = `${path.basename(lockPath())}.pending-`;
+    return fs.readdirSync(ISO_DIR).filter((name) => name.startsWith(prefix));
+  }
+
+  afterEach(() => {
+    pc.__setBackoffLockHooksForTests();
+    fs.rmSync(lockPath(), { recursive: true, force: true });
+    fs.rmSync(`${lockPath()}.reclaim`, { recursive: true, force: true });
+    for (const name of pendingBackoffLocks()) {
+      fs.rmSync(path.join(ISO_DIR, name), { recursive: true, force: true });
+    }
+    for (const budget of [3000, 5000, 4000]) {
+      try {
+        fs.unlinkSync(pc.snapshotBackoffFilePath(budget));
+      } catch (err) {
+        if (err?.code !== "ENOENT") throw err;
+      }
+    }
+  });
+
+  it("keys backoff files by positive integer timeout budget and rejects invalid budgets", () => {
+    const p3000 = pc.snapshotBackoffFilePath(3000);
+    const p5000 = pc.snapshotBackoffFilePath(5000);
+    assert.ok(p3000 && p5000);
+    assert.notStrictEqual(p3000, p5000);
+    assert.ok(path.basename(p3000).startsWith(pc.CACHE_PREFIX_SNAPSHOT_BACKOFF));
+    assert.ok(!path.basename(p3000).startsWith(pc.CACHE_PREFIX));
+    assert.ok(!path.basename(p3000).startsWith(pc.CACHE_PREFIX_V2));
+
+    for (const bad of [0, -100, 1.5, NaN, 1e21, Number.MAX_SAFE_INTEGER + 1, "3000", null, undefined]) {
+      assert.strictEqual(pc.snapshotBackoffFilePath(bad), null);
+      assert.strictEqual(pc.writeSnapshotBackoff(bad), false);
+      assert.strictEqual(pc.readSnapshotBackoff(bad), null);
+      assert.doesNotThrow(() => pc.clearSnapshotBackoff(bad));
+    }
+  });
+
+  it("writes a 5s default TTL, never renews on read, and expires at nowMs >= expiresAtMs", () => {
+    const t0 = 1_700_000_000_000;
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: t0 }), true);
+
+    const file = pc.snapshotBackoffFilePath(3000);
+    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.deepStrictEqual(Object.keys(raw).sort(), ["expiresAtMs", "failedAtMs", "timeoutMs", "version"]);
+    assert.strictEqual(raw.version, pc.SNAPSHOT_BACKOFF_VERSION);
+    assert.strictEqual(raw.timeoutMs, 3000);
+    assert.strictEqual(raw.failedAtMs, t0);
+    assert.strictEqual(raw.expiresAtMs, t0 + pc.DEFAULT_SNAPSHOT_BACKOFF_TTL_MS);
+
+    const mtimeBefore = fs.statSync(file).mtimeMs;
+    const hit1 = pc.readSnapshotBackoff(3000, { nowMs: t0 + 2500 });
+    const hit2 = pc.readSnapshotBackoff(3000, { nowMs: t0 + 4999 });
+    assert.strictEqual(hit1.expiresAtMs, t0 + 5000);
+    assert.strictEqual(hit2.expiresAtMs, t0 + 5000, "reads must not renew TTL");
+    assert.strictEqual(fs.statSync(file).mtimeMs, mtimeBefore, "reads must not touch mtime");
+    assert.strictEqual(pc.readSnapshotBackoff(5000, { nowMs: t0 + 100 }), null, "5000ms tier is independent");
+
+    assert.strictEqual(pc.readSnapshotBackoff(3000, { nowMs: t0 + 5000 }), null, "exact boundary is expired");
+    assert.strictEqual(pc.readSnapshotBackoff(3000, { nowMs: t0 + 5001 }), null);
+  });
+
+  it("ignores corrupt, mismatched-budget, overlong-TTL, and far-future-skewed backoff files", () => {
+    const t0 = 1_700_000_000_000;
+    const file = pc.snapshotBackoffFilePath(3000);
+    for (const content of [
+      "{ not json",
+      JSON.stringify({ version: 99, timeoutMs: 3000, failedAtMs: t0, expiresAtMs: t0 + 5000 }),
+      JSON.stringify({ version: 1, timeoutMs: 5000, failedAtMs: t0, expiresAtMs: t0 + 5000 }),
+      JSON.stringify({ version: 1, timeoutMs: 3000, failedAtMs: t0, expiresAtMs: t0 }),
+      JSON.stringify({ version: 1, timeoutMs: 3000, failedAtMs: t0, expiresAtMs: t0 + pc.MAX_SNAPSHOT_BACKOFF_TTL_MS + 1 }),
+      JSON.stringify({ version: 1, timeoutMs: 3000, failedAtMs: t0 + pc.MAX_SNAPSHOT_BACKOFF_TTL_MS + 1000, expiresAtMs: t0 + pc.MAX_SNAPSHOT_BACKOFF_TTL_MS + 6000 }),
+      // Backward clock jump where failedAtMs is within +60s and TTL <= 60s,
+      // but remaining suppression (expiresAtMs - now) exceeds MAX_SNAPSHOT_BACKOFF_TTL_MS (60s).
+      JSON.stringify({ version: 1, timeoutMs: 3000, failedAtMs: t0 + 50_000, expiresAtMs: t0 + 90_000 }),
+      // Oversized payload (> 4096 bytes) must be rejected before JSON.parse.
+      `${JSON.stringify({ version: 1, timeoutMs: 3000, failedAtMs: t0, expiresAtMs: t0 + 5000 })}${" ".repeat(4200)}`,
+    ]) {
+      fs.writeFileSync(file, content, "utf8");
+      assert.strictEqual(pc.readSnapshotBackoff(3000, { nowMs: t0 + 100 }), null);
+    }
+  });
+
+  it("rejects and sweeps oversized or symlinked backoff entries", () => {
+    const t0 = 1_700_000_000_000;
+    const oversized = pc.snapshotBackoffFilePath(4000);
+    fs.writeFileSync(
+      oversized,
+      `${JSON.stringify({ version: 1, timeoutMs: 4000, failedAtMs: t0, expiresAtMs: t0 + 5000 })}${" ".repeat(4200)}`,
+      "utf8"
+    );
+    assert.strictEqual(pc.readSnapshotBackoff(4000, { nowMs: t0 + 100 }), null);
+    pc.sweepStalePidCaches({ nowMs: t0 + 100, isProcessAlive: () => true });
+    assert.strictEqual(fs.existsSync(oversized), false, "oversized backoff file must be swept");
+
+    const target = path.join(ISO_DIR, "backoff-symlink-target.json");
+    fs.writeFileSync(
+      target,
+      JSON.stringify({ version: 1, timeoutMs: 4000, failedAtMs: t0, expiresAtMs: t0 + 5000 }),
+      "utf8"
+    );
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(target, oversized);
+      symlinkCreated = true;
+    } catch {
+      // Unprivileged Windows without Developer Mode cannot create file symlinks.
+    }
+    try {
+      if (symlinkCreated) {
+        assert.strictEqual(pc.readSnapshotBackoff(4000, { nowMs: t0 + 100 }), null, "must not follow backoff symlink");
+        pc.sweepStalePidCaches({ nowMs: t0 + 100, isProcessAlive: () => true });
+        assert.strictEqual(fs.existsSync(oversized), false, "symlinked backoff entry must be swept");
+        assert.strictEqual(fs.existsSync(target), true, "symlink target itself must not be removed");
+      }
+    } finally {
+      try { fs.unlinkSync(oversized); } catch {}
+      try { fs.unlinkSync(target); } catch {}
+    }
+  });
+
+  it("clearSnapshotBackoff removes the backoff file and sweep cleans only expired/corrupt ones", () => {
+    const t0 = 1_700_000_000_000;
+    pc.writeSnapshotBackoff(3000, { nowMs: t0, ttlMs: 5000 });
+    pc.writeSnapshotBackoff(5000, { nowMs: t0, ttlMs: 2000 });
+    const corruptFile = pc.snapshotBackoffFilePath(4000);
+    fs.writeFileSync(corruptFile, "bad-json", "utf8");
+
+    pc.sweepStalePidCaches({ nowMs: t0 + 2500, isProcessAlive: () => true });
+    assert.strictEqual(fs.existsSync(pc.snapshotBackoffFilePath(3000)), true, "active 3000ms backoff must survive sweep");
+    assert.strictEqual(fs.existsSync(pc.snapshotBackoffFilePath(5000)), false, "expired 5000ms backoff is swept");
+    assert.strictEqual(fs.existsSync(corruptFile), false, "corrupt backoff file is swept");
+
+    pc.clearSnapshotBackoff(3000);
+    assert.strictEqual(fs.existsSync(pc.snapshotBackoffFilePath(3000)), false);
+  });
+
+  it("PR #1442 follow-up: preserves fresher backoff under out-of-order writes", () => {
+    // Fresher write (6.5s -> 11.5s) followed by late older write (3.0s -> 8.0s at 7.4s)
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base + 6500, currentNowMs: base + 6500 }), true);
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base + 3000, currentNowMs: base + 7400 }), true);
+    const kept = pc.readSnapshotBackoff(3000, { nowMs: base + 8050 });
+    assert.ok(kept);
+    assert.strictEqual(kept.failedAtMs, base + 6500);
+    assert.strictEqual(kept.expiresAtMs, base + 11500);
+  });
+
+  it("PR #1442 follow-up: rejects already-expired writes", () => {
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base + 6500 }), true);
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base + 1000, currentNowMs: base + 7000 }), false);
+    assert.strictEqual(pc.readSnapshotBackoff(3000, { nowMs: base + 8050 }).expiresAtMs, base + 11500);
+  });
+
+  it("PR #1442 follow-up: replaces a corrupt record on write", () => {
+    fs.writeFileSync(pc.snapshotBackoffFilePath(3000), "{corrupt", "utf8");
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base + 9000, currentNowMs: base + 9000 }), true);
+    assert.strictEqual(pc.readSnapshotBackoff(3000, { nowMs: base + 9100 }).expiresAtMs, base + 14000);
+  });
+
+  it("PR #1442 follow-up: recovers a dead owner lock after ESRCH", (t) => {
+    const deadPid = 2147483640;
+    const kill = process.kill;
+    t.mock.method(process, "kill", (pid, signal) => {
+      if (pid === deadPid && signal === 0) throw Object.assign(new Error("ESRCH"), { code: "ESRCH" });
+      return kill(pid, signal);
+    });
+    writeLockOwner(deadPid);
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base + 12000, currentNowMs: base + 12000 }), true);
+    assert.strictEqual(pc.readSnapshotBackoff(3000, { nowMs: base + 12100 }).expiresAtMs, base + 17000);
+    assert.strictEqual(fs.existsSync(lockPath()), false, "recovered lock must be released cleanly");
+  });
+
+  it("PR #1442 follow-up: keeps the latest successful backoff across two workers", async () => {
+    const { spawn } = require("node:child_process");
+    // Cross-process concurrency: two real Node processes race writing 3.0s and 6.5s
+    // into the same budget tier. Either worker can exceed its retry budget.
+    const workerCode = [
+      `const pc = require(${JSON.stringify(path.join(__dirname, "..", "hooks", "pid-cache.js"))});`,
+      `pc.__setCacheDirForTests(${JSON.stringify(ISO_DIR)});`,
+      "const failedAt = Number(process.argv[1]);",
+      "const currentNow = Number(process.argv[2]);",
+      "const ok = pc.writeSnapshotBackoff(3000, { nowMs: failedAt, currentNowMs: currentNow });",
+      "if (!ok) process.exit(2);",
+    ].join("\n");
+    const runWorker = (failedAt, currentNow) => new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, ["-e", workerCode, String(failedAt), String(currentNow)], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      child.once("error", reject);
+      child.once("exit", (code) => {
+        if (code === 0 || code === 2) resolve(code === 0);
+        else reject(new Error(`worker exit ${code}`));
+      });
+    });
+    const [olderSucceeded, newerSucceeded] = await Promise.all([
+      runWorker(base + 3000, base + 7400),
+      runWorker(base + 6500, base + 6500),
+    ]);
+    assert.ok(olderSucceeded || newerSucceeded, "at least one worker must write backoff");
+    const finalRec = pc.readSnapshotBackoff(3000, { nowMs: base + 7400 });
+    assert.ok(finalRec);
+    assert.strictEqual(finalRec.failedAtMs, base + (newerSucceeded ? 6500 : 3000));
+    assert.strictEqual(finalRec.expiresAtMs, base + (newerSucceeded ? 11500 : 8000));
+    assert.strictEqual(fs.existsSync(lockPath()), false, "no leftover lock directory after concurrent writes");
+  });
+
+  it("PR #1442 follow-up: a live lock blocks both writes and clears", () => {
+    const file = pc.snapshotBackoffFilePath(3000);
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base }), true);
+    const original = fs.readFileSync(file);
+    const { ownerPath, token } = writeLockOwner(process.pid);
+    mockBackoffWait();
+
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base + 1000 }), false);
+    assert.deepStrictEqual(fs.readFileSync(file), original);
+    assert.strictEqual(fs.readFileSync(ownerPath, "utf8"), token);
+    pc.clearSnapshotBackoff(3000);
+    assert.deepStrictEqual(fs.readFileSync(file), original);
+    assert.strictEqual(fs.readFileSync(ownerPath, "utf8"), token);
+  });
+
+  for (const operation of ["write", "sweep"]) {
+    it(`PR #1442 follow-up: ${operation} preserves a live lock that replaced a dead lock after the first check`, () => {
+      writeLockOwner(process.pid, Date.now() - 11_000);
+      let liveOwner;
+      mockBackoffWait({
+        afterOwnerJudgedDead(dir) {
+          assert.strictEqual(dir, lockPath());
+          fs.rmSync(dir, { recursive: true });
+          liveOwner = writeLockOwner(process.pid);
+        },
+      });
+
+      if (operation === "sweep") pc.sweepStalePidCaches({ nowMs: base });
+      else assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base }), false);
+
+      assert.ok(liveOwner, "the dead owner must be checked before reclaiming");
+      assert.strictEqual(fs.readFileSync(liveOwner.ownerPath, "utf8"), liveOwner.token);
+      assert.strictEqual(fs.existsSync(`${lockPath()}.reclaim`), false);
+    });
+
+    it(`PR #1442 follow-up: ${operation} preserves a live lock published during the locked PID probe`, (t) => {
+      const exitingPid = 2147483640;
+      const reclaimPath = `${lockPath()}.reclaim`;
+      writeLockOwner(process.pid, Date.now() - 11_000);
+      mockBackoffWait({
+        afterOwnerJudgedDead(dir) {
+          // Another hook already reclaimed the stale lock and published its own.
+          fs.rmSync(dir, { recursive: true });
+          writeLockOwner(exitingPid);
+        },
+      });
+
+      let liveOwner;
+      let probedUnderLock = false;
+      const kill = process.kill;
+      t.mock.method(process, "kill", (pid, signal) => {
+        if (pid !== exitingPid || signal !== 0) return kill(pid, signal);
+        probedUnderLock = fs.existsSync(reclaimPath);
+        // The old owner releases and exits while a new owner publishes.
+        fs.rmSync(lockPath(), { recursive: true });
+        liveOwner = writeLockOwner(process.pid);
+        throw Object.assign(new Error("ESRCH"), { code: "ESRCH" });
+      });
+
+      if (operation === "sweep") pc.sweepStalePidCaches({ nowMs: base });
+      else assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base }), false);
+
+      assert.ok(probedUnderLock, "the old PID must be probed while holding .reclaim");
+      assert.strictEqual(fs.readFileSync(liveOwner.ownerPath, "utf8"), liveOwner.token);
+      assert.strictEqual(fs.existsSync(reclaimPath), false);
+    });
+  }
+
+  it("PR #1442 follow-up: write preserves a live lock published after confirming an empty owner", (t) => {
+    const dir = lockPath();
+    const ownerPath = path.join(dir, "owner");
+    const reclaimPath = `${dir}.reclaim`;
+    fs.mkdirSync(dir);
+    setLockMtime(dir, -11_000);
+    mockBackoffWait();
+
+    const renameSync = fs.renameSync;
+    let firstPublication = true;
+    t.mock.method(fs, "renameSync", (from, to) => {
+      // Force the first publication into recovery even on POSIX.
+      if (to === dir && firstPublication) {
+        firstPublication = false;
+        throw Object.assign(new Error("EEXIST"), { code: "EEXIST" });
+      }
+      return renameSync(from, to);
+    });
+
+    const readFileSync = fs.readFileSync;
+    let readsUnderReclaim = 0;
+    let liveOwner;
+    t.mock.method(fs, "readFileSync", (file, ...args) => {
+      if (file === ownerPath && fs.existsSync(reclaimPath) && ++readsUnderReclaim === 2) {
+        // The second read saw no owner. Simulate a publication before removal.
+        fs.rmdirSync(dir);
+        liveOwner = writeLockOwner(process.pid);
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      }
+      return readFileSync(file, ...args);
+    });
+
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base }), false);
+    assert.ok(liveOwner, "a live owner must be installed after the empty owner check");
+    assert.ok(fs.existsSync(dir));
+    assert.strictEqual(fs.readFileSync(ownerPath, "utf8"), liveOwner.token);
+  });
+
+  it("PR #1442 follow-up: sweep reclaims an empty stale lock so the next write succeeds", () => {
+    const dir = lockPath();
+    fs.mkdirSync(dir);
+    setLockMtime(dir, -11_000);
+
+    pc.sweepStalePidCaches({ nowMs: base });
+    assert.strictEqual(fs.existsSync(dir), false);
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base }), true);
+  });
+
+  it("PR #1442 follow-up: a fresh reclaim lock blocks recovery and a stale one is cleared for the next attempt", () => {
+    const { ownerPath, token } = writeLockOwner(process.pid, Date.now() - 11_000);
+    const reclaimPath = `${lockPath()}.reclaim`;
+    fs.mkdirSync(reclaimPath);
+    setLockMtime(reclaimPath, freshLockOffsetMs);
+    const waits = mockBackoffWait();
+
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base }), false);
+    assert.strictEqual(fs.readFileSync(ownerPath, "utf8"), token);
+    assert.ok(fs.existsSync(reclaimPath));
+
+    setLockMtime(reclaimPath, -11_000);
+    waits.length = 0;
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base }), true);
+    assert.deepStrictEqual(waits, [5], "clearing a stale reclaim lock defers recovery to the next attempt");
+    assert.strictEqual(fs.existsSync(reclaimPath), false);
+    assert.strictEqual(fs.existsSync(lockPath()), false);
+  });
+
+  it("PR #1442 follow-up: sweep removes stale reclaim locks", () => {
+    const reclaimPath = `${lockPath()}.reclaim`;
+    fs.mkdirSync(reclaimPath);
+    setLockMtime(reclaimPath, freshLockOffsetMs);
+    pc.sweepStalePidCaches({ nowMs: base });
+    assert.ok(fs.existsSync(reclaimPath));
+    setLockMtime(reclaimPath, -11_000);
+    pc.sweepStalePidCaches({ nowMs: base });
+    assert.strictEqual(fs.existsSync(reclaimPath), false);
+  });
+
+  it("PR #1442 follow-up: unreadable owners cannot be reclaimed by a writer or sweep", (t) => {
+    const { ownerPath, token } = writeLockOwner(process.pid);
+    setLockMtime(lockPath(), -11_000);
+    const readFileSync = fs.readFileSync;
+    t.mock.method(fs, "readFileSync", (file, ...args) => {
+      if (file === ownerPath) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      return readFileSync(file, ...args);
+    });
+    mockBackoffWait();
+
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base }), false);
+    pc.sweepStalePidCaches({ nowMs: base });
+    assert.strictEqual(readFileSync(ownerPath, "utf8"), token);
+  });
+
+  it("PR #1442 follow-up: slow sleeps stop publication retries at the 200ms deadline", (t) => {
+    writeLockOwner(process.pid);
+    const waits = mockBackoffWait({ waitElapsedMs: 16 });
+    const renameSync = fs.renameSync;
+    let publications = 0;
+    t.mock.method(fs, "renameSync", (from, to) => {
+      if (to === lockPath()) publications++;
+      return renameSync(from, to);
+    });
+
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base }), false);
+    assert.strictEqual(publications, 13, "publish at 0, 16, ..., 192ms, then stop");
+    assert.deepStrictEqual(waits, Array(13).fill(5));
+    assert.deepStrictEqual(pendingBackoffLocks(), []);
+  });
+
+  it("PR #1442 follow-up: caps sleep at the remaining retry budget", () => {
+    writeLockOwner(process.pid);
+    const waits = mockBackoffWait({ waitElapsedMs: 18 });
+
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base }), false);
+    assert.deepStrictEqual(waits, [...Array(11).fill(5), 2], "only 2ms remain after 198ms");
+  });
+
+  it("PR #1442 follow-up: pending mkdir EACCES immediately stops without sleeping", (t) => {
+    const mkdirSync = fs.mkdirSync;
+    let preparations = 0;
+    t.mock.method(fs, "mkdirSync", (dir, ...args) => {
+      if (dir.startsWith(`${lockPath()}.pending-`)) {
+        preparations++;
+        throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      }
+      return mkdirSync(dir, ...args);
+    });
+    const waits = mockBackoffWait();
+
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base }), false);
+    assert.strictEqual(preparations, 1);
+    assert.deepStrictEqual(waits, []);
+  });
+
+  it("PR #1442 follow-up: retries transient publication EPERM even without an existing lock", (t) => {
+    const renameSync = fs.renameSync;
+    let publications = 0;
+    t.mock.method(fs, "renameSync", (from, to) => {
+      if (to === lockPath() && ++publications === 1) throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+      return renameSync(from, to);
+    });
+    const waits = mockBackoffWait();
+
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base }), true);
+    assert.strictEqual(publications, 2);
+    assert.deepStrictEqual(waits, [5]);
+  });
+
+  it("PR #1442 follow-up: removes the pending lock when publication returns EIO", (t) => {
+    const renameSync = fs.renameSync;
+    let publications = 0;
+    t.mock.method(fs, "renameSync", (from, to) => {
+      if (to === lockPath()) {
+        publications++;
+        throw Object.assign(new Error("EIO"), { code: "EIO" });
+      }
+      return renameSync(from, to);
+    });
+    const waits = mockBackoffWait();
+
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base }), false);
+    assert.strictEqual(publications, 1);
+    assert.deepStrictEqual(waits, []);
+    assert.deepStrictEqual(pendingBackoffLocks(), []);
+  });
+
+  it("PR #1442 follow-up: non-blocking sweep tries publication once without sleeping", (t) => {
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base }), true);
+    const renameSync = fs.renameSync;
+    let publications = 0;
+    t.mock.method(fs, "renameSync", (from, to) => {
+      if (to === lockPath()) {
+        publications++;
+        throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+      }
+      return renameSync(from, to);
+    });
+    const waits = mockBackoffWait();
+
+    pc.sweepStalePidCaches({ nowMs: base + 5000 });
+    assert.strictEqual(publications, 1);
+    assert.deepStrictEqual(waits, []);
+    assert.ok(fs.existsSync(pc.snapshotBackoffFilePath(3000)));
+    assert.deepStrictEqual(pendingBackoffLocks(), []);
+  });
+
+  it("PR #1442 follow-up: a same-millisecond success preserves the failure record", () => {
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base }), true);
+    pc.clearSnapshotBackoff(3000, { succeededAtMs: base, currentNowMs: base + 1000 });
+    assert.strictEqual(pc.readSnapshotBackoff(3000, { nowMs: base + 1000 }).failedAtMs, base);
+  });
+
+  it("PR #1442 follow-up: a newer success clears the failure record", () => {
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base }), true);
+    pc.clearSnapshotBackoff(3000, { succeededAtMs: base + 1, currentNowMs: base + 1000 });
+    assert.strictEqual(fs.existsSync(pc.snapshotBackoffFilePath(3000)), false);
+  });
+
+  it("PR #1442 follow-up: a non-finite success time preserves the failure record", () => {
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base }), true);
+    for (const succeededAtMs of [NaN, Infinity, undefined]) {
+      pc.clearSnapshotBackoff(3000, { succeededAtMs, currentNowMs: base + 1000 });
+      assert.strictEqual(pc.readSnapshotBackoff(3000, { nowMs: base + 1000 }).failedAtMs, base);
+    }
+  });
+
+  it("PR #1442 follow-up: timed clear removes corrupt and expired records", () => {
+    const file = pc.snapshotBackoffFilePath(3000);
+    fs.writeFileSync(file, "{corrupt", "utf8");
+    pc.clearSnapshotBackoff(3000, { succeededAtMs: base, currentNowMs: base });
+    assert.strictEqual(fs.existsSync(file), false);
+
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base }), true);
+    pc.clearSnapshotBackoff(3000, { succeededAtMs: base, currentNowMs: base + 5000 });
+    assert.strictEqual(fs.existsSync(file), false);
+  });
+
+  it("PR #1442 follow-up: timed clear tolerates a missing record and releases its lock", () => {
+    assert.doesNotThrow(() => pc.clearSnapshotBackoff(3000, { succeededAtMs: base, currentNowMs: base }));
+    assert.strictEqual(fs.existsSync(lockPath()), false);
+  });
+
+  for (const method of ["lstatSync", "readFileSync"]) {
+    it(`PR #1442 follow-up: timed clear preserves a record when ${method} returns EACCES`, (t) => {
+      const file = pc.snapshotBackoffFilePath(3000);
+      assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base }), true);
+      const readFile = fs.readFileSync;
+      const original = readFile(file);
+      const read = fs[method];
+      t.mock.method(fs, method, (target, ...args) => {
+        if (target === file) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+        return read(target, ...args);
+      });
+
+      pc.clearSnapshotBackoff(3000, { succeededAtMs: base + 1, currentNowMs: base + 1000 });
+      assert.deepStrictEqual(readFile(file), original);
+      pc.sweepStalePidCaches({ nowMs: base + 1000 });
+      assert.deepStrictEqual(readFile(file), original);
+    });
+  }
+
+  it("PR #1442 follow-up: sweep removes unreadable records only after the maximum TTL", (t) => {
+    const file = pc.snapshotBackoffFilePath(3000);
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base }), true);
+    const readFileSync = fs.readFileSync;
+    t.mock.method(fs, "readFileSync", (target, ...args) => {
+      if (target === file) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      return readFileSync(target, ...args);
+    });
+
+    const fresh = new Date(base);
+    fs.utimesSync(file, fresh, fresh);
+    pc.sweepStalePidCaches({ nowMs: base });
+    assert.ok(fs.existsSync(file));
+
+    const old = new Date(base - pc.MAX_SNAPSHOT_BACKOFF_TTL_MS - 1000);
+    fs.utimesSync(file, old, old);
+    pc.sweepStalePidCaches({ nowMs: base });
+    assert.strictEqual(fs.existsSync(file), false);
+  });
+
+  it("PR #1442 follow-up: write preserves an existing record that cannot be read", (t) => {
+    const file = pc.snapshotBackoffFilePath(3000);
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base }), true);
+    const readFileSync = fs.readFileSync;
+    const original = readFileSync(file);
+    t.mock.method(fs, "readFileSync", (target, ...args) => {
+      if (target === file) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      return readFileSync(target, ...args);
+    });
+
+    assert.strictEqual(pc.writeSnapshotBackoff(3000, { nowMs: base + 1000 }), false);
+    assert.deepStrictEqual(readFileSync(file), original);
+  });
+});

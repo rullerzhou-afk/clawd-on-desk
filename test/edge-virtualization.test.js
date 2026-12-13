@@ -66,6 +66,8 @@ class FakeIpcMain {
   removeListener(channel, listener) {
     if (this.listeners.get(channel) === listener) this.listeners.delete(channel);
   }
+  handle(channel, handler) { this.listeners.set(channel, handler); }
+  removeHandler(channel) { this.listeners.delete(channel); }
 
   send(channel, ...args) {
     const listener = this.listeners.get(channel);

@@ -98,6 +98,7 @@ function createKimiQuotaRuntime(options = {}) {
   let activeController = null;
   let transient = { state: "idle", reason: null, lastAttemptAt: null };
   let operation = Promise.resolve();
+  let readability = null;
 
   function settingsGate() {
     const snapshot = getSettingsSnapshot() || {};
@@ -126,36 +127,58 @@ function createKimiQuotaRuntime(options = {}) {
     return next;
   }
 
-  function inspectCredential() {
-    try {
-      return credentialStore.inspect();
-    } catch {
-      return { configured: true, decryptable: false, reason: "credential-unreadable" };
-    }
-  }
-
   function inspectCredentialMetadata() {
+    let credential;
     try {
       if (typeof credentialStore.inspectMetadata === "function") {
-        return credentialStore.inspectMetadata();
+        credential = credentialStore.inspectMetadata();
+      } else {
+        const inspected = credentialStore.inspect();
+        credential = {
+          configured: inspected.configured === true,
+          credentialId: inspected.credentialId || null,
+          updatedAt: inspected.updatedAt,
+        };
       }
-      const credential = inspectCredential();
-      return {
-        configured: credential.configured === true,
-        credentialId: credential.credentialId || null,
-      };
     } catch {
-      return { configured: true, credentialId: null, unreadable: true };
+      credential = { configured: true, credentialId: null, unreadable: true };
+    }
+    if (readability && (readability.credentialId !== credential.credentialId
+        || readability.updatedAt !== credential.updatedAt)) {
+      readability = null;
+    }
+    return credential;
+  }
+
+  function recordReadability(credential, reason = null) {
+    readability = credential?.credentialId
+      ? { credentialId: credential.credentialId, updatedAt: credential.updatedAt, reason }
+      : null;
+  }
+
+  function loadCredential() {
+    const metadata = inspectCredentialMetadata();
+    try {
+      const credential = credentialStore.load();
+      recordReadability(credential);
+      return credential;
+    } catch (error) {
+      recordReadability(metadata, error?.code === "KIMI_QUOTA_STORAGE_UNAVAILABLE"
+        ? "secure-storage-unavailable" : "credential-unreadable");
+      throw error;
     }
   }
 
   function getStatus() {
     const gate = settingsGate();
-    const credential = inspectCredential();
+    const credential = inspectCredentialMetadata();
+    const readabilityFailure = readability?.reason;
+    // A failed read changes the status, but only unreadable metadata blocks retrying a configured key.
+    const decryptable = credential.configured === true && !credential.unreadable;
     const binding = bindingStore.read();
     let state = transient.state;
     if (!credential.configured) state = "unconfigured";
-    else if (!credential.decryptable) state = credential.reason || "credential-unreadable";
+    else if (readabilityFailure || !decryptable) state = readabilityFailure || "credential-unreadable";
     else if (gate.reason === "collection-disabled") state = "configured-disabled";
     else if (gate.reason === "agent-disabled") state = "agent-disabled";
     else if (state === "idle") state = "ready";
@@ -163,7 +186,7 @@ function createKimiQuotaRuntime(options = {}) {
       status: "ok",
       mode: "manual-only",
       configured: credential.configured === true,
-      decryptable: credential.decryptable === true,
+      decryptable,
       collectionEnabled: gate.snapshot && gate.snapshot.kimiQuotaCollectionEnabled === true,
       agentEnabled: isAgentEnabled(gate.snapshot, "kimi-cli"),
       state,
@@ -212,7 +235,7 @@ function createKimiQuotaRuntime(options = {}) {
     const gate = settingsGate();
     if (!gate.ok) return gate;
     let current;
-    try { current = credentialStore.load(); } catch { return { ok: false, reason: "credential-unreadable" }; }
+    try { current = loadCredential(); } catch { return { ok: false, reason: "credential-unreadable" }; }
     if (!current || current.credentialId !== credentialId) {
       return { ok: false, reason: "credential-changed" };
     }
@@ -276,7 +299,7 @@ function createKimiQuotaRuntime(options = {}) {
     const gate = settingsGate();
     if (!gate.ok) return { status: "error", reason: gate.reason };
     let credential;
-    try { credential = credentialStore.load(); } catch { return { status: "error", reason: "credential-unreadable" }; }
+    try { credential = loadCredential(); } catch { return { status: "error", reason: "credential-unreadable" }; }
     if (!credential) return { status: "error", reason: "credential-missing" };
     const expectedGeneration = invalidateRequests();
     const controller = new AbortController();
@@ -302,7 +325,7 @@ function createKimiQuotaRuntime(options = {}) {
   function reconnect() {
     return queue(async () => {
       let credential;
-      try { credential = credentialStore.load(); } catch { return { status: "error", reason: "credential-unreadable" }; }
+      try { credential = loadCredential(); } catch { return { status: "error", reason: "credential-unreadable" }; }
       if (!credential) return { status: "error", reason: "credential-missing" };
       let enabledResult;
       try { enabledResult = await setCollectionEnabled(true); }
@@ -347,6 +370,7 @@ function createKimiQuotaRuntime(options = {}) {
         };
         return { status: "error", reason: transient.state };
       }
+      recordReadability(saved);
       const cleared = clearQuotaAndBinding();
       if (cleared.status !== "ok") return cleared;
 
@@ -385,7 +409,7 @@ function createKimiQuotaRuntime(options = {}) {
       const cleared = clearQuotaAndBinding();
       if (cleared.status !== "ok") return cleared;
       transient = { state: "configured-disabled", reason: null, lastAttemptAt: transient.lastAttemptAt };
-      return { status: "ok", configured: inspectCredential().configured === true };
+      return { status: "ok", configured: inspectCredentialMetadata().configured === true };
     });
   }
 
@@ -400,6 +424,7 @@ function createKimiQuotaRuntime(options = {}) {
       if (cleared.status !== "ok") return cleared;
       try {
         credentialStore.forget();
+        readability = null;
       } catch {
         return { status: "error", reason: "credential-delete-failed" };
       }
@@ -414,7 +439,7 @@ function createKimiQuotaRuntime(options = {}) {
       invalidateRequests();
       const cleared = clearQuotaAndBinding();
       if (cleared.status !== "ok") return cleared;
-      transient = { state: inspectCredential().configured ? "configured-disabled" : "unconfigured", reason: null, lastAttemptAt: transient.lastAttemptAt };
+      transient = { state: inspectCredentialMetadata().configured ? "configured-disabled" : "unconfigured", reason: null, lastAttemptAt: transient.lastAttemptAt };
       return getStatus();
     });
   }

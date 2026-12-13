@@ -260,47 +260,387 @@ function normalizeHwndString(value) {
   }
 }
 
-const WINDOWS_PROCESS_SNAPSHOT_SCRIPT = `
-$typeDef = @"
+const WINDOWS_PROCESS_SNAPSHOT_TYPE_DEF = `
 using System;
-using System.Text;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
+
+public class ClawdWin32Proc {
+  public int ProcessId;
+  public int ParentProcessId;
+  public string Name;
+  public string CommandLine;
+  public string StartIdentity;
+}
+
+public class ClawdWin32ProbeResult {
+  public bool Found;
+  public bool NotFound;
+  public int ParentProcessId;
+  public string Name;
+  public string CommandLine;
+  public long FullCreateTicks;
+}
+
+public class ClawdWin32WalkResult {
+  public ClawdWin32Proc[] Processes;
+  public bool SelfNotFound;
+  public string ForegroundHwnd;
+  public int ForegroundPid;
+  public string ForegroundClassName;
+  public string ForegroundProcessName;
+}
+
 public class ClawdWin32 {
+  private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+  private const int ERROR_INVALID_PARAMETER = 87;
+  private const int ERROR_INSUFFICIENT_BUFFER = 122;
+  private const int PROCESS_BASIC_INFORMATION_CLASS = 0;
+  private const int PROCESS_COMMAND_LINE_INFORMATION_CLASS = 60;
+  private const int STATUS_INFO_LENGTH_MISMATCH = unchecked((int)0xC0000004);
+  private const int STATUS_BUFFER_TOO_SMALL = unchecked((int)0xC0000023);
+  private const int STATUS_BUFFER_OVERFLOW = unchecked((int)0x80000005);
+  private const int MAX_CMDLINE_BUFFER_BYTES = 131072;
+
+  [StructLayout(LayoutKind.Sequential)]
+  private struct FILETIME {
+    public uint dwLowDateTime;
+    public uint dwHighDateTime;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  private struct PROCESS_BASIC_INFORMATION {
+    public int ExitStatus;
+    public IntPtr PebBaseAddress;
+    public UIntPtr AffinityMask;
+    public int BasePriority;
+    public UIntPtr UniqueProcessId;
+    public UIntPtr InheritedFromUniqueProcessId;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  private struct UNICODE_STRING {
+    public ushort Length;
+    public ushort MaximumLength;
+    public IntPtr Buffer;
+  }
+
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
   public static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int maxCount);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool CloseHandle(IntPtr hObject);
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  private static extern bool QueryFullProcessImageName(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool GetProcessTimes(IntPtr hProcess, out FILETIME lpCreationTime, out FILETIME lpExitTime, out FILETIME lpKernelTime, out FILETIME lpUserTime);
+  [DllImport("ntdll.dll")]
+  private static extern int NtQueryInformationProcess(IntPtr processHandle, int processInformationClass, IntPtr processInformation, int processInformationLength, out int returnLength);
+
+  public static bool IsValidParentEdge(long childFullTicks, long parentFullTicks) {
+    if (childFullTicks <= 0 || parentFullTicks <= 0) return false;
+    return parentFullTicks <= childFullTicks;
+  }
+
+  public static string ToLeaseStartIdentity(long fullTicks) {
+    if (fullTicks <= 0) return null;
+    long microTicks = fullTicks - (fullTicks % 10L);
+    return microTicks > 0 ? microTicks.ToString(CultureInfo.InvariantCulture) : null;
+  }
+
+  private static string ExtractProcessBasename(string fullPath) {
+    if (string.IsNullOrEmpty(fullPath)) return "";
+    try {
+      string fileName = Path.GetFileName(fullPath);
+      return fileName ?? "";
+    } catch {
+      int slash = fullPath.LastIndexOfAny(new char[] { '\\\\', '/' });
+      return slash >= 0 ? fullPath.Substring(slash + 1) : fullPath;
+    }
+  }
+
+  private static string TryGetProcessNameFromHandle(IntPtr hProc) {
+    int cap = 1024;
+    for (int attempt = 0; attempt < 4; attempt++) {
+      StringBuilder sb = new StringBuilder(cap);
+      uint size = (uint)sb.Capacity;
+      if (QueryFullProcessImageName(hProc, 0, sb, ref size)) {
+        if (size == 0) return "";
+        int len = Math.Min((int)size, sb.Length);
+        return ExtractProcessBasename(sb.ToString(0, len));
+      }
+      int err = Marshal.GetLastWin32Error();
+      if (err != ERROR_INSUFFICIENT_BUFFER || cap >= 32768) return "";
+      cap = Math.Min(cap * 4, 32768);
+    }
+    return "";
+  }
+
+  private static string TryGetProcessName(int pid) {
+    if (pid <= 0) return "";
+    IntPtr hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+    if (hProc == IntPtr.Zero) return "";
+    try {
+      return TryGetProcessNameFromHandle(hProc);
+    } finally {
+      CloseHandle(hProc);
+    }
+  }
+
+  private static bool TryGetParentPid(IntPtr hProc, int expectedPid, out int ppid) {
+    ppid = 0;
+    int size = Marshal.SizeOf(typeof(PROCESS_BASIC_INFORMATION));
+    IntPtr buf = Marshal.AllocHGlobal(size);
+    try {
+      int retLen;
+      int status = NtQueryInformationProcess(hProc, PROCESS_BASIC_INFORMATION_CLASS, buf, size, out retLen);
+      if (status != 0) return false;
+      PROCESS_BASIC_INFORMATION pbi = (PROCESS_BASIC_INFORMATION)Marshal.PtrToStructure(buf, typeof(PROCESS_BASIC_INFORMATION));
+      ulong uid = pbi.UniqueProcessId.ToUInt64();
+      if (uid != (ulong)(uint)expectedPid) return false;
+      ulong rawPpid = pbi.InheritedFromUniqueProcessId.ToUInt64();
+      ppid = (rawPpid > 0UL && rawPpid <= (ulong)int.MaxValue) ? (int)rawPpid : 0;
+      return true;
+    } finally {
+      Marshal.FreeHGlobal(buf);
+    }
+  }
+
+  private static bool TryGetCreationTicks(IntPtr hProc, out long fullTicks) {
+    fullTicks = 0;
+    FILETIME creation;
+    FILETIME exit;
+    FILETIME kernel;
+    FILETIME user;
+    if (!GetProcessTimes(hProc, out creation, out exit, out kernel, out user)) {
+      return false;
+    }
+    long fileTime = (((long)creation.dwHighDateTime) << 32) | (uint)creation.dwLowDateTime;
+    if (fileTime <= 0) return false;
+    try {
+      fullTicks = DateTime.FromFileTimeUtc(fileTime).Ticks;
+      return fullTicks > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  private static string TryGetCommandLine(IntPtr hProc) {
+    int bufLen = 512;
+    for (int attempt = 0; attempt < 3; attempt++) {
+      IntPtr buf = Marshal.AllocHGlobal(bufLen);
+      try {
+        int retLen;
+        int status = NtQueryInformationProcess(hProc, PROCESS_COMMAND_LINE_INFORMATION_CLASS, buf, bufLen, out retLen);
+        if (status == 0) {
+          int headerSize = Marshal.SizeOf(typeof(UNICODE_STRING));
+          if (bufLen < headerSize) return null;
+          UNICODE_STRING us = (UNICODE_STRING)Marshal.PtrToStructure(buf, typeof(UNICODE_STRING));
+          if (us.Length == 0 || us.Buffer == IntPtr.Zero) return "";
+          ulong baseAddr = IntPtr.Size == 4 ? (ulong)(uint)buf.ToInt32() : (ulong)buf.ToInt64();
+          ulong strAddr = IntPtr.Size == 4 ? (ulong)(uint)us.Buffer.ToInt32() : (ulong)us.Buffer.ToInt64();
+          ulong endAddr = baseAddr + (ulong)(uint)bufLen;
+          if (strAddr < baseAddr || strAddr > endAddr || (ulong)us.Length > (endAddr - strAddr)) {
+            return null;
+          }
+          int charCount = us.Length / 2;
+          return charCount > 0 ? Marshal.PtrToStringUni(us.Buffer, charCount) : "";
+        }
+        if (status != STATUS_INFO_LENGTH_MISMATCH && status != STATUS_BUFFER_TOO_SMALL && status != STATUS_BUFFER_OVERFLOW) {
+          return null;
+        }
+        int nextLen = retLen > bufLen ? retLen : (bufLen * 2);
+        if (nextLen <= bufLen || nextLen > MAX_CMDLINE_BUFFER_BYTES) {
+          if (bufLen >= MAX_CMDLINE_BUFFER_BYTES) return null;
+          nextLen = MAX_CMDLINE_BUFFER_BYTES;
+        }
+        bufLen = nextLen;
+      } finally {
+        Marshal.FreeHGlobal(buf);
+      }
+    }
+    return null;
+  }
+
+  private static ClawdWin32ProbeResult ProbeProcess(int pid) {
+    ClawdWin32ProbeResult res = new ClawdWin32ProbeResult();
+    if (pid <= 0) {
+      res.NotFound = true;
+      return res;
+    }
+    IntPtr hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+    if (hProc == IntPtr.Zero) {
+      int err = Marshal.GetLastWin32Error();
+      res.NotFound = (err == ERROR_INVALID_PARAMETER);
+      return res;
+    }
+    try {
+      int ppid;
+      if (!TryGetParentPid(hProc, pid, out ppid)) return res;
+      long fullTicks;
+      TryGetCreationTicks(hProc, out fullTicks);
+      res.Found = true;
+      res.ParentProcessId = ppid;
+      res.Name = TryGetProcessNameFromHandle(hProc);
+      res.CommandLine = TryGetCommandLine(hProc);
+      res.FullCreateTicks = fullTicks;
+      return res;
+    } finally {
+      CloseHandle(hProc);
+    }
+  }
+
+  public static ClawdWin32WalkResult WalkWithProbe(
+    int startPid,
+    int maxDepth,
+    Func<int, ClawdWin32ProbeResult> probe,
+    string fgHwnd,
+    int fgPid,
+    string fgClass,
+    string fgProcessName
+  ) {
+    List<ClawdWin32Proc> list = new List<ClawdWin32Proc>();
+    Dictionary<int, bool> visited = new Dictionary<int, bool>();
+    bool selfNotFound = false;
+
+    if (startPid > 0 && maxDepth > 0 && probe != null) {
+      int curPid = startPid;
+      long prevChildCreateTicks = 0;
+      ClawdWin32Proc prevChild = null;
+
+      for (int depth = 0; depth < maxDepth; depth++) {
+        if (curPid <= 0 || visited.ContainsKey(curPid)) {
+          if (prevChild != null) prevChild.ParentProcessId = 0;
+          break;
+        }
+
+        ClawdWin32ProbeResult info = probe(curPid);
+        if (info == null || !info.Found) {
+          if (depth == 0 && info != null && info.NotFound) selfNotFound = true;
+          if (prevChild != null) prevChild.ParentProcessId = 0;
+          break;
+        }
+
+        if (prevChild != null && !IsValidParentEdge(prevChildCreateTicks, info.FullCreateTicks)) {
+          prevChild.ParentProcessId = 0;
+          break;
+        }
+
+        visited[curPid] = true;
+        int rawPpid = info.ParentProcessId;
+        int nextPid = (rawPpid > 1 && rawPpid != curPid && !visited.ContainsKey(rawPpid)) ? rawPpid : 0;
+
+        ClawdWin32Proc node = new ClawdWin32Proc();
+        node.ProcessId = curPid;
+        node.ParentProcessId = nextPid;
+        node.Name = info.Name ?? "";
+        node.CommandLine = info.CommandLine;
+        node.StartIdentity = ToLeaseStartIdentity(info.FullCreateTicks);
+        list.Add(node);
+
+        if (nextPid <= 0) break;
+
+        prevChild = node;
+        prevChildCreateTicks = info.FullCreateTicks;
+        curPid = nextPid;
+      }
+    }
+
+    ClawdWin32WalkResult result = new ClawdWin32WalkResult();
+    result.Processes = list.ToArray();
+    result.SelfNotFound = selfNotFound;
+    result.ForegroundHwnd = fgHwnd;
+    result.ForegroundPid = fgPid;
+    result.ForegroundClassName = fgClass ?? "";
+    result.ForegroundProcessName = fgProcessName ?? "";
+    return result;
+  }
+
+  public static ClawdWin32WalkResult Walk(int startPid, int maxDepth) {
+    IntPtr fg = GetForegroundWindow();
+    if (fg != IntPtr.Zero) {
+      IntPtr root = GetAncestor(fg, 2);
+      if (root != IntPtr.Zero) fg = root;
+    }
+    string fgHwnd = fg == IntPtr.Zero ? null : fg.ToInt64().ToString(CultureInfo.InvariantCulture);
+    int fgPid = 0;
+    string fgClass = "";
+    string fgProcessName = "";
+    if (fg != IntPtr.Zero) {
+      StringBuilder sb = new StringBuilder(256);
+      int len = GetClassName(fg, sb, sb.Capacity);
+      if (len > 0) fgClass = sb.ToString(0, len);
+      // Match src/win-foreground-terminal.js: check window class first so
+      // non-WT foreground windows never trigger an extra OpenProcess syscall.
+      if (string.Equals(fgClass, "${WINDOWS_TERMINAL_WINDOW_CLASS}", StringComparison.OrdinalIgnoreCase)) {
+        uint rawFgPid = 0;
+        GetWindowThreadProcessId(fg, out rawFgPid);
+        if (rawFgPid > 0 && rawFgPid <= (uint)int.MaxValue) {
+          fgPid = (int)rawFgPid;
+          fgProcessName = TryGetProcessName(fgPid);
+        }
+      }
+    }
+    return WalkWithProbe(startPid, maxDepth, ProbeProcess, fgHwnd, fgPid, fgClass, fgProcessName);
+  }
 }
-"@
-Add-Type -TypeDefinition $typeDef
-$fg = [ClawdWin32]::GetForegroundWindow()
-if ($fg -ne [IntPtr]::Zero) {
-  $root = [ClawdWin32]::GetAncestor($fg, 2)
-  if ($root -ne [IntPtr]::Zero) { $fg = $root }
+`;
+
+const MAX_WINDOWS_INT32_PID = 0x7fffffff;
+
+function normalizeWindowsWalkPid(value) {
+  return Number.isInteger(value) && value > 0 && value <= MAX_WINDOWS_INT32_PID ? value : 0;
 }
-$fgPid = 0
-$fgClass = ""
-if ($fg -ne [IntPtr]::Zero) {
-  [void][ClawdWin32]::GetWindowThreadProcessId($fg, [ref]$fgPid)
-  $sb = New-Object System.Text.StringBuilder 256
-  [void][ClawdWin32]::GetClassName($fg, $sb, $sb.Capacity)
-  $fgClass = $sb.ToString()
+
+function normalizeWindowsWalkDepth(value) {
+  return Number.isInteger(value) && value > 0 ? Math.min(value, 64) : 8;
 }
-$processes = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,CreationDate -ErrorAction SilentlyContinue | Select-Object ProcessId, ParentProcessId, Name, CommandLine, @{Name='StartIdentity';Expression={try { $_.CreationDate.ToUniversalTime().Ticks.ToString() } catch { $null }}})
+
+function buildWindowsProcessSnapshotScript(startPid, maxDepth = 8) {
+  const safeStartPid = normalizeWindowsWalkPid(startPid);
+  const safeMaxDepth = normalizeWindowsWalkDepth(maxDepth);
+  return `
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch {}
+$typeDef = @'
+${WINDOWS_PROCESS_SNAPSHOT_TYPE_DEF}
+'@
+if (-not ("ClawdWin32" -as [type])) {
+  Add-Type -TypeDefinition $typeDef
+}
+$walk = [ClawdWin32]::Walk(${safeStartPid}, ${safeMaxDepth})
 [pscustomobject]@{
-  processes = $processes
+  processes = @($walk.Processes)
+  selfNotFound = [bool]$walk.SelfNotFound
   foreground = [pscustomobject]@{
-    hwnd = if ($fg -eq [IntPtr]::Zero) { $null } else { $fg.ToInt64().ToString() }
-    pid = $fgPid
-    className = $fgClass
+    hwnd = $walk.ForegroundHwnd
+    pid = $walk.ForegroundPid
+    className = $walk.ForegroundClassName
+    processName = $walk.ForegroundProcessName
   }
 } | ConvertTo-Json -Compress -Depth 4
 `;
+}
 
-// One PS spawn per resolve, not per ancestor — PowerShell cold-start (~270 ms)
-// would dominate the walk otherwise. Returns an empty process map on failure.
-function getWindowsProcessSnapshot(execFileSync, timeoutMs = 3000) {
+// One PS spawn per resolve, running a bounded native Win32/NT ancestry walk
+// from startPid (plus one separate foreground-window owner lookup) instead of
+// enumerating every process on the machine via WMI Win32_Process (#1432).
+// Returns an empty process map on failure.
+function getWindowsProcessSnapshot(execFileSync, timeoutMs = 3000, walkOptions = {}) {
+  const hasExplicitStartPid = walkOptions
+    && Object.prototype.hasOwnProperty.call(walkOptions, "startPid");
+  const startPid = normalizeWindowsWalkPid(hasExplicitStartPid ? walkOptions.startPid : process.ppid);
+  const maxDepth = normalizeWindowsWalkDepth(walkOptions && walkOptions.maxDepth);
+  if (startPid <= 0) {
+    return { processes: new Map(), foregroundWtHwnd: null, selfNotFound: false };
+  }
   try {
     const out = execFileSync(
       "powershell.exe",
@@ -310,13 +650,17 @@ function getWindowsProcessSnapshot(execFileSync, timeoutMs = 3000) {
         // delegation does not always honor CREATE_NO_WINDOW (#627), and the
         // in-process flag shortens any window that still leaks through.
         "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
-        WINDOWS_PROCESS_SNAPSHOT_SCRIPT,
+        buildWindowsProcessSnapshotScript(startPid, maxDepth),
       ],
       { encoding: "utf8", timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }
     );
     const trimmed = (out || "").trim();
-    if (!trimmed) return { processes: new Map(), foregroundWtHwnd: null };
+    if (!trimmed) return { processes: new Map(), foregroundWtHwnd: null, selfNotFound: false };
     const parsed = JSON.parse(trimmed);
+    const selfNotFound = !!(
+      parsed && !Array.isArray(parsed)
+      && (parsed.selfNotFound ?? parsed.SelfNotFound) === true
+    );
     const foreground = parsed && !Array.isArray(parsed)
       ? (parsed.foreground || parsed.Foreground || null)
       : null;
@@ -341,17 +685,23 @@ function getWindowsProcessSnapshot(execFileSync, timeoutMs = 3000) {
     const foregroundClass = String(
       (foreground && (foreground.className ?? foreground.ClassName)) || ""
     );
-    const foregroundProc = Number.isFinite(foregroundPid) ? map.get(foregroundPid) : null;
+    const foregroundProcessNameRaw = foreground && (foreground.processName ?? foreground.ProcessName);
+    const foregroundProcessName = typeof foregroundProcessNameRaw === "string" && foregroundProcessNameRaw
+      ? foregroundProcessNameRaw.toLowerCase()
+      : "";
+    const foregroundProc = !foregroundProcessName && Number.isFinite(foregroundPid)
+      ? map.get(foregroundPid)
+      : null;
+    const resolvedForegroundName = foregroundProcessName || (foregroundProc ? foregroundProc.name : "");
     const foregroundHwnd = normalizeHwndString(foreground && (foreground.hwnd ?? foreground.Hwnd));
     const foregroundWtHwnd = foregroundHwnd
       && foregroundClass.toLowerCase() === WINDOWS_TERMINAL_WINDOW_CLASS.toLowerCase()
-      && foregroundProc
-      && WINDOWS_TERMINAL_PROCESS_NAMES.has(foregroundProc.name)
+      && WINDOWS_TERMINAL_PROCESS_NAMES.has(resolvedForegroundName)
         ? foregroundHwnd
         : null;
-    return { processes: map, foregroundWtHwnd };
+    return { processes: map, foregroundWtHwnd, selfNotFound };
   } catch {
-    return { processes: new Map(), foregroundWtHwnd: null };
+    return { processes: new Map(), foregroundWtHwnd: null, selfNotFound: false };
   }
 }
 
@@ -386,6 +736,7 @@ const SKIP_REASON_SNAPSHOT_FAILED = "snapshot-failed";
 // one. Collapsing them would send anyone diagnosing "focus stopped working" down
 // the wrong path.
 const SKIP_REASON_SELF_NOT_FOUND = "snapshot-self-not-found";
+const SKIP_REASON_SNAPSHOT_BACKOFF = "snapshot-backoff";
 
 // pidChain MUST be [] and never null: three adapters (copilot, kimi, workbuddy)
 // do a bare `pidChain.length` with no Array.isArray guard, so null would throw.
@@ -644,6 +995,11 @@ function createPidResolver(options) {
   const getWindowsProcessSnapshotFn = typeof options.getWindowsProcessSnapshot === "function"
     ? options.getWindowsProcessSnapshot
     : getWindowsProcessSnapshot;
+  const nowMs = typeof options.nowMs === "function" ? options.nowMs : Date.now;
+  const snapshotBackoffTtlMs = Number.isInteger(options.snapshotBackoffTtlMs)
+    && options.snapshotBackoffTtlMs > 0
+    ? options.snapshotBackoffTtlMs
+    : undefined;
 
   // #681: the ONE thing anything derived from the agent's command line. Owned by
   // the resolver now (rather than the adapter) because the resolver is what
@@ -654,11 +1010,17 @@ function createPidResolver(options) {
   const deriveHeadless = (cmdline) => (headlessCheck ? headlessCheck(cmdline || "") === true : false);
 
   let _cached = null;
+  let _cachedCompletedAtMs = null;
+  let _cachedOutcomeRecorded = false;
+  let _windowsSnapshotCompletedAtMs = null;
+  let _windowsSkipChecked = false;
+  let _windowsSkipReason = null;
 
   // Why the Windows walk may not run at all (#681). Returns a skipReason, or
   // null to proceed. ZERO spawn on every path: isRemoteHookMode is an env read,
   // readRuntimeIdentity is one readFileSync + JSON.parse, and processAlive is
-  // kill(pid, 0) — a syscall, not a process creation.
+  // kill(pid, 0) — a syscall, not a process creation. Memoized per resolver
+  // instance so eventLifecycle and computeFreshSnapshot share one gate check.
   //
   // ownerPid liveness is a LIVENESS hint, not an ownership proof. processAlive
   // maps EPERM to "alive" (a PID we may not signal still exists), which says
@@ -666,10 +1028,18 @@ function createPidResolver(options) {
   // owner that outlives its HTTP server, stay explicit residuals — see plan
   // §14.1. Do not describe this as authentication.
   function windowsSkipReason() {
-    if (isRemoteHookMode({ env: gateEnv })) return SKIP_REASON_REMOTE;
+    if (_windowsSkipChecked) return _windowsSkipReason;
+    _windowsSkipChecked = true;
+    if (isRemoteHookMode({ env: gateEnv })) {
+      _windowsSkipReason = SKIP_REASON_REMOTE;
+      return _windowsSkipReason;
+    }
     const identity = readRuntimeIdentityFn();
-    if (!identity || !identity.ok) return SKIP_REASON_OFFLINE;
-    if (!processAlive(identity.ownerPid)) return SKIP_REASON_OFFLINE;
+    if (!identity || !identity.ok || !processAlive(identity.ownerPid)) {
+      _windowsSkipReason = SKIP_REASON_OFFLINE;
+      return _windowsSkipReason;
+    }
+    _windowsSkipReason = null;
     return null;
   }
 
@@ -690,7 +1060,12 @@ function createPidResolver(options) {
     }
 
     const { execFileSync } = require("child_process");
-    const winSnapshotResult = isWin ? getWindowsProcessSnapshotFn(execFileSync, windowsSnapshotTimeoutMs) : null;
+    let winSnapshotResult = null;
+    if (isWin) {
+      winSnapshotResult = getWindowsProcessSnapshotFn(execFileSync, windowsSnapshotTimeoutMs, { startPid, maxDepth });
+      // The process-chain walk can delay when this outcome is recorded.
+      _windowsSnapshotCompletedAtMs = nowMs();
+    }
     const winSnapshot = winSnapshotResult ? winSnapshotResult.processes : null;
     const foregroundWtHwnd = winSnapshotResult ? winSnapshotResult.foregroundWtHwnd : null;
 
@@ -703,8 +1078,11 @@ function createPidResolver(options) {
     let agentCommandLine = "";
     let herdrServerPid = null;
     const pidChain = [];
+    const visitedPids = new Set();
 
     for (let i = 0; i < maxDepth; i++) {
+      if (visitedPids.has(pid)) break;
+      visitedPids.add(pid);
       let name, parentPid, commandLine = "", currentProcessStartIdentity = null;
       try {
         if (isWin) {
@@ -831,10 +1209,11 @@ function createPidResolver(options) {
     const tmuxSocket = tmuxSocketFromEnv();
 
     // provenance for the cross-process pid cache (#627). snapshotOk = the
-    // Windows Get-CimInstance snapshot actually returned processes; terminalPid
+    // Windows ancestry snapshot actually returned processes; terminalPid
     // = the raw terminal match BEFORE the `|| lastGoodPid` fallback. Callers use
     // these to refuse caching a degraded walk instead of reverse-inferring from
     // stablePid. Non-Windows has no snapshot step, so snapshotOk is trivially true.
+    const snapshotSelfNotFound = isWin && !!(winSnapshotResult && winSnapshotResult.selfNotFound === true);
     const snapshotOk = isWin ? !!(winSnapshot && winSnapshot.size > 0) : true;
 
     // #681 no-degraded. `terminalPid || lastGoodPid` falls back to the untouched
@@ -843,10 +1222,9 @@ function createPidResolver(options) {
     // there, and checking only the first is not enough:
     //
     //   (a) the snapshot came back empty (spawn blocked, timeout, no rows), or
-    //   (b) the snapshot came back FULL of other processes but WITHOUT our own
-    //       startPid, so the very first winSnapshot.get() missed and the loop
-    //       broke at i=0. snapshotOk is true here, which is exactly what makes
-    //       (b) the sharper trap.
+    //   (b) the snapshot ran cleanly but our own startPid was not found
+    //       (either selfNotFound from the bounded walk or a non-empty snapshot
+    //       lacking startPid so pidChain.length === 0).
     //
     // A wrong pid is worse than no pid: src/state.js merges
     // `sourcePid || existing.sourcePid`, so a truthy-but-wrong value does not
@@ -860,6 +1238,7 @@ function createPidResolver(options) {
     // cannot locate our own process, we have no session to attach a foreground
     // window to, and guessing would mis-attribute whatever window the user
     // happens to have in front.
+    if (snapshotSelfNotFound) return unavailableMetadata(SKIP_REASON_SELF_NOT_FOUND, true);
     if (isWin && !snapshotOk) return unavailableMetadata(SKIP_REASON_SNAPSHOT_FAILED, true);
     if (isWin && pidChain.length === 0) return unavailableMetadata(SKIP_REASON_SELF_NOT_FOUND, true);
 
@@ -885,6 +1264,8 @@ function createPidResolver(options) {
   function freshResolve() {
     if (_cached) return _cached;
     _cached = computeFreshSnapshot();
+    _cachedCompletedAtMs = isWin && !_windowsSkipReason ? _windowsSnapshotCompletedAtMs : nowMs();
+    _cachedOutcomeRecorded = false;
     return _cached;
   }
 
@@ -944,7 +1325,44 @@ function createPidResolver(options) {
   function maybeSweep(pidCache) {
     if (_swept) return;
     _swept = true;
-    pidCache.sweepStalePidCaches({ isProcessAlive: processAlive });
+    pidCache.sweepStalePidCaches({ isProcessAlive: processAlive, nowMs: nowMs() });
+  }
+
+  function unavailableContextMetadata(skipReason, attempted) {
+    const result = {
+      ...unavailableMetadata(skipReason, attempted),
+      headless: false,
+      cacheSource: "none",
+    };
+    Object.defineProperties(result, {
+      agentProcessStartIdentity: { value: null, enumerable: false },
+      sourceProcessStartIdentity: { value: null, enumerable: false },
+    });
+    return result;
+  }
+
+  // Windows snapshot failure backoff (#1432): record only genuine attempted
+  // snapshot-failed outcomes, once per cached snapshot and keyed by timeout tier.
+  // Success clears failures from earlier snapshots. A later failure or one in
+  // the same millisecond survives even when the success is submitted late.
+  // Ordering uses wall time, so a clock rollback can reverse it for one TTL,
+  // bounded by MAX_SNAPSHOT_BACKOFF_TTL_MS.
+  function recordWindowsSnapshotOutcome(pidCache, meta) {
+    if (!isWin || !meta || _cachedOutcomeRecorded) return;
+    _cachedOutcomeRecorded = true;
+    if (meta.attempted === true && meta.skipReason === SKIP_REASON_SNAPSHOT_FAILED) {
+      const currentNow = nowMs();
+      pidCache.writeSnapshotBackoff(windowsSnapshotTimeoutMs, {
+        nowMs: Number.isFinite(_cachedCompletedAtMs) ? _cachedCompletedAtMs : currentNow,
+        currentNowMs: currentNow,
+        ...(snapshotBackoffTtlMs !== undefined ? { ttlMs: snapshotBackoffTtlMs } : {}),
+      });
+    } else if (meta.snapshotOk === true) {
+      pidCache.clearSnapshotBackoff(windowsSnapshotTimeoutMs, {
+        succeededAtMs: _cachedCompletedAtMs,
+        currentNowMs: nowMs(),
+      });
+    }
   }
 
   // start: fresh snapshot (reusing the prewarm), write v2 only when the walk is
@@ -965,6 +1383,7 @@ function createPidResolver(options) {
   function startLifecycle(pidCache, namespace, sessionId, cacheCwd, canDisk, preferAgentPid) {
     if (canDisk) maybeSweep(pidCache);
     const meta = freshMetadata(preferAgentPid);
+    recordWindowsSnapshotOutcome(pidCache, meta);
     if (canDisk && meta.snapshotOk && meta.agentPid) {
       pidCache.writePidCacheV2(namespace, sessionId, cacheCwd, v2SubsetFrom(meta));
       claudeDropV1SameKey(pidCache, namespace, sessionId, cacheCwd);
@@ -1020,7 +1439,15 @@ function createPidResolver(options) {
       const promoted = claudePromote(pidCache, namespace, sessionId, cacheCwd, deriveHeadless);
       if (promoted) return promoted;
     }
+    if (isWin && !_cached) {
+      const skipReason = windowsSkipReason();
+      if (skipReason) return unavailableContextMetadata(skipReason, false);
+      if (pidCache.readSnapshotBackoff(windowsSnapshotTimeoutMs, { nowMs: nowMs() })) {
+        return unavailableContextMetadata(SKIP_REASON_SNAPSHOT_BACKOFF, false);
+      }
+    }
     const meta = freshMetadata(preferAgentPid);
+    recordWindowsSnapshotOutcome(pidCache, meta);
     if (canDisk && meta.snapshotOk && meta.agentPid) {
       // v1 drop mirrors start: unconditional once a usable fresh walk is in
       // hand (privacy-first even when the v2 write fails — see startLifecycle).
@@ -1226,5 +1653,7 @@ module.exports = {
   processAlive,
   WINDOWS_TERMINAL_WINDOW_CLASS,
   WINDOWS_TERMINAL_PROCESS_NAMES,
+  WINDOWS_PROCESS_SNAPSHOT_TYPE_DEF,
+  buildWindowsProcessSnapshotScript,
   normalizePosixProcessName,
 };

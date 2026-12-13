@@ -40,6 +40,10 @@ let mouseDownX, mouseDownY;
 let lastDragClientX;
 let dragReactionDirection = null;
 let dragMoveRAF = null;
+// Backpressure: at most one drag-move awaits main's reply. Main reads the live
+// cursor per move, so a backlog only replays after release (sticky pet).
+let dragMoveInFlight = false;
+let dragMovePending = false;
 const DRAG_THRESHOLD = 3;
 
 // --- Reaction state (tracked here to gate input) ---
@@ -55,15 +59,27 @@ window.hitAPI.onCancelReaction(() => {
 });
 
 function queueDragMove() {
+  if (dragMoveInFlight) {
+    dragMovePending = true;
+    return;
+  }
   if (dragMoveRAF !== null) return;
   dragMoveRAF = requestAnimationFrame(() => {
     dragMoveRAF = null;
     if (!isDragging) return;
-    window.hitAPI.dragMove();
+    dragMoveInFlight = true;
+    Promise.resolve(window.hitAPI.dragMove()).catch(() => {}).finally(() => {
+      dragMoveInFlight = false;
+      if (dragMovePending && isDragging) {
+        dragMovePending = false;
+        queueDragMove();
+      }
+    });
   });
 }
 
 function clearQueuedDragMove() {
+  dragMovePending = false;
   if (dragMoveRAF === null) return;
   cancelAnimationFrame(dragMoveRAF);
   dragMoveRAF = null;
@@ -114,14 +130,17 @@ document.addEventListener("pointermove", (e) => {
   }
 });
 
-function stopDrag() {
+// Only the pointerup is an intentional release, which may throw the pet when
+// gravity is on; the context menu, lost capture or focus and the other paths
+// here interrupt the drag, and the pet just drops.
+function stopDrag(intentional = false) {
   if (!isDragging) return;
   clearQueuedDragMove();
   isDragging = false;
   window.hitAPI.dragLock(false);
   area.classList.remove("dragging");
   if (didDrag) {
-    window.hitAPI.dragEnd();
+    window.hitAPI.dragEnd(intentional === true);
   }
   // A state-change cancel can arrive after pointer movement and clear the
   // input window's local reaction flag. The render window may already have
@@ -133,7 +152,7 @@ function stopDrag() {
 document.addEventListener("pointerup", (e) => {
   if (e.button !== 0) return;
   const wasDrag = didDrag;
-  stopDrag();
+  stopDrag(true);
   if (wasDrag) return;
 
   // macOS Ctrl-click is the system right-click gesture. Let the OS / our
@@ -158,7 +177,7 @@ document.addEventListener("pointerup", (e) => {
 
 area.addEventListener("pointercancel", () => stopDrag());
 area.addEventListener("lostpointercapture", () => { if (isDragging) stopDrag(); });
-window.addEventListener("blur", stopDrag);
+window.addEventListener("blur", () => stopDrag());
 
 // Main released the lock because a user-invoked recovery ran (bring to
 // primary display / send to display / hide show). If this renderer is alive

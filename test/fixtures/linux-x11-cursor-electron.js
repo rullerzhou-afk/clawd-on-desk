@@ -12,6 +12,7 @@ const ROUNDS = 200;
 const MISSING_WINDOW = 0x1ffffffe; // 29-bit max minus one: valid shape, no such window
 
 app.whenReady().then(() => {
+  console.log("LINUX_X11_CURSOR_READY");
   let bindings;
   try {
     bindings = loadXcbPointerBindings(require("koffi"));

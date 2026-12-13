@@ -96,6 +96,16 @@ const CACHE_PREFIX = "clawd-pidcache-";
 // classification is unambiguous.
 const CACHE_PREFIX_V2 = "clawd-pidcache2-";
 const CACHE_VERSION_V2 = 2;
+// Windows snapshot failure backoff (#1432): distinct non-overlapping prefix
+// keyed by snapshot timeout budget (e.g. 3000 vs 5000 ms), never by session.
+const CACHE_PREFIX_SNAPSHOT_BACKOFF = "clawd-win-snapshot-backoff-";
+const SNAPSHOT_BACKOFF_VERSION = 1;
+const DEFAULT_SNAPSHOT_BACKOFF_TTL_MS = 5000;
+const MAX_SNAPSHOT_BACKOFF_TTL_MS = 60 * 1000;
+const MAX_SNAPSHOT_BACKOFF_BYTES = 4096;
+const BACKOFF_LOCK_MAX_WAIT_MS = 200;
+const BACKOFF_LOCK_RETRY_MS = 5;
+const BACKOFF_LOCK_STALE_MS = 10 * 1000;
 // Sweep-only age floor: a file must be idle (mtime) at least this long before
 // it is even considered for cleanup. This is NOT a read-validity clock (see
 // module doc above) — it only bounds how eagerly the low-frequency
@@ -413,6 +423,306 @@ function dropPidCacheV2(namespace, sessionId, cacheCwd) {
   }
 }
 
+// ── Windows snapshot failure backoff (#1432) ──────────────────────────────────
+// Cross-process cooldown keyed ONLY by the snapshot timeout budget tier (e.g.
+// 3000 vs 5000 ms), never by session: a snapshot timeout is a machine-level
+// WMI/PowerShell failure, so uncacheable sessions benefit too, while a 3000 ms
+// timeout never suppresses a 5000 ms budget tier that can still succeed.
+// TTL is measured from failure completion time and reads never renew it.
+function isPositiveTimeoutBudget(value) {
+  return Number.isSafeInteger(value) && value > 0;
+}
+
+function snapshotBackoffFilePath(timeoutMs) {
+  if (!isPositiveTimeoutBudget(timeoutMs)) return null;
+  return path.join(cacheDir(), `${CACHE_PREFIX_SNAPSHOT_BACKOFF}${timeoutMs}.json`);
+}
+
+function isValidSnapshotBackoffShape(obj, timeoutMs, now) {
+  if (!obj || typeof obj !== "object") return false;
+  if (obj.version !== SNAPSHOT_BACKOFF_VERSION) return false;
+  if (obj.timeoutMs !== timeoutMs) return false;
+  if (!Number.isFinite(obj.failedAtMs) || !Number.isFinite(obj.expiresAtMs)) return false;
+  if (obj.expiresAtMs <= obj.failedAtMs) return false;
+  if (obj.expiresAtMs - obj.failedAtMs > MAX_SNAPSHOT_BACKOFF_TTL_MS) return false;
+  if (obj.failedAtMs > now + MAX_SNAPSHOT_BACKOFF_TTL_MS) return false;
+  if (obj.expiresAtMs > now + MAX_SNAPSHOT_BACKOFF_TTL_MS) return false;
+  return true;
+}
+
+function readSnapshotBackoffState(file, timeoutMs, now, stat) {
+  let contents;
+  try {
+    const st = stat || fs.lstatSync(file);
+    if (!st.isFile() || st.size > MAX_SNAPSHOT_BACKOFF_BYTES) return { state: "invalid" };
+    contents = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    return { state: err?.code === "ENOENT" ? "missing" : "unreadable" };
+  }
+  let obj;
+  try {
+    obj = JSON.parse(contents);
+  } catch {
+    return { state: "invalid" };
+  }
+  if (!isValidSnapshotBackoffShape(obj, timeoutMs, now) || now >= obj.expiresAtMs) {
+    return { state: "invalid" };
+  }
+  return {
+    state: "active",
+    record: {
+      version: obj.version,
+      timeoutMs: obj.timeoutMs,
+      failedAtMs: obj.failedAtMs,
+      expiresAtMs: obj.expiresAtMs,
+    },
+  };
+}
+
+function readActiveSnapshotBackoffAtPath(file, timeoutMs, now) {
+  return readSnapshotBackoffState(file, timeoutMs, now).record || null;
+}
+
+// Read-only: never touches mtime or renews TTL. Returns the active backoff
+// record when now < expiresAtMs, or null when absent / corrupt / expired.
+function readSnapshotBackoff(timeoutMs, options = {}) {
+  const file = snapshotBackoffFilePath(timeoutMs);
+  if (!file) return null;
+  const now = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  return readActiveSnapshotBackoffAtPath(file, timeoutMs, now);
+}
+
+function sleepSync(ms) {
+  try {
+    const signal = new Int32Array(new SharedArrayBuffer(4));
+    Atomics.wait(signal, 0, 0, ms);
+  } catch {}
+}
+
+// In-process test seam for retry timing and the race before taking the reclaim lock.
+let _backoffLockHooks = {};
+function __setBackoffLockHooksForTests(hooks = {}) {
+  _backoffLockHooks = hooks;
+}
+
+function readLockOwnerToken(lockPath) {
+  try {
+    return fs.readFileSync(path.join(lockPath, "owner"), "utf8");
+  } catch (err) {
+    return err?.code === "ENOENT" ? "" : null;
+  }
+}
+
+function readDeadLockOwnerToken(lockPath, nowMs) {
+  const token = readLockOwnerToken(lockPath);
+  if (token === null) return null;
+  const match = /^(\d+)-(\d+)-[0-9a-f]+$/.exec(token);
+  if (match) {
+    const ownerPid = Number(match[1]);
+    if (Number.isInteger(ownerPid) && ownerPid > 0) {
+      try {
+        process.kill(ownerPid, 0);
+      } catch (err) {
+        if (err && err.code === "ESRCH") return token;
+      }
+    }
+    const createdAt = Number(match[2]);
+    // Age also covers PID reuse. A live owner paused past this limit can be
+    // reclaimed and may write an older record when it resumes.
+    if (Number.isFinite(createdAt) && nowMs - createdAt > BACKOFF_LOCK_STALE_MS) return token;
+    return null;
+  }
+  try {
+    const st = fs.lstatSync(lockPath);
+    return nowMs - st.mtimeMs > BACKOFF_LOCK_STALE_MS ? token : null;
+  } catch {
+    return null;
+  }
+}
+
+function quarantineAndRemoveLock(lockPath) {
+  const quarantine = `${lockPath}.orphan-${process.pid}-${crypto.randomBytes(6).toString("hex")}`;
+  try {
+    fs.renameSync(lockPath, quarantine);
+  } catch (err) {
+    return err?.code === "ENOENT";
+  }
+  try { fs.rmSync(quarantine, { recursive: true, force: true }); } catch {}
+  return true;
+}
+
+// After a crash, two cleaners can see the same stale mtime and the slower one
+// can remove a replacement. A reclaimer paused past the age limit can also
+// lose its lock and resume. Either race can allow an out-of-order write.
+function removeStaleBackoffReclaimLock(reclaimPath) {
+  try {
+    const st = fs.lstatSync(reclaimPath);
+    if (Date.now() - st.mtimeMs > BACKOFF_LOCK_STALE_MS) fs.rmdirSync(reclaimPath);
+  } catch {}
+}
+
+// If we read the same token under .reclaim after ESRCH, it's the same dead
+// lock. Its owner cannot release it, and other reclaimers cannot move it.
+// An owner judged dead by age may still be paused.
+// On POSIX, a publisher can rename a new lock over an empty lock directory.
+// Quarantining that path could move and delete the new lock. rmdirSync fails
+// on a nonempty directory, preserving the new lock.
+function reclaimDeadSnapshotBackoffLock(lockPath) {
+  if (readDeadLockOwnerToken(lockPath, Date.now()) === null) return false;
+  _backoffLockHooks.afterOwnerJudgedDead?.(lockPath);
+  const reclaimPath = `${lockPath}.reclaim`;
+  try {
+    fs.mkdirSync(reclaimPath);
+  } catch (err) {
+    if (err?.code === "EEXIST") removeStaleBackoffReclaimLock(reclaimPath);
+    return false;
+  }
+  try {
+    // Another reclaimer may have replaced the lock before we took .reclaim.
+    const deadOwnerToken = readDeadLockOwnerToken(lockPath, Date.now());
+    if (deadOwnerToken === null || readLockOwnerToken(lockPath) !== deadOwnerToken) return false;
+    if (deadOwnerToken !== "") return quarantineAndRemoveLock(lockPath);
+    try {
+      fs.rmdirSync(lockPath);
+      return true;
+    } catch (err) {
+      return err?.code === "ENOENT";
+    }
+  } finally {
+    try { fs.rmdirSync(reclaimPath); } catch {}
+  }
+}
+
+// Both this lock and session-recovery-lease.js publish a pending directory by
+// atomic rename. Backoff reclaims dead locks during acquisition and sweep under
+// a reclaim lock. The lease reclaims in a separate cleanup step.
+function acquireSnapshotBackoffLock(filePath, options = {}) {
+  const lockPath = `${filePath}.lock`;
+  const ownerPath = path.join(lockPath, "owner");
+  const token = `${process.pid}-${Date.now()}-${crypto.randomBytes(8).toString("hex")}`;
+  const pendingPath = `${lockPath}.pending-${token}`;
+  const pendingOwnerPath = path.join(pendingPath, "owner");
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.mkdirSync(pendingPath, { mode: 0o700 });
+  } catch {
+    return null;
+  }
+  let published = false;
+  try {
+    try {
+      fs.writeFileSync(pendingOwnerPath, token, { encoding: "utf8", flag: "wx", mode: 0o600 });
+    } catch {
+      return null;
+    }
+    const { now = () => performance.now(), sleep = sleepSync } = _backoffLockHooks;
+    const deadline = now() + BACKOFF_LOCK_MAX_WAIT_MS;
+    do {
+      try {
+        fs.renameSync(pendingPath, lockPath);
+        published = true;
+        return { lockPath, ownerPath, token };
+      } catch (err) {
+        // Windows can report EPERM for an existing lock or a transient file hold.
+        if (!["EEXIST", "ENOTEMPTY", "EPERM", "EACCES"].includes(err?.code)) return null;
+      }
+      const reclaimed = reclaimDeadSnapshotBackoffLock(lockPath);
+      if (options.nonBlocking === true) return null;
+      if (reclaimed) continue;
+      const remaining = deadline - now();
+      if (remaining <= 0) return null;
+      sleep(Math.min(BACKOFF_LOCK_RETRY_MS, remaining));
+    } while (now() < deadline);
+    return null;
+  } finally {
+    if (!published) {
+      try { fs.rmSync(pendingPath, { recursive: true, force: true }); } catch {}
+    }
+  }
+}
+
+function releaseSnapshotBackoffLock(lock) {
+  if (!lock) return;
+  try {
+    if (fs.readFileSync(lock.ownerPath, "utf8") !== lock.token) return;
+    fs.unlinkSync(lock.ownerPath);
+    fs.rmdirSync(lock.lockPath);
+  } catch {}
+}
+
+// nowMs is when the snapshot failed, which sets the TTL. currentNowMs is the
+// wall clock at submission, used to check whether a record has expired.
+function writeSnapshotBackoff(timeoutMs, options = {}) {
+  const file = snapshotBackoffFilePath(timeoutMs);
+  if (!file) return false;
+  const failedAtMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const currentNowMs = Number.isFinite(options.currentNowMs) ? options.currentNowMs : failedAtMs;
+  const ttlMs = Number.isInteger(options.ttlMs) && options.ttlMs > 0
+    ? Math.min(options.ttlMs, MAX_SNAPSHOT_BACKOFF_TTL_MS)
+    : DEFAULT_SNAPSHOT_BACKOFF_TTL_MS;
+  const next = {
+    version: SNAPSHOT_BACKOFF_VERSION,
+    timeoutMs,
+    failedAtMs,
+    expiresAtMs: failedAtMs + ttlMs,
+  };
+  if (currentNowMs >= next.expiresAtMs) return false;
+  const lock = acquireSnapshotBackoffLock(file);
+  if (!lock) return false;
+  try {
+    const { state, record: existing } = readSnapshotBackoffState(file, timeoutMs, currentNowMs);
+    if (state === "unreadable") return false;
+    if (
+      existing
+      && (
+        existing.expiresAtMs > next.expiresAtMs
+        || (existing.expiresAtMs === next.expiresAtMs && existing.failedAtMs >= next.failedAtMs)
+      )
+    ) {
+      // An equal or newer backoff is already in effect.
+      return true;
+    }
+    writeJsonAtomic(file, next);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    releaseSnapshotBackoffLock(lock);
+  }
+}
+
+// succeededAtMs is when the snapshot succeeded. Omit it for unconditional
+// cleanup. currentNowMs is the wall clock used to check expiry.
+function clearSnapshotBackoff(timeoutMs, options = {}) {
+  const file = snapshotBackoffFilePath(timeoutMs);
+  if (!file) return;
+  const compareSuccess = Object.hasOwn(options, "succeededAtMs");
+  if (compareSuccess && !Number.isFinite(options.succeededAtMs)) return;
+  const lock = acquireSnapshotBackoffLock(file);
+  if (!lock) return;
+  try {
+    if (compareSuccess) {
+      const now = Number.isFinite(options.currentNowMs) ? options.currentNowMs : Date.now();
+      const { state, record } = readSnapshotBackoffState(file, timeoutMs, now);
+      if (state === "missing" || state === "unreadable") return;
+      if (record && record.failedAtMs >= options.succeededAtMs) return;
+    }
+    fs.unlinkSync(file);
+  } catch {
+    /* already gone / race — fine */
+  } finally {
+    releaseSnapshotBackoffLock(lock);
+  }
+}
+
+function parseSnapshotBackoffNameBudget(name) {
+  if (!name.startsWith(CACHE_PREFIX_SNAPSHOT_BACKOFF) || !name.endsWith(".json")) return null;
+  const raw = name.slice(CACHE_PREFIX_SNAPSHOT_BACKOFF.length, -".json".length);
+  if (!/^[1-9]\d*$/.test(raw)) return null;
+  const parsed = Number(raw);
+  return isPositiveTimeoutBudget(parsed) ? parsed : null;
+}
+
 // Classify a temp-dir entry as a v1/v2 cache file or neither. The prefixes are
 // non-overlapping under startsWith (see module doc), so this is unambiguous.
 function classifyPidCacheName(name) {
@@ -451,6 +761,45 @@ function sweepStalePidCaches(options = {}) {
     return;
   }
   for (const name of names) {
+    if (name.startsWith(CACHE_PREFIX_SNAPSHOT_BACKOFF) && name.includes(".json.lock")) {
+      const full = path.join(dir, name);
+      try {
+        if (name.endsWith(".json.lock")) {
+          reclaimDeadSnapshotBackoffLock(full);
+        } else if (name.endsWith(".json.lock.reclaim")) {
+          removeStaleBackoffReclaimLock(full);
+        } else {
+          const st = fs.lstatSync(full);
+          if (Date.now() - st.mtimeMs > BACKOFF_LOCK_STALE_MS) {
+            // If a pending publisher resumes during removal after its owner
+            // was deleted, the ownerless lock can block this tier until stale.
+            fs.rmSync(full, { recursive: true, force: true });
+          }
+        }
+      } catch {}
+      continue;
+    }
+    if (name.startsWith(CACHE_PREFIX_SNAPSHOT_BACKOFF) && name.endsWith(".json")) {
+      const full = path.join(dir, name);
+      const lock = acquireSnapshotBackoffLock(full, { nonBlocking: true });
+      if (!lock) continue;
+      try {
+        const st = fs.lstatSync(full);
+        if (st.isDirectory()) continue;
+        const expectedBudget = parseSnapshotBackoffNameBudget(name);
+        const state = expectedBudget === null
+          ? "invalid"
+          : readSnapshotBackoffState(full, expectedBudget, now, st).state;
+        // A record older than the maximum TTL can be swept even if unreadable.
+        const staleUnreadable = state === "unreadable" && now - st.mtimeMs > MAX_SNAPSHOT_BACKOFF_TTL_MS;
+        if (state === "invalid" || staleUnreadable) fs.unlinkSync(full);
+      } catch {
+        /* raced with a writer/other sweeper — skip */
+      } finally {
+        releaseSnapshotBackoffLock(lock);
+      }
+      continue;
+    }
     const kind = classifyPidCacheName(name);
     if (!kind) continue;
     const full = path.join(dir, name);
@@ -523,6 +872,16 @@ module.exports = {
   writePidCacheV2IfAbsent,
   touchPidCacheV2,
   dropPidCacheV2,
-  // Test-only seam (no production env surface); see cacheDir() above.
+  // Windows snapshot failure backoff (#1432)
+  CACHE_PREFIX_SNAPSHOT_BACKOFF,
+  SNAPSHOT_BACKOFF_VERSION,
+  DEFAULT_SNAPSHOT_BACKOFF_TTL_MS,
+  MAX_SNAPSHOT_BACKOFF_TTL_MS,
+  snapshotBackoffFilePath,
+  readSnapshotBackoff,
+  writeSnapshotBackoff,
+  clearSnapshotBackoff,
+  // Test-only seams (no production env surface).
   __setCacheDirForTests,
+  __setBackoffLockHooksForTests,
 };

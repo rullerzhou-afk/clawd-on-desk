@@ -151,6 +151,23 @@ function readInstallationIdentity({ recordPath, safeStorage, fsImpl = fs }) {
   };
 }
 
+// True when any profile carries state that only a deploy, an isolated runtime
+// or an identity rotation writes, i.e. something remote may already be bound to
+// this installation's identity. A freshly added profile has none of these:
+// remoteSsh.add strips them along with the other trusted fields and deploy
+// metadata.
+function hasPersistedRemoteAuthority(profiles) {
+  return Array.isArray(profiles) && profiles.some((profile) => profile && (
+    typeof profile.routingNonce === "string"
+    || typeof profile.previousNonce === "string"
+    || !!profile.identityTxn
+    || profile.isolatedActive === true
+    || !!profile.isolatedRuntime
+    || (Array.isArray(profile.managedDeployTargets) && profile.managedDeployTargets.length > 0)
+    || (Number.isFinite(profile.lastDeployedAt) && profile.lastDeployedAt > 0)
+  ));
+}
+
 function loadOrCreateInstallationIdentity({
   userDataDir,
   expectedInstallId,
@@ -428,6 +445,7 @@ module.exports = {
   atomicWriteRecord,
   mintInstallationIdentity,
   readInstallationIdentity,
+  hasPersistedRemoteAuthority,
   loadOrCreateInstallationIdentity,
   createIdentityTxn,
   mintRoutingNonce,

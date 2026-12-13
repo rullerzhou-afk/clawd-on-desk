@@ -13,6 +13,7 @@ const {
 const {
   deriveInstallId,
   installationIdentityPath,
+  hasPersistedRemoteAuthority,
   loadOrCreateInstallationIdentity,
   readInstallationIdentity,
   createIdentityTxn,
@@ -401,4 +402,47 @@ test("remote identity document binds nonce to installation, profile, and layout"
     deployedAt: 12345,
   });
   assert.equal(Object.isFrozen(doc), true);
+});
+
+test("hasPersistedRemoteAuthority is false for no profiles or freshly added ones", () => {
+  const { commandRegistry } = require("../src/settings-actions");
+  assert.equal(hasPersistedRemoteAuthority(undefined), false);
+  assert.equal(hasPersistedRemoteAuthority([]), false);
+  assert.equal(hasPersistedRemoteAuthority([null]), false);
+  // remoteSsh.add strips the fields that only deploys write, even when the
+  // renderer sends them.
+  const added = commandRegistry["remoteSsh.add"]({
+    id: "p1",
+    label: "My Pi",
+    host: "user@pi",
+    remoteForwardPort: 23333,
+    routingNonce: "a".repeat(32),
+    lastDeployedAt: 12345,
+    managedDeployTargets: [{ host: "user@pi" }],
+  }, { snapshot: { remoteSsh: { profiles: [] } } });
+  assert.equal(added.status, "ok");
+  assert.equal(hasPersistedRemoteAuthority(added.commit.remoteSsh.profiles), false);
+});
+
+test("hasPersistedRemoteAuthority is true once any profile carries deploy or identity state", () => {
+  const base = { id: "p1", host: "user@pi", remoteForwardPort: 23333 };
+  const bound = [
+    { routingNonce: "a".repeat(32) },
+    { previousNonce: "b".repeat(32) },
+    { identityTxn: { phase: "rotating" } },
+    { isolatedActive: true },
+    { isolatedRuntime: { runtimeKey: "k" } },
+    { managedDeployTargets: [{ host: "user@pi" }] },
+    { lastDeployedAt: 12345 },
+  ];
+  for (const fields of bound) {
+    assert.equal(
+      hasPersistedRemoteAuthority([{ ...base, id: "p0" }, { ...base, ...fields }]),
+      true,
+      JSON.stringify(fields),
+    );
+  }
+  for (const fields of [{ managedDeployTargets: [] }, { lastDeployedAt: 0 }, { isolatedActive: false }]) {
+    assert.equal(hasPersistedRemoteAuthority([{ ...base, ...fields }]), false, JSON.stringify(fields));
+  }
 });

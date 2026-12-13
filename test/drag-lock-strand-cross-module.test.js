@@ -51,7 +51,7 @@ function createRenderer() {
         onThemeConfig: () => {},
         dragLock: (v) => apiCalls.push(["dragLock", v]),
         dragMove: () => apiCalls.push(["dragMove"]),
-        dragEnd: () => apiCalls.push(["dragEnd"]),
+        dragEnd: (intentional) => apiCalls.push(["dragEnd", intentional]),
         showContextMenu: () => apiCalls.push(["showContextMenu"]),
         focusTerminal: () => {},
         exitMiniMode: () => {},
@@ -114,6 +114,8 @@ class FakeIpcMain {
   removeListener(channel, listener) {
     if (this.listeners.get(channel) === listener) this.listeners.delete(channel);
   }
+  handle(channel, handler) { this.listeners.set(channel, handler); }
+  removeHandler(channel) { this.listeners.delete(channel); }
   send(channel, ...args) {
     const listener = this.listeners.get(channel);
     assert.strictEqual(typeof listener, "function", `missing IPC listener ${channel}`);
@@ -124,7 +126,7 @@ class FakeIpcMain {
 // Mirrors pet-window-runtime's releaseStrandedDragLock + main.js's
 // onStrandedDragLockReleased hook: release the main-side lock, then push
 // force-drag-release so the renderer unwinds its own gesture state.
-function createMainSide() {
+function createMainSide(overrides = {}) {
   const renderer = createRenderer();
   const ipcMain = new FakeIpcMain();
   const state = {
@@ -181,16 +183,17 @@ function createMainSide() {
     openTerminalAt: async () => ({ ok: true }),
     dropLog: () => {},
     isMacPlatform: false,
+    ...overrides,
   });
 
   // Bridge the renderer's outbound calls into the real IPC layer, exactly like
-  // preload-hit.js does over ipcRenderer.send.
+  // preload-hit.js does over ipcRenderer.send / invoke.
   const originalPush = renderer.apiCalls.push.bind(renderer.apiCalls);
   renderer.apiCalls.push = (...entries) => {
     for (const [name, arg] of entries) {
       if (name === "dragLock") ipcMain.send("drag-lock", arg);
       else if (name === "dragMove") ipcMain.send("drag-move");
-      else if (name === "dragEnd") ipcMain.send("drag-end");
+      else if (name === "dragEnd") ipcMain.send("drag-end", arg === true);
       else if (name === "showContextMenu") ipcMain.send("show-context-menu");
     }
     return originalPush(...entries);
@@ -304,5 +307,49 @@ describe("stranded drag release across renderer + main (#997 / #998)", () => {
     h.renderer.pointerup(140);
     assert.deepStrictEqual(h.renderer.locks(), [true, false]);
     assert.equal(h.state.menuRequests, 1);
+  });
+});
+
+// Gravity measures the throw only when the drag end reaches main as an
+// intentional release; an interrupted drag must arrive as a plain drop.
+describe("gravity throw only on an intentional release, across renderer + main", () => {
+  function createGravitySide() {
+    const fallIntents = [];
+    const h = createMainSide({
+      startGravityFall: (_onEnd, intentional) => fallIntents.push(intentional),
+    });
+    return { h, fallIntents };
+  }
+
+  it("letting go of the button reaches the fall as an intentional release", () => {
+    const { h, fallIntents } = createGravitySide();
+    h.renderer.pointerdown(100, 100);
+    h.renderer.pointermove(180, 90, 1);
+    h.renderer.pointerup(180);
+    assert.deepStrictEqual(fallIntents, [true]);
+  });
+
+  it("the context menu opened mid-drag reaches the fall as a plain drop", () => {
+    const { h, fallIntents } = createGravitySide();
+    h.renderer.pointerdown(100, 100);
+    h.renderer.pointermove(180, 90, 1);
+    h.renderer.contextmenu();
+    h.renderer.pointerup(180);
+    assert.equal(h.state.menuRequests, 1);
+    assert.deepStrictEqual(fallIntents, [false]);
+  });
+
+  it("a recovery or a swallowed pointerup mid-drag reaches the fall as a plain drop", () => {
+    const recovered = createGravitySide();
+    recovered.h.renderer.pointerdown(100, 100);
+    recovered.h.renderer.pointermove(180, 90, 1);
+    recovered.h.releaseStrandedDragLock();
+    assert.deepStrictEqual(recovered.fallIntents, [false]);
+
+    const swallowed = createGravitySide();
+    swallowed.h.renderer.pointerdown(100, 100);
+    swallowed.h.renderer.pointermove(180, 90, 1);
+    swallowed.h.renderer.pointermove(200, 90, 0);
+    assert.deepStrictEqual(swallowed.fallIntents, [false]);
   });
 });

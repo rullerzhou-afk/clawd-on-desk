@@ -24,11 +24,18 @@ function harness(options = {}) {
   let coin = null;
   const statuses = [];
   let calls = 0;
+  let loads = 0;
+  let decryptInspections = 0;
   const signals = [];
   const credentialStore = {
-    inspectMetadata: () => ({ configured: !!credential, credentialId: credential?.credentialId }),
-    inspect: () => ({ configured: !!credential, decryptable: !!credential }),
-    load: () => credential,
+    inspectMetadata: () => ({ configured: !!credential, credentialId: credential?.credentialId,
+      updatedAt: credential?.updatedAt }),
+    inspect: () => { decryptInspections++; throw new Error("decrypting inspection"); },
+    load: () => {
+      loads++;
+      if (options.loadError) throw options.loadError;
+      return credential;
+    },
     save: (apiKey) => {
       if (options.saveFails) throw new Error("sk-private save failure");
       credential = { apiKey, credentialId: ID_B };
@@ -80,7 +87,8 @@ function harness(options = {}) {
       runtime = createDeepseekBalanceRuntime(dependencies);
       return runtime.initialize();
     },
-    get calls() { return calls; }, get clears() { return clears; }, get record() { return record; },
+    get calls() { return calls; }, get loads() { return loads; },
+    get decryptInspections() { return decryptInspections; }, get clears() { return clears; }, get record() { return record; },
     get credential() { return credential; }, get settings() { return settings; },
     setEnabled(enabled) { settings.deepseekBalanceCollectionEnabled = enabled; },
     disableAgent() { settings.agents["deepseek-harness"].enabled = false; },
@@ -92,21 +100,85 @@ function harness(options = {}) {
   };
 }
 
-test("DeepSeek polling starts immediately, repeats every five minutes and stops at exit", async () => {
+test("DeepSeek startup only arms polling, which repeats every five minutes and stops at exit", async () => {
   const h = harness();
-  await h.runtime.initialize(); await tick();
-  assert.equal(h.calls, 1);
-  await h.advance(POLL_INTERVAL_MS - 1); assert.equal(h.calls, 1);
-  await h.advance(1); assert.equal(h.calls, 2);
+  await h.runtime.initialize();
+  assert.equal(h.timers.size, 1);
+  assert.equal(h.runtime.getStatus().state, "ready");
+  assert.equal(h.runtime.getStatus().decryptable, true);
+  assert.equal(h.decryptInspections, 0);
+  assert.equal(h.loads, 0);
+  assert.equal(h.calls, 0);
+  await h.advance(POLL_INTERVAL_MS - 1); assert.equal(h.loads, 0);
+  await h.advance(1); assert.equal(h.loads, 1); assert.equal(h.calls, 1);
+  await h.advance(POLL_INTERVAL_MS); assert.equal(h.calls, 2);
   h.runtime.dispose();
   await h.advance(POLL_INTERVAL_MS); assert.equal(h.calls, 2);
   assert.equal(h.timers.size, 0);
 });
 
+test("DeepSeek settings changes before initialization cannot start polling but still clear a closed gate", async () => {
+  const h = harness({ enabled: false });
+  h.runtime.onSettingsChanged();
+  assert.equal(h.clears, 1);
+  h.setEnabled(true);
+  h.runtime.onSettingsChanged();
+  assert.equal(h.loads, 0);
+  assert.equal(h.timers.size, 0);
+  await h.runtime.initialize();
+  assert.equal(h.loads, 0);
+  await h.advance(POLL_INTERVAL_MS);
+  assert.equal(h.loads, 1);
+});
+
+for (const [code, state] of [["DEEPSEEK_BALANCE_STORAGE_UNAVAILABLE", "secure-storage-unavailable"],
+  ["DEEPSEEK_BALANCE_CREDENTIAL_INVALID", "credential-unreadable"]]) {
+  test(`DeepSeek reports ${state} only after a failed poll and only for that credential`, async () => {
+    const options = { loadError: Object.assign(new Error("unavailable"), { code }) };
+    const h = harness(options);
+    await h.runtime.initialize();
+    assert.equal(h.runtime.getStatus().decryptable, true);
+    await h.advance(POLL_INTERVAL_MS);
+    assert.equal(h.runtime.getStatus().decryptable, true);
+    assert.equal(h.runtime.getStatus().state, state);
+    assert.equal(h.calls, 0);
+    assert.equal(h.loads, 1);
+    delete options.loadError;
+    assert.equal((await h.runtime.refresh()).status, "ok");
+    assert.equal(h.runtime.getStatus().decryptable, true);
+    assert.equal(h.runtime.getStatus().state, "fresh");
+
+    options.loadError = Object.assign(new Error("unavailable again"), { code });
+    await h.advance(POLL_INTERVAL_MS);
+    assert.equal(h.runtime.getStatus().state, state);
+    h.credential.updatedAt = 123;
+    assert.equal(h.runtime.getStatus().decryptable, true);
+    assert.equal(h.runtime.getStatus().state, "ready");
+    await h.advance(POLL_INTERVAL_MS);
+    assert.equal(h.runtime.getStatus().state, state);
+    h.credentialStore.save("sk-external-replacement");
+    assert.equal(h.runtime.getStatus().decryptable, true);
+    assert.equal(h.runtime.getStatus().state, "ready");
+    assert.equal(h.decryptInspections, 0);
+    assert.equal(h.loads, 4);
+  });
+}
+
+test("DeepSeek reports corrupt credential metadata without trying to decrypt it", () => {
+  const h = harness();
+  h.credentialStore.inspectMetadata = () => { throw new Error("corrupt record"); };
+  const status = h.runtime.getStatus();
+  assert.equal(status.configured, true);
+  assert.equal(status.decryptable, false);
+  assert.equal(status.state, "credential-unreadable");
+  assert.equal(h.loads, 0);
+  assert.equal(h.decryptInspections, 0);
+});
+
 test("DeepSeek collection and agent gates prevent requests and clear old coins", async () => {
   for (const options of [{ enabled: false }, { agentEnabled: false }, { noKey: true }]) {
     const h = harness(options);
-    await h.runtime.initialize(); await tick();
+    await h.runtime.initialize(); await h.advance(POLL_INTERVAL_MS);
     assert.equal(h.calls, 0); assert.ok(h.clears > 0);
     h.runtime.dispose();
   }
@@ -121,8 +193,7 @@ test("DeepSeek collection and agent gates prevent requests and clear old coins",
 test("DeepSeek in-flight fence prevents concurrent refreshes and drops disabled responses", async () => {
   let resolve;
   const h = harness({ fetch: () => new Promise((done) => { resolve = done; }) });
-  await h.runtime.initialize(); await tick();
-  await h.advance(POLL_INTERVAL_MS);
+  await h.runtime.initialize(); await h.advance(POLL_INTERVAL_MS);
   const duplicate = h.runtime.refresh(); await tick(); assert.equal(h.calls, 1);
   await duplicate;
   h.setEnabled(false); h.runtime.onSettingsChanged();
@@ -134,7 +205,7 @@ test("DeepSeek in-flight fence prevents concurrent refreshes and drops disabled 
 test("DeepSeek suspend/resume waits for an old request to settle before replacing it", async () => {
   const resolvers = [];
   const h = harness({ fetch: () => new Promise((done) => resolvers.push(done)) });
-  await h.runtime.initialize(); await tick();
+  await h.runtime.initialize(); await h.advance(POLL_INTERVAL_MS);
   h.runtime.suspend(); h.runtime.resume(); await tick();
   assert.equal(h.calls, 1);
   resolvers[0](success("1")); await tick();
@@ -149,7 +220,7 @@ test("DeepSeek suspend/resume waits for an old request to settle before replacin
 test("DeepSeek 401 stops polling until explicit reconnect", async () => {
   let result = success();
   const h = harness({ fetch: async () => result });
-  await h.runtime.initialize(); await tick();
+  await h.runtime.initialize(); await h.advance(POLL_INTERVAL_MS);
   result = { kind: "credential-rejected", statusCode: 401 };
   await h.advance(POLL_INTERVAL_MS);
   assert.equal(h.runtime.getStatus().state, "credential-rejected");
@@ -168,7 +239,7 @@ for (const kind of ["payment-required", "rate-limited", "server-error", "timeout
   test(`DeepSeek ${kind} preserves old quota and retries next period`, async () => {
     let result = success();
     const h = harness({ fetch: async () => result });
-    await h.runtime.initialize(); await tick();
+    await h.runtime.initialize(); await h.advance(POLL_INTERVAL_MS);
     const clears = h.clears;
     result = { kind };
     await h.advance(POLL_INTERVAL_MS);
@@ -199,8 +270,10 @@ test("DeepSeek connect, disconnect and forget keep the key outside public status
 test("DeepSeek startup clears quota after interruption between credential and runtime writes", async () => {
   const h = harness({ record: { version: 1, credentialId: ID_B, currency: "CNY",
     baseline: 500, lastAmount: 400, capturedAt: 1000 } });
-  await h.runtime.initialize(); await tick();
+  await h.runtime.initialize();
   assert.ok(h.clears >= 1);
+  assert.equal(h.record, null);
+  await h.advance(POLL_INTERVAL_MS);
   assert.equal(h.commits[0].deepseekBalance.baseline, 100);
   assert.equal(h.record.credentialId, ID_A);
   h.runtime.dispose();
@@ -209,7 +282,7 @@ test("DeepSeek startup clears quota after interruption between credential and ru
 test("DeepSeek runtime persistence failure clears a quota that could not be bound", async () => {
   const h = harness({ writeFails: true, record: { version: 1, credentialId: ID_A, currency: "CNY",
     baseline: 100, lastAmount: 100, capturedAt: 1000 } });
-  await h.runtime.initialize(); await tick();
+  await h.runtime.initialize(); await h.advance(POLL_INTERVAL_MS);
   assert.equal(h.commits.length, 1); assert.equal(h.clears, 1);
   assert.equal(h.runtime.getStatus().reason, "runtime-persistence-failed");
   h.runtime.dispose();
@@ -229,7 +302,7 @@ test("DeepSeek connecting a disabled agent saves opt-in without querying", async
 test("DeepSeek exit aborts an active request and never accepts its late result", async () => {
   let resolve;
   const h = harness({ fetch: () => new Promise((done) => { resolve = done; }) });
-  await h.runtime.initialize(); await tick();
+  await h.runtime.initialize(); await h.advance(POLL_INTERVAL_MS);
   h.runtime.dispose();
   assert.equal(h.signals[0].aborted, true);
   resolve(success()); await tick();
@@ -240,7 +313,7 @@ test("DeepSeek exit aborts an active request and never accepts its late result",
 test("DeepSeek discards a response when canonical opt-in changed without a callback", async () => {
   let resolve;
   const h = harness({ fetch: () => new Promise((done) => { resolve = done; }) });
-  await h.runtime.initialize(); await tick();
+  await h.runtime.initialize(); await h.advance(POLL_INTERVAL_MS);
   h.setEnabled(false);
   resolve(success()); await tick();
   assert.equal(h.commits.length, 0);
@@ -250,7 +323,7 @@ test("DeepSeek discards a response when canonical opt-in changed without a callb
 
 test("DeepSeek failed key replacement keeps the old connection polling", async () => {
   const h = harness({ saveFails: true });
-  await h.runtime.initialize(); await tick();
+  await h.runtime.initialize(); await h.advance(POLL_INTERVAL_MS);
   const result = await h.runtime.connect("sk-private-replacement");
   assert.equal(result.status, "error");
   assert.equal(result.reason, "credential-save-failed");
@@ -269,7 +342,7 @@ test("DeepSeek reflected failures never enter public status, prefs, quota or log
   console.log = console.warn = console.error = (...args) => output.push(args.join(" "));
   try {
     const h = harness({ fetch: async () => { throw new Error("sk-private reflected failure"); } });
-    await h.runtime.initialize(); await tick();
+    await h.runtime.initialize(); await h.advance(POLL_INTERVAL_MS);
     assert.equal(h.runtime.getStatus().reason, "network-error");
     assert.doesNotMatch(JSON.stringify([h.runtime.getStatus(), h.settings, h.commits, output]), /sk-private/);
     h.runtime.dispose();
@@ -281,7 +354,7 @@ for (const gate of ["collection", "agent"]) {
   test(`DeepSeek clearing ${gate} removes an already committed coin`, async () => {
     const h = harness();
     await h.runtime.initialize();
-    await tick();
+    await h.advance(POLL_INTERVAL_MS);
     assert.equal(h.coin.deepseekBalance.amount, 100);
     const before = h.clears;
     if (gate === "collection") h.setEnabled(false);
@@ -297,7 +370,7 @@ for (const gate of ["collection", "agent"]) {
 test("DeepSeek clears the coin on the next check after external credential deletion", async () => {
   const h = harness();
   await h.runtime.initialize();
-  await tick();
+  await h.advance(POLL_INTERVAL_MS);
   assert.equal(h.coin.deepseekBalance.amount, 100);
   const before = h.clears;
   h.credentialStore.forget();
@@ -312,6 +385,7 @@ test("DeepSeek rejects an in-flight result after external key replacement withou
   let resolve;
   const h = harness({ fetch: () => new Promise((done) => { resolve = done; }) });
   await h.runtime.initialize();
+  await h.advance(POLL_INTERVAL_MS);
   h.credentialStore.save("sk-external-replacement");
   resolve(success());
   await tick();
@@ -325,7 +399,7 @@ for (const hasBalance of [false, true]) {
     let result = hasBalance ? success() : { kind: "credential-rejected", statusCode: 401 };
     const h = harness({ fetch: async () => result });
     await h.runtime.initialize();
-    await tick();
+    await h.advance(POLL_INTERVAL_MS);
     if (hasBalance) {
       result = { kind: "credential-rejected", statusCode: 401 };
       await h.advance(POLL_INTERVAL_MS);
@@ -358,7 +432,7 @@ test("DeepSeek reports background refreshing, fresh and rejected status without 
   let result = success();
   const h = harness({ fetch: async () => result });
   await h.runtime.initialize();
-  await tick();
+  await h.advance(POLL_INTERVAL_MS);
   assert.ok(h.statuses.some((status) => status.state === "refreshing"));
   assert.equal(h.statuses.at(-1).state, "fresh");
   result = { kind: "credential-rejected", statusCode: 401 };
@@ -372,7 +446,7 @@ test("DeepSeek reports background refreshing, fresh and rejected status without 
 test("DeepSeek only applies a stored rejection to its matching credential", async () => {
   const h = harness({ record: { version: 1, credentialId: ID_B, rejected: true } });
   await h.runtime.initialize();
-  await tick();
+  await h.advance(POLL_INTERVAL_MS);
   assert.equal(h.calls, 1);
   assert.equal(h.runtime.getStatus().state, "fresh");
   assert.equal(h.record.credentialId, ID_A);
@@ -384,7 +458,7 @@ for (const action of ["replace", "forget"]) {
     let result = { kind: "credential-rejected", statusCode: 401 };
     const h = harness({ fetch: async () => result });
     await h.runtime.initialize();
-    await tick();
+    await h.advance(POLL_INTERVAL_MS);
     assert.equal(h.record.rejected, true);
     if (action === "replace") {
       result = success();

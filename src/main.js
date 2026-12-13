@@ -359,7 +359,10 @@ const SIZES = {
 // `_settingsController.applyUpdate()`, which auto-persists.
 const prefsModule = require("./prefs");
 const { createSettingsController } = require("./settings-controller");
-const { loadOrCreateInstallationIdentity } = require("./remote-ssh-identity");
+const {
+  hasPersistedRemoteAuthority,
+  loadOrCreateInstallationIdentity,
+} = require("./remote-ssh-identity");
 const { createTranslator, i18n, SUPPORTED_LANGS } = require("./i18n");
 const { setClaudeCollectionWithConsent } = require("./claude-statusline-consent");
 const {
@@ -732,16 +735,7 @@ let _remoteSshInstallationIdentityPromise = null;
 
 async function initializeRemoteSshInstallationIdentity() {
   const remoteSsh = _settingsController.get("remoteSsh") || {};
-  const persistedAuthorityPresent = Array.isArray(remoteSsh.profiles)
-    && remoteSsh.profiles.some((profile) => profile && (
-      typeof profile.routingNonce === "string"
-      || typeof profile.previousNonce === "string"
-      || !!profile.identityTxn
-      || profile.isolatedActive === true
-      || !!profile.isolatedRuntime
-      || (Array.isArray(profile.managedDeployTargets) && profile.managedDeployTargets.length > 0)
-      || (Number.isFinite(profile.lastDeployedAt) && profile.lastDeployedAt > 0)
-    ));
+  const persistedAuthorityPresent = hasPersistedRemoteAuthority(remoteSsh.profiles);
   const identity = loadOrCreateInstallationIdentity({
     userDataDir: app.getPath("userData"),
     expectedInstallId: remoteSsh.installId,
@@ -5871,8 +5865,9 @@ function createWindow() {
     },
     setMouseOverPet: (value) => { mouseOverPet = !!value; },
     cancelRoam: () => _roam.cancelRoam(),
-    startGravityFall: (onEnd) => _gravity.release(onEnd),
+    startGravityFall: (onEnd, intentional) => _gravity.release(onEnd, intentional),
     beginGravityDrag: () => _gravity.beginDrag(),
+    recordGravityDragSample: () => _gravity.recordDragSample(),
     endGravityPress: () => _gravity.endPress(),
     isGravityFalling: () => _gravity.isFalling(),
     setGravityFallEndHandler: (handler) => _gravity.setFallEndHandler(handler),
@@ -6248,6 +6243,8 @@ const _roam = require("./roam")(_roamCtx);
 // `gravity` pref and follows its changes below, next to Free roam's.
 const _gravity = require("./gravity")(_roamCtx, {
   enabled: _settingsController.get("gravity") === true,
+  // A throw spins the drawing in the pet window.
+  setRotation: (degrees) => sendToRenderer("gravity-rotation", degrees),
 });
 // #810: resolve the fence's initial status right away so the first roam
 // round doesn't have to hold on an UNKNOWN state (get() === null) when a
@@ -6599,10 +6596,9 @@ if (!gotTheLock) {
     if (win && !win.isDestroyed()) {
       win.webContents.once("did-finish-load", () => themeRuntime.syncActiveThemeAppearance());
     }
-    // Reconcile the local quota binding only after the app has visible UI.
-    // initialize() reads opaque credential metadata but never decrypts the key
-    // or performs a network request, so ordinary startup cannot be held behind
-    // a Keychain/DPAPI prompt.
+    // Reconcile local quota bindings from opaque credential metadata only.
+    // Kimi remains manual-only, and DeepSeek waits for its first scheduled
+    // poll before decrypting the key or making a balance request.
     void _kimiQuotaRuntime.initialize().catch((err) => {
       console.warn("Clawd: Kimi quota startup reconciliation failed:", err && err.message);
     });

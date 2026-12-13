@@ -554,7 +554,7 @@ test("remoteSsh:list-statuses returns runtime list", async () => {
   rt.listStatuses = () => [{ profileId: "p1", status: "connected" }];
   const ipc = registerRemoteSshIpc({
     ipcMain,
-    settingsController: mockSettingsController(),
+    settingsController: mockSettingsController([readyProfile]),
     remoteSshRuntime: rt,
     BrowserWindow,
     spawn: makeSucceedingSpawn().spawn,
@@ -576,7 +576,7 @@ test("remoteSsh:list-statuses waits for the lazy installation identity", async (
   const identityPending = new Promise((resolve) => { resolveIdentity = resolve; });
   const ipc = registerRemoteSshIpc({
     ipcMain,
-    settingsController: mockSettingsController(),
+    settingsController: mockSettingsController([readyProfile]),
     remoteSshRuntime: mockRuntime(),
     BrowserWindow,
     getInstallationIdentity: () => identityPending,
@@ -609,7 +609,7 @@ test("remoteSsh:list-statuses degrades to unavailable when lazy identity access 
   const logs = [];
   const ipc = registerRemoteSshIpc({
     ipcMain,
-    settingsController: mockSettingsController(),
+    settingsController: mockSettingsController([readyProfile]),
     remoteSshRuntime: mockRuntime(),
     BrowserWindow,
     getInstallationIdentity: async () => { throw new Error("keychain denied"); },
@@ -622,6 +622,326 @@ test("remoteSsh:list-statuses degrades to unavailable when lazy identity access 
     storageBackend: "unavailable",
   });
   assert.equal(logs.some((line) => line.includes("keychain denied")), true);
+  ipc.dispose();
+});
+
+test("remoteSsh:list-statuses does not create the installation identity without profiles", async () => {
+  const ipcMain = mockIpcMain();
+  const { BrowserWindow } = mockBrowserWindow();
+  const rt = mockRuntime();
+  rt.listStatuses = () => [];
+  let identityCalls = 0;
+  const ipc = registerRemoteSshIpc({
+    ipcMain,
+    settingsController: mockSettingsController(),
+    remoteSshRuntime: rt,
+    BrowserWindow,
+    getInstallationIdentity: async () => {
+      identityCalls += 1;
+      return { installId: TEST_INSTALL_ID, strongStorage: false, storageBackend: "plaintext" };
+    },
+  });
+  const r = await ipcMain.invoke("remoteSsh:list-statuses");
+  assert.equal(r.status, "ok");
+  assert.deepEqual(r.statuses, []);
+  assert.equal(r.profileIsolationAvailable, true);
+  assert.equal(r.bindingSecurity, null);
+  assert.equal(identityCalls, 0);
+  ipc.dispose();
+});
+
+test("remoteSsh:list-statuses does not create the installation identity for never-deployed profiles", async () => {
+  const ipcMain = mockIpcMain();
+  const { BrowserWindow } = mockBrowserWindow();
+  let identityCalls = 0;
+  const ipc = registerRemoteSshIpc({
+    ipcMain,
+    settingsController: mockSettingsController([baseProfile]),
+    remoteSshRuntime: mockRuntime(),
+    BrowserWindow,
+    getInstallationIdentity: async () => {
+      identityCalls += 1;
+      return { installId: TEST_INSTALL_ID, strongStorage: false, storageBackend: "plaintext" };
+    },
+  });
+  const r = await ipcMain.invoke("remoteSsh:list-statuses");
+  assert.equal(r.status, "ok");
+  assert.equal(r.bindingSecurity, null);
+  assert.equal(identityCalls, 0);
+  ipc.dispose();
+});
+
+test("remoteSsh:list-statuses sees authority persisted during transport inspection", async (t) => {
+  const ipcMain = mockIpcMain();
+  const inspection = deferred();
+  let profiles = [baseProfile];
+  let inspectedProfiles;
+  let identityCalls = 0;
+  const ipc = registerRemoteSshIpc({
+    ipcMain,
+    settingsController: { getSnapshot: () => ({ remoteSsh: { profiles } }) },
+    remoteSshRuntime: mockRuntime(),
+    BrowserWindow: mockBrowserWindow().BrowserWindow,
+    transportCoordinator: {
+      refreshProfileInspections: (profiles) => {
+        inspectedProfiles = profiles;
+        return inspection.promise;
+      },
+    },
+    getInstallationIdentity: async () => {
+      identityCalls += 1;
+      return { installId: TEST_INSTALL_ID, strongStorage: false, storageBackend: "plaintext" };
+    },
+  });
+  t.after(() => ipc.dispose());
+
+  const statuses = ipcMain.invoke("remoteSsh:list-statuses");
+  assert.deepEqual(inspectedProfiles, [baseProfile]);
+  assert.equal(identityCalls, 0);
+  profiles = [{ ...baseProfile, managedDeployTargets: [ownedTarget()] }];
+  inspection.resolve();
+
+  assert.deepEqual((await statuses).bindingSecurity, {
+    strongStorage: false,
+    storageBackend: "plaintext",
+  });
+  assert.equal(identityCalls, 1);
+});
+
+test("remoteSsh fresh install: the first deploy creates and binds the identity lazily", async () => {
+  // No installId in prefs and no identity yet: list-statuses must not create
+  // it, and the first deploy must still bind the identity it creates.
+  const { resolveRemoteRuntimeLayout } = require("../src/remote-ssh-layout");
+  const NEW_INSTALL_ID = "d".repeat(64);
+  let snapshot = { remoteSsh: { profiles: [] } };
+  const commandCalls = [];
+  const settingsController = {
+    getSnapshot: () => snapshot,
+    applyCommand: async (action, args) => {
+      commandCalls.push({ action, args });
+      const command = commandRegistry[action];
+      if (typeof command !== "function") return { status: "ok" };
+      const result = command(args, { snapshot });
+      if (result && result.commit) snapshot = { ...snapshot, ...result.commit };
+      return result;
+    },
+  };
+  // Mirrors main.js ensureRemoteSshInstallationIdentity: apply, then cache.
+  let identity = null;
+  let identityCalls = 0;
+  const getInstallationIdentity = async () => {
+    identityCalls += 1;
+    if (identity) return identity;
+    const applied = await settingsController.applyCommand("remoteSsh.applyInstallationIdentity", {
+      installId: NEW_INSTALL_ID,
+      cloneRecoveryRequired: false,
+    });
+    assert.equal(applied.status, "ok");
+    identity = { installId: NEW_INSTALL_ID, strongStorage: false, storageBackend: "plaintext" };
+    return identity;
+  };
+  const ipcMain = mockIpcMain();
+  const { BrowserWindow } = mockBrowserWindow();
+  const ipc = registerRemoteSshIpc({
+    ipcMain,
+    settingsController,
+    remoteSshRuntime: mockRuntime(),
+    BrowserWindow,
+    getInstallationIdentity,
+    deployFn: async (options) => {
+      assert.equal(options.installId, NEW_INSTALL_ID);
+      for (const step of REMOTE_IDENTITY_STEP_NAMES) {
+        await options.deps.onIdentityStep(step, { status: "done", evidence: "verified" });
+      }
+      return {
+        ok: true,
+        transactionReady: true,
+        layout: resolveRemoteRuntimeLayout({ remoteHome: "/home/user" }),
+        remoteNode: null,
+      };
+    },
+  });
+
+  assert.equal((await ipcMain.invoke("remoteSsh:list-statuses")).bindingSecurity, null);
+  const added = await settingsController.applyCommand("remoteSsh.add", {
+    id: "p1",
+    label: "My Pi",
+    host: "user@pi",
+    remoteForwardPort: 23333,
+  });
+  assert.equal(added.status, "ok", added.message);
+  assert.equal((await ipcMain.invoke("remoteSsh:list-statuses")).bindingSecurity, null);
+  assert.equal(identityCalls, 0);
+  assert.equal(snapshot.remoteSsh.installId, undefined);
+
+  const deployed = await ipcMain.invoke("remoteSsh:deploy", "p1");
+  assert.equal(deployed.status, "ok", deployed.message);
+  assert.equal(snapshot.remoteSsh.installId, NEW_INSTALL_ID);
+  const marked = commandCalls.find((call) => call.action === "remoteSsh.markDeployed");
+  assert.equal(marked && marked.args.installId, NEW_INSTALL_ID);
+  assert.deepEqual((await ipcMain.invoke("remoteSsh:list-statuses")).bindingSecurity, {
+    strongStorage: false,
+    storageBackend: "plaintext",
+  });
+  ipc.dispose();
+});
+
+// A profile exactly as remoteSsh.add stores it: layout-bound, no deploy state.
+function freshlyAddedProfile() {
+  const added = commandRegistry["remoteSsh.add"](
+    { id: "p1", label: "My Pi", host: "user@pi", remoteForwardPort: 23333 },
+    { snapshot: { remoteSsh: { profiles: [] } } },
+  );
+  assert.equal(added.status, "ok", added.message);
+  return added.commit.remoteSsh.profiles[0];
+}
+
+test("remoteSsh:list-statuses reads the identity once a failed first deploy left an identity transaction", async () => {
+  // beginIdentityRotation persists identityTxn before the remote side is
+  // touched, so a failed first deploy may already have bound something remote.
+  const ipcMain = mockIpcMain();
+  const controller = actionBackedSettingsController([freshlyAddedProfile()]);
+  let identityCalls = 0;
+  let identityError = null;
+  const ipc = registerRemoteSshIpc({
+    ipcMain,
+    settingsController: controller,
+    remoteSshRuntime: mockRuntime(),
+    BrowserWindow: mockBrowserWindow().BrowserWindow,
+    getInstallationIdentity: async () => {
+      identityCalls += 1;
+      if (identityError) throw identityError;
+      return { installId: TEST_INSTALL_ID, strongStorage: true, storageBackend: "kwallet6" };
+    },
+    deployFn: async () => ({ ok: false, message: "remote unreachable" }),
+  });
+
+  assert.equal((await ipcMain.invoke("remoteSsh:list-statuses")).bindingSecurity, null);
+  assert.equal(identityCalls, 0);
+
+  const deployed = await ipcMain.invoke("remoteSsh:deploy", "p1");
+  assert.notEqual(deployed.status, "ok");
+  const profile = controller.getSnapshot().remoteSsh.profiles[0];
+  assert.ok(profile.identityTxn, "the failed deploy keeps its identity transaction");
+  assert.equal(profile.lastDeployedAt, undefined);
+  assert.equal(profile.routingNonce, undefined);
+
+  const callsAfterDeploy = identityCalls;
+  assert.deepEqual((await ipcMain.invoke("remoteSsh:list-statuses")).bindingSecurity, {
+    strongStorage: true,
+    storageBackend: "kwallet6",
+  });
+  assert.equal(identityCalls, callsAfterDeploy + 1);
+
+  // A real binding failure is still reported as unavailable, not as null.
+  identityError = new Error("keychain denied");
+  assert.deepEqual((await ipcMain.invoke("remoteSsh:list-statuses")).bindingSecurity, {
+    strongStorage: false,
+    storageBackend: "unavailable",
+  });
+  ipc.dispose();
+});
+
+test("remoteSsh clone recovery: list-statuses stops reading the identity, cleanup still verifies it", async () => {
+  // Clone recovery clears every local authority field even though the remote
+  // side may still hold an owner record from the source installation. The
+  // passive page read follows the local evidence; cleanup must not.
+  const ipcMain = mockIpcMain();
+  const controller = actionBackedSettingsController([{
+    ...readyProfile,
+    managedDeployTargets: [ownedTarget()],
+  }]);
+  const RECOVERED_INSTALL_ID = "e".repeat(64);
+  let identity = null;
+  let identityCalls = 0;
+  const ipc = registerRemoteSshIpc({
+    ipcMain,
+    settingsController: controller,
+    remoteSshRuntime: mockRuntime(),
+    BrowserWindow: mockBrowserWindow().BrowserWindow,
+    spawn: makeSucceedingSpawn().spawn,
+    uninstallRemoteIntegrationsFn: async () => ({ ok: true }),
+    getInstallationIdentity: async () => {
+      identityCalls += 1;
+      if (identity) return identity;
+      const applied = await controller.applyCommand("remoteSsh.applyInstallationIdentity", {
+        installId: RECOVERED_INSTALL_ID,
+        cloneRecoveryRequired: true,
+      });
+      assert.equal(applied.status, "ok");
+      identity = { installId: RECOVERED_INSTALL_ID, strongStorage: true, storageBackend: "kwallet6" };
+      return identity;
+    },
+  });
+
+  assert.deepEqual((await ipcMain.invoke("remoteSsh:list-statuses")).bindingSecurity, {
+    strongStorage: true,
+    storageBackend: "kwallet6",
+  });
+  assert.equal(identityCalls, 1);
+  const recovered = controller.getSnapshot().remoteSsh;
+  assert.equal(recovered.installId, RECOVERED_INSTALL_ID);
+  assert.equal(recovered.profiles[0].routingNonce, undefined);
+  assert.equal(recovered.profiles[0].lastDeployedAt, undefined);
+  assert.equal(recovered.profiles[0].managedDeployTargets, undefined);
+
+  assert.equal((await ipcMain.invoke("remoteSsh:list-statuses")).bindingSecurity, null);
+  assert.equal(identityCalls, 1);
+
+  await ipcMain.invoke("remoteSsh:cleanup", "p1");
+  assert.ok(identityCalls > 1, "cleanup verifies the binding regardless of local evidence");
+  ipc.dispose();
+});
+
+test("remoteSsh:list-statuses still reports binding security after a deploy whose stamp hit target drift", async () => {
+  // On drift markDeployed records ownership of the target the deploy actually
+  // ran against but does not stamp the edited profile (no lastDeployedAt), and
+  // the identity transaction still commits. The post-deploy re-read in
+  // Settings must get a real answer instead of null.
+  const ipcMain = mockIpcMain();
+  const controller = actionBackedSettingsController([freshlyAddedProfile()]);
+  const { resolveRemoteRuntimeLayout } = require("../src/remote-ssh-layout");
+  const ipc = registerRemoteSshIpc({
+    ipcMain,
+    settingsController: controller,
+    remoteSshRuntime: mockRuntime(),
+    BrowserWindow: mockBrowserWindow().BrowserWindow,
+    getInstallationIdentity: async () => ({
+      installId: TEST_INSTALL_ID,
+      strongStorage: false,
+      storageBackend: "plaintext",
+    }),
+    deployFn: async (options) => {
+      for (const step of REMOTE_IDENTITY_STEP_NAMES) {
+        await options.deps.onIdentityStep(step, { status: "done", evidence: "verified" });
+      }
+      // The user edits the target while the deploy is still running.
+      const current = controller.getSnapshot().remoteSsh.profiles[0];
+      const edited = await controller.applyCommand("remoteSsh.update", { ...current, host: "user@pi2" });
+      assert.equal(edited.status, "ok", edited.message);
+      return {
+        ok: true,
+        transactionReady: true,
+        layout: resolveRemoteRuntimeLayout({ remoteHome: "/home/user" }),
+        remoteNode: null,
+      };
+    },
+  });
+
+  assert.equal((await ipcMain.invoke("remoteSsh:list-statuses")).bindingSecurity, null);
+  const deployed = await ipcMain.invoke("remoteSsh:deploy", "p1");
+  assert.equal(deployed.status, "ok", deployed.message);
+  assert.equal(deployed.warning, "target_drift");
+  const profile = controller.getSnapshot().remoteSsh.profiles[0];
+  assert.equal(profile.lastDeployedAt, undefined);
+  assert.equal(profile.host, "user@pi2");
+  assert.deepEqual((profile.managedDeployTargets || []).map((target) => target.host), ["user@pi"]);
+  assert.equal(typeof profile.routingNonce, "string");
+  assert.equal(profile.identityTxn && profile.identityTxn.phase, "committed");
+  assert.deepEqual((await ipcMain.invoke("remoteSsh:list-statuses")).bindingSecurity, {
+    strongStorage: false,
+    storageBackend: "plaintext",
+  });
   ipc.dispose();
 });
 

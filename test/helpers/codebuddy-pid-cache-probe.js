@@ -13,7 +13,7 @@ Object.defineProperty(process, "platform", { value: "win32" });
 const HARNESS_NAME = process.env.CLAWD_CB_HARNESS_NAME || "agent-harness.exe";
 const MAIN_PID = Number(process.env.CLAWD_CB_MAIN_PID);
 cp.execFileSync = (file, args, options) => {
-  if (!/powershell/i.test(String(file)) || !args.join(" ").includes("Win32_Process")) {
+  if (!/powershell/i.test(String(file)) || !args.join(" ").includes("ClawdWin32")) {
     throw new Error(`unexpected process query: ${file}`);
   }
   fs.appendFileSync(process.env.CLAWD_CB_SNAPSHOTS, JSON.stringify({ timeout: options.timeout }) + "\n");

@@ -25,12 +25,20 @@ test("a refused WM_HINTS write frees the X error without crashing Electron", { t
     // Chromium setuid helper cannot satisfy the sandbox ownership contract.
     "--no-sandbox",
   ];
-  const result = spawnSync(require("electron"), args,
-    { env, encoding: "utf8", timeout: 30000, windowsHide: true });
-  assert.ifError(result.error);
+  const result = spawnSync(require("electron"), args, {
+    env,
+    encoding: "utf8",
+    timeout: 30000,
+    // Electron schedules SIGTERM shutdown on the main thread, so a hang can
+    // delay exit. SIGKILL forces the process to exit at the 30s timeout.
+    killSignal: "SIGKILL",
+    windowsHide: true,
+  });
+  const diagnostics = [result.error?.message, result.stdout, result.stderr].filter(Boolean).join("\n");
+  assert.ok(!result.error, diagnostics);
   if (/LINUX_X11_INPUT_HINT_UNAVAILABLE/.test(result.stdout)) {
     return t.skip(`libxcb unavailable: ${result.stdout.trim()}`);
   }
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /LINUX_X11_INPUT_HINT_ELECTRON_OK/);
+  assert.equal(result.status, 0, diagnostics);
+  assert.match(result.stdout, /LINUX_X11_INPUT_HINT_ELECTRON_OK/, diagnostics);
 });

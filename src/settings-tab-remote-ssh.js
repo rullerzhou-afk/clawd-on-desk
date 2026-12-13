@@ -35,6 +35,8 @@
     deployingProfileIds: new Set(),
     deletingProfileIds: new Set(),
     bindingSecurity: null,
+    bindingSecurityRequestGeneration: 0,
+    bindingSecurityAppliedGeneration: 0,
     profileIsolationAvailable: false,
   };
 
@@ -60,6 +62,29 @@
       return crypto.randomUUID().replace(/-/g, "").slice(0, 16);
     }
     return "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  }
+
+  // The initial request can finish after a post-deploy refresh has rendered.
+  function applyBindingSecurity(bindingSecurity, requestGeneration) {
+    if (requestGeneration <= view.bindingSecurityAppliedGeneration) return false;
+    view.bindingSecurity = bindingSecurity || null;
+    view.bindingSecurityAppliedGeneration = requestGeneration;
+    return true;
+  }
+
+  // list-statuses reports binding security only once prefs show remote
+  // authority, which a deploy creates, so re-read it after a deploy instead of
+  // waiting for the next Settings window. Runtime statuses keep coming from
+  // the push events.
+  function refreshBindingSecurity() {
+    if (!window.remoteSsh || typeof window.remoteSsh.listStatuses !== "function") return;
+    const requestGeneration = ++view.bindingSecurityRequestGeneration;
+    window.remoteSsh.listStatuses().then((res) => {
+      if (!res || res.status !== "ok") return;
+      if (applyBindingSecurity(res.bindingSecurity, requestGeneration) && state.activeTab === "remote-ssh") {
+        ops.requestRender({ content: true });
+      }
+    }).catch(() => {});
   }
 
   function ensureRuntimeListeners() {
@@ -94,6 +119,7 @@
     // Initial fetch of statuses so first render isn't blank.
     if (typeof window.remoteSsh.listStatuses === "function") {
       const requestGeneration = view.statusEventGeneration;
+      const bindingSecurityRequestGeneration = ++view.bindingSecurityRequestGeneration;
       window.remoteSsh.listStatuses().then((res) => {
         if (res && res.status === "ok" && Array.isArray(res.statuses)) {
           for (const s of res.statuses) {
@@ -103,7 +129,7 @@
             const pushedAt = view.statusEventGenerationByProfile.get(s.profileId) || 0;
             if (pushedAt <= requestGeneration) view.runtimeStatuses.set(s.profileId, s);
           }
-          view.bindingSecurity = res.bindingSecurity || null;
+          applyBindingSecurity(res.bindingSecurity, bindingSecurityRequestGeneration);
           view.profileIsolationAvailable = res.profileIsolationAvailable === true;
           if (state.activeTab === "remote-ssh") ops.requestRender({ content: true });
         }
@@ -783,6 +809,7 @@
         })
         .then((r) => {
           if (r && r.status === "ok") {
+            refreshBindingSecurity();
             if (r.warning === "target_drift") {
               // The user edited host/port/identityFile/remoteForwardPort/
               // hostPrefix while the 30s deploy was running. The deploy ran

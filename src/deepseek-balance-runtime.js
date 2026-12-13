@@ -97,10 +97,12 @@ function createDeepseekBalanceRuntime(options = {}) {
   let timer = null;
   let active = null;
   let running = false;
+  let initialized = false;
   let suspended = false;
   let disposed = false;
   let rejectedCredentialId = null;
   let restartPending = false;
+  let readability = null;
   let transient = {
     state: "idle",
     reason: null,
@@ -114,30 +116,41 @@ function createDeepseekBalanceRuntime(options = {}) {
     return null;
   }
 
-  function inspect(metadataOnly = false) {
+  function inspectMetadata() {
+    let credential;
     try {
-      return metadataOnly ? credentialStore.inspectMetadata() : credentialStore.inspect();
+      credential = credentialStore.inspectMetadata();
     } catch {
-      return {
-        configured: true,
-        decryptable: false,
-        reason: "credential-unreadable",
-      };
+      credential = { configured: true, unreadable: true };
     }
+    if (readability && (readability.credentialId !== credential.credentialId
+        || readability.updatedAt !== credential.updatedAt)) {
+      readability = null;
+    }
+    return credential;
   }
 
-  function isCredentialRejected() {
-    return rejectedCredentialId !== null && rejectedCredentialId === inspect(true).credentialId;
+  function recordReadability(credential, reason = null) {
+    readability = credential?.credentialId
+      ? { credentialId: credential.credentialId, updatedAt: credential.updatedAt, reason }
+      : null;
+  }
+
+  function isCredentialRejected(credential = inspectMetadata()) {
+    return rejectedCredentialId !== null && rejectedCredentialId === credential.credentialId;
   }
 
   function getStatus() {
-    const credential = inspect();
+    const credential = inspectMetadata();
     const snapshot = getSettingsSnapshot() || {};
-    const credentialRejected = isCredentialRejected();
+    const credentialRejected = isCredentialRejected(credential);
+    const readabilityFailure = readability?.reason;
+    // A failed read changes the status, but only unreadable metadata blocks retrying a configured key.
+    const decryptable = credential.configured === true && !credential.unreadable;
     let state = transient.state;
     if (state === "credential-rejected" && !credentialRejected) state = "idle";
     if (!credential.configured) state = "unconfigured";
-    else if (!credential.decryptable) state = credential.reason || "credential-unreadable";
+    else if (readabilityFailure || !decryptable) state = readabilityFailure || "credential-unreadable";
     else if (snapshot.deepseekBalanceCollectionEnabled !== true) state = "configured-disabled";
     else if (!isAgentEnabled(snapshot, "deepseek-harness")) state = "agent-disabled";
     else if (credentialRejected) state = "credential-rejected";
@@ -147,19 +160,17 @@ function createDeepseekBalanceRuntime(options = {}) {
       status: "ok",
       mode: "periodic",
       configured: credential.configured === true,
-      decryptable: credential.decryptable === true,
+      decryptable,
       collectionEnabled: snapshot.deepseekBalanceCollectionEnabled === true,
       agentEnabled: isAgentEnabled(snapshot, "deepseek-harness"),
       state,
-      reason: transient.reason,
+      reason: readabilityFailure || transient.reason,
       lastAttemptAt: transient.lastAttemptAt,
       lastQuotaCapturedAt: runtimeStore.read()?.capturedAt ?? null,
     };
   }
 
   function notifyStatusChanged() {
-    // The main-process consumer checks for a live Settings window before
-    // calling getStatus, so background work cannot prompt a hidden vault read.
     if (typeof options.onStatusChanged === "function") {
       try {
         options.onStatusChanged();
@@ -255,7 +266,7 @@ function createDeepseekBalanceRuntime(options = {}) {
     if (token !== generation || disposed || suspended || settingsGate()) return false;
     // Another process or a manual file replacement can change credentials
     // without passing through this owner's generation fence.
-    return inspect(true).credentialId === credentialId;
+    return inspectMetadata().credentialId === credentialId;
   }
 
   async function fetchAndCommit(credential, controller, token) {
@@ -330,12 +341,12 @@ function createDeepseekBalanceRuntime(options = {}) {
         reason: gate,
       });
     }
-    const metadata = inspect(true);
+    const metadata = inspectMetadata();
     const record = runtimeStore.read();
     if (record?.credentialId === metadata.credentialId && record?.rejected === true) {
       rejectedCredentialId = metadata.credentialId;
     }
-    if (isCredentialRejected()) {
+    if (isCredentialRejected(metadata)) {
       stop();
       return Promise.resolve(failure("credential-rejected"));
     }
@@ -349,9 +360,13 @@ function createDeepseekBalanceRuntime(options = {}) {
     let credential;
     try {
       credential = credentialStore.load();
-    } catch {
-      return Promise.resolve(failure("credential-unreadable"));
+    } catch (error) {
+      recordReadability(metadata, error?.code === "DEEPSEEK_BALANCE_STORAGE_UNAVAILABLE"
+        ? "secure-storage-unavailable" : "credential-unreadable");
+      setTransient({ ...transient, state: "idle", reason: null });
+      return Promise.resolve({ status: "error", reason: "credential-unreadable" });
     }
+    recordReadability(credential);
     if (!credential) {
       stop();
       clearQuota();
@@ -374,30 +389,36 @@ function createDeepseekBalanceRuntime(options = {}) {
     return request.promise;
   }
 
-  function start() {
+  function start(refreshImmediately = true) {
     if (running || disposed || suspended || isCredentialRejected()) return;
     running = true;
     armTimer();
+    if (!refreshImmediately) return;
     if (active) restartPending = true;
     else void refresh();
   }
 
-  function onSettingsChanged() {
+  function reconcilePolling(startPolling) {
     if (disposed) return { status: "ok" };
-    if (settingsGate() || !inspect(true).configured) {
+    if (settingsGate() || !inspectMetadata().configured) {
       stop();
       const result = clearQuota();
       notifyStatusChanged();
       return result;
     }
-    start();
+    startPolling?.();
     notifyStatusChanged();
     return { status: "ok" };
   }
 
+  function onSettingsChanged() {
+    return reconcilePolling(initialized ? start : null);
+  }
+
   async function initialize() {
+    initialized = true;
     stop();
-    const credential = inspect(true);
+    const credential = inspectMetadata();
     const record = runtimeStore.read();
     const sameCredential = !!record && record.credentialId === credential.credentialId;
     rejectedCredentialId = sameCredential && record.rejected === true ? credential.credentialId : null;
@@ -419,7 +440,7 @@ function createDeepseekBalanceRuntime(options = {}) {
         lastAttemptAt: null,
       });
     }
-    return onSettingsChanged();
+    return reconcilePolling(() => start(false));
   }
 
   async function enableAndStart(token) {
@@ -464,7 +485,7 @@ function createDeepseekBalanceRuntime(options = {}) {
     const wasRunning = running;
     stop();
     try {
-      credentialStore.save(apiKey);
+      recordReadability(credentialStore.save(apiKey));
     } catch (error) {
       if (wasRunning) start();
       return failure(error?.code === "DEEPSEEK_BALANCE_STORAGE_UNAVAILABLE"
@@ -490,7 +511,7 @@ function createDeepseekBalanceRuntime(options = {}) {
         reason: "paused",
       };
     }
-    if (!inspect(true).configured) return failure("credential-missing");
+    if (!inspectMetadata().configured) return failure("credential-missing");
     stop();
     const result = clearRejection();
     if (result.status !== "ok") return result;
@@ -530,6 +551,7 @@ function createDeepseekBalanceRuntime(options = {}) {
     if (reset.status !== "ok") return reset;
     try {
       credentialStore.forget();
+      readability = null;
     } catch {
       return failure("credential-delete-failed");
     }
@@ -554,7 +576,7 @@ function createDeepseekBalanceRuntime(options = {}) {
 
   function resume() {
     suspended = false;
-    return onSettingsChanged();
+    return reconcilePolling(start);
   }
 
   function dispose() {
