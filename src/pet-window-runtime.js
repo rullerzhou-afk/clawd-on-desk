@@ -262,6 +262,9 @@ function createPetWindowRuntime(options = {}) {
   // never consumed — §3 I2).
   let viewportOffsetX = 0;
   let lastLogicalBounds = null;
+  // One in-memory target for the first screen that displaced the pet.
+  // Later disconnects must not replace it with a temporary fallback.
+  let pendingDisplayRestore = null;
   // PR #751 Codex review #2 (rework batch A-2): everything a later reconcile
   // pass needs to judge THIS write's outcome, frozen at write time instead of
   // recomputed fresh at reconcile time (which could disagree with what was
@@ -1300,6 +1303,7 @@ function createPetWindowRuntime(options = {}) {
 
     const m = materializeVirtualBounds(next, opts.workArea, opts);
     if (!m) return null;
+    if (opts.manualPlacement) pendingDisplayRestore = null;
 
     // Key ordering (this batch's inviolable contract): the storage
     // quantities are updated BEFORE the native write below, so any business
@@ -1666,7 +1670,7 @@ function createPetWindowRuntime(options = {}) {
       height: size.height,
     };
 
-    applyPetWindowBounds(bounds);
+    applyPetWindowBounds(bounds, { manualPlacement: true });
     syncHitWin();
     repositionFloatingBubbles();
 
@@ -2604,6 +2608,9 @@ function createPetWindowRuntime(options = {}) {
     );
     if (!bounds) return;
 
+    if (bounds.x !== dragSnapshot.bounds.x || bounds.y !== dragSnapshot.bounds.y) {
+      pendingDisplayRestore = null;
+    }
     applyPetWindowBounds(bounds);
     if (isWin && isNearWorkAreaEdge(bounds)) reassertWinTopmost();
     syncHitWin();
@@ -2727,11 +2734,26 @@ function createPetWindowRuntime(options = {}) {
     repositionAnchoredSurfaces();
   }
 
-  function rematerializePetAfterTopologyChange() {
+  function rematerializePetAfterTopologyChange(removedDisplay) {
     const current = getPetWindowBounds();
     if (!current) return;
     const size = getEffectiveCurrentPixelSize();
     const clamped = clampToScreenVisual(current.x, current.y, size.width, size.height);
+
+    // Remember logical offsets only. Native window bounds can already have
+    // moved, and a proportional size may now describe the surviving screen.
+    const area = removedDisplay?.workArea;
+    if (!pendingDisplayRestore && !dragLocked && isValidWorkArea(area)
+      && Number.isFinite(removedDisplay.id) && removedDisplay.id !== -1
+      && (clamped.x !== current.x || clamped.y !== current.y)
+      && current.x < area.x + area.width && current.x + current.width > area.x
+      && current.y < area.y + area.height && current.y + current.height > area.y) {
+      pendingDisplayRestore = {
+        displayId: removedDisplay.id,
+        x: current.x - area.x,
+        y: current.y - area.y,
+      };
+    }
 
     // Only mini transitions defer topology changes: mini caches its workArea
     // for an animation and has an explicit pending-topology consumer at each
@@ -2797,7 +2819,7 @@ function createPetWindowRuntime(options = {}) {
     repositionAnchoredSurfaces();
   }
 
-  function handleDisplayRemoved() {
+  function handleDisplayRemoved(display) {
     invalidateDisplaysCache();
     invalidateHitGeometryForTopologyChange();
     // PR #751 second-review C-4 (Codex B4): see handleDisplayMetricsChanged()'s
@@ -2824,11 +2846,15 @@ function createPetWindowRuntime(options = {}) {
       exitMiniMode();
       return;
     }
-    rematerializePetAfterTopologyChange();
+    rematerializePetAfterTopologyChange(display);
     repositionAnchoredSurfaces();
   }
 
-  function handleDisplayAdded() {
+  function handleDisplayAdded(display) {
+    const restore = pendingDisplayRestore && pendingDisplayRestore.displayId === display?.id
+      ? pendingDisplayRestore : null;
+    // Consume this reconnect even when a protected interaction takes priority.
+    if (restore) pendingDisplayRestore = null;
     invalidateDisplaysCache();
     invalidateHitGeometryForTopologyChange();
     // PR #751 second-review C-4 (Codex B4): see handleDisplayMetricsChanged()'s
@@ -2849,6 +2875,16 @@ function createPetWindowRuntime(options = {}) {
         notifyMiniTopologyChangedDuringTransition();
       } else if (getMiniMode()) {
         handleMiniDisplayChange();
+      } else if (restore && isValidWorkArea(display.workArea)
+        && !dragLocked && !settingsSizePreviewSyncFrozen && !isRoamAnimating()) {
+        const workArea = display.workArea;
+        const { width, height } = getEffectiveCurrentPixelSize(workArea);
+        const clamped = clampToScreenVisual(
+          workArea.x + restore.x, workArea.y + restore.y, width, height, { workArea }
+        );
+        applyPetWindowBounds({ ...clamped, width, height }, { workArea });
+        syncHitWin();
+        flushRuntimeStateToPrefs();
       } else {
         rematerializePetAfterTopologyChange();
       }

@@ -5839,7 +5839,7 @@ function createWindow() {
     getEffectiveCurrentPixelSize: () => getEffectiveCurrentPixelSize(),
     computeDragEndBounds: (virtualBounds, size) =>
       computeFinalDragBounds(virtualBounds, size, clampToScreenVisual),
-    applyPetWindowBounds: (bounds) => applyPetWindowBounds(bounds),
+    applyPetWindowBounds: (bounds) => applyPetWindowBounds(bounds, { manualPlacement: true }),
     flushRuntimeStateToPrefs: () => flushRuntimeStateToPrefs(),
     reassertWinTopmost: () => reassertWinTopmost(),
     scheduleHwndRecovery: () => scheduleHwndRecovery(),
@@ -5988,15 +5988,15 @@ function createWindow() {
   // existing invalidateDisplaysCache() call) — previously only
   // metrics-changed did, leaving a stale inset alive across a monitor
   // unplug/replug or a genuine topology addition.
-  screen.on("display-removed", () => {
+  screen.on("display-removed", (_event, display) => {
     _gravity.suspend();
-    petWindowRuntime.handleDisplayRemoved();
+    petWindowRuntime.handleDisplayRemoved(display);
     settingsWindowRuntime.notifySizeContextChanged();
     _gravity.resumeSuspended();
   });
-  screen.on("display-added", () => {
+  screen.on("display-added", (_event, display) => {
     _gravity.suspend();
-    petWindowRuntime.handleDisplayAdded();
+    petWindowRuntime.handleDisplayAdded(display);
     settingsWindowRuntime.notifySizeContextChanged();
     _gravity.resumeSuspended();
   });

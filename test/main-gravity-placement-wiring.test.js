@@ -33,11 +33,11 @@ for (const [event, handler] of [
   ["display-added", "handleDisplayAdded"],
 ]) {
   it(`gravity: ${event} suspends before reflow and resumes after size notification`, () => {
-    const start = source.indexOf(`screen.on("${event}", () => {`);
+    const start = source.indexOf(`screen.on("${event}", (_event, display) => {`);
     assert.ok(start >= 0, `missing ${event} listener`);
     const body = source.slice(start, source.indexOf("\n  });", start));
     assert.match(body, new RegExp(
-      String.raw`_gravity\.suspend\(\);\s*petWindowRuntime\.${handler}\(\);\s*`
+      String.raw`_gravity\.suspend\(\);\s*petWindowRuntime\.${handler}\(display\);\s*`
       + String.raw`settingsWindowRuntime\.notifySizeContextChanged\(\);\s*_gravity\.resumeSuspended\(\);`,
     ));
   });

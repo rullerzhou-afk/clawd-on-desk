@@ -156,7 +156,7 @@ function createRuntime(overrides = {}) {
     getMiniContainedSeam: () => overrides.miniContainedSeam || null,
     getMiniPeekOffset: () => 0,
     getCurrentPixelSize: () => overrides.currentPixelSize || { width: 100, height: 100 },
-    getEffectiveCurrentPixelSize: () => overrides.effectivePixelSize || { width: 100, height: 100 },
+    getEffectiveCurrentPixelSize: overrides.getEffectiveCurrentPixelSize || (() => overrides.effectivePixelSize || { width: 100, height: 100 }),
     getAllowEdgePinning: () => overrides.allowEdgePinning || false,
     getPrimaryWorkAreaSafe: () => (
       typeof overrides.getPrimaryWorkAreaSafe === "function"
@@ -204,6 +204,7 @@ function createRuntime(overrides = {}) {
     isNearWorkAreaEdge: () => overrides.nearEdge || false,
     flushRuntimeStateToPrefs: () => calls.push(["flushRuntimeStateToPrefs"]),
     handleMiniDisplayChange: () => calls.push(["handleMiniDisplayChange"]),
+    notifyMiniTopologyChangedDuringTransition: overrides.notifyMiniTopologyChangedDuringTransition,
     exitMiniMode: () => calls.push(["exitMiniMode"]),
     crashReloadLimit: overrides.crashReloadLimit,
     crashReloadWindowMs: overrides.crashReloadWindowMs,
@@ -225,6 +226,151 @@ function createRuntime(overrides = {}) {
     setHitWin: (win) => { hitWin = win; },
   };
 }
+
+describe("display reconnect placement (#118)", () => {
+  const { findNearestWorkArea } = require("../src/work-area");
+  function display(id, x, width = 1000) {
+    const workArea = { x, y: 0, width, height: 800 };
+    return { id, workArea, bounds: { ...workArea } };
+  }
+  const a = display(1, 0);
+  const b = display(2, 1000);
+  const c = display(3, 2000);
+  const start = { x: 2230, y: 100, width: 100, height: 100 };
+
+  function setup(overrides = {}) {
+    let online = [a, b, c];
+    const cursor = { x: 100, y: 100 };
+    const h = createRuntime({
+      renderWin: makeWindow(start),
+      clock: createFakeClock(),
+      getAllDisplays: () => online,
+      getPrimaryDisplay: () => a,
+      getPrimaryWorkAreaSafe: () => a.workArea,
+      getDisplayNearestPoint: ({ x, y }) => {
+        const wa = findNearestWorkArea(online, a.workArea, x, y);
+        return online.find((d) => d.workArea === wa);
+      },
+      getNearestWorkArea: (x, y) => findNearestWorkArea(online, a.workArea, x, y),
+      cursor: () => ({ ...cursor }),
+      ...overrides,
+    });
+    return {
+      ...h, cursor,
+      unplug(d) {
+        online = online.filter((item) => item.id !== d.id);
+        h.runtime.handleDisplayRemoved(d);
+      },
+      plug(d) {
+        online = [...online, d];
+        h.runtime.handleDisplayAdded(d);
+      },
+    };
+  }
+
+  it("restores the first displaced position after cascading removals and ignores other displays", () => {
+    const h = setup();
+    h.unplug(c);
+    assert.equal(h.runtime.getPetWindowBounds().x, 1925);
+    h.unplug(b);
+    assert.equal(h.runtime.getPetWindowBounds().x, 925);
+    h.plug(b);
+    assert.equal(h.runtime.getPetWindowBounds().x, 925);
+    h.plug(c);
+    assert.deepEqual(h.runtime.getPetWindowBounds(), start);
+    assert.equal(h.calls.filter(([name]) => name === "flushRuntimeStateToPrefs").length, 1);
+  });
+
+  it("does not remember a removal that left the pet in place", () => {
+    const h = setup();
+    h.unplug(b);
+    assert.deepEqual(h.runtime.getPetWindowBounds(), start);
+    h.plug(b);
+    assert.deepEqual(h.runtime.getPetWindowBounds(), start);
+    assert.ok(!h.calls.some(([name]) => name === "flushRuntimeStateToPrefs"));
+  });
+
+  it("restores relative to the reconnected work area using its current size and visual clamp", () => {
+    const h = setup({
+      renderWin: makeWindow({ ...start, x: 2925 }),
+      getEffectiveCurrentPixelSize: (area) => {
+        const side = area?.width === 600 ? 160 : 100;
+        return { width: side, height: side };
+      },
+    });
+    h.unplug(c);
+    const moved = display(c.id, -600, 600);
+    h.plug(moved);
+    assert.deepEqual(h.runtime.getPetWindowBounds(), { x: -120, y: start.y, width: 160, height: 160 });
+  });
+
+  it("preserves a partially offscreen position at the visual clamp limit", () => {
+    const h = setup({ renderWin: makeWindow({ ...start, x: 2925 }) });
+    h.unplug(c);
+    h.plug(c);
+    assert.equal(h.runtime.getPetWindowBounds().x, 2925);
+  });
+
+  for (const action of ["drag", "primary", "send"]) {
+    it("cancels pending restoration after a manual " + action, () => {
+      const h = setup();
+      h.unplug(c);
+      if (action === "drag") {
+        h.runtime.setDragLocked(true);
+        h.runtime.beginDragSnapshot();
+        h.cursor.x -= 80;
+        h.runtime.moveWindowForDrag();
+        h.runtime.setDragLocked(false);
+        h.runtime.clearDragSnapshot();
+      } else if (action === "primary") {
+        h.runtime.bringPetToPrimaryDisplay();
+      } else {
+        h.runtime.applyPetWindowBounds({ ...start, x: 230 }, { manualPlacement: true });
+      }
+      const chosen = h.runtime.getPetWindowBounds();
+      h.plug(c);
+      assert.deepEqual(h.runtime.getPetWindowBounds(), chosen);
+    });
+  }
+
+  it("does not treat a click without movement as a manual position change", () => {
+    const h = setup();
+    h.unplug(c);
+    h.runtime.setDragLocked(true);
+    h.runtime.beginDragSnapshot();
+    h.runtime.setDragLocked(false);
+    h.runtime.clearDragSnapshot();
+    h.plug(c);
+    assert.deepEqual(h.runtime.getPetWindowBounds(), start);
+  });
+
+  it("never restores to a different display that takes the original screen's place", () => {
+    const h = setup();
+    h.unplug(c);
+    const current = h.runtime.getPetWindowBounds();
+    const replacement = display(4, c.workArea.x);
+    h.plug(replacement);
+    assert.deepEqual(h.runtime.getPetWindowBounds(), current);
+    h.unplug(replacement);
+    h.plug(c);
+    assert.deepEqual(h.runtime.getPetWindowBounds(), start);
+  });
+
+  it("keeps mini animation in control when the original display reconnects", () => {
+    let transitioning = false;
+    let deferred = 0;
+    const h = setup({
+      miniTransitioning: () => transitioning,
+      notifyMiniTopologyChangedDuringTransition: () => { deferred++; },
+    });
+    h.unplug(c);
+    const current = h.runtime.getPetWindowBounds();
+    transitioning = true;
+    h.plug(c);
+    assert.equal(deferred, 1);
+    assert.deepEqual(h.runtime.getPetWindowBounds(), current);
+  });
+});
 
 describe("macOS hit-window native drift recovery", () => {
   function setup(extra = {}) {
