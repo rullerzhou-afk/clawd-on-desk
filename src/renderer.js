@@ -2794,7 +2794,7 @@ function guardSvgRasterLayers(objectEl, attempt = 0) {
         return false;
       }
     };
-    let loaded = false;
+    let receivedEvent = false;
     let hidden = false;
     let previous;
     const hide = () => {
@@ -2803,24 +2803,38 @@ function guardSvgRasterLayers(objectEl, attempt = 0) {
       image.style.visibility = "hidden";
       hidden = true;
     };
-    image.addEventListener("error", hide);
-    image.addEventListener("load", () => {
-      loaded = true;
+    const restore = () => {
       if (!hidden || !current()) return;
       if (image.style.visibility === "hidden") image.style.visibility = previous;
       hidden = false;
+    };
+    image.addEventListener("error", () => {
+      receivedEvent = true;
+      hide();
+    });
+    image.addEventListener("load", () => {
+      receivedEvent = true;
+      restore();
     });
 
-    // Catch failures that occurred before the parent load event. A later
-    // successful load takes precedence over an older decode rejection.
+    // A failed image can paint an icon before decode() rejects. Only mask
+    // pending layers with an explicit adjacent backup, so a standalone
+    // sprite stays visible while its decode is pending.
     if (typeof image.decode === "function") {
-      const onFailure = (err) => {
-        if (!loaded && err?.name === "EncodingError") hide();
+      const underlay = image.previousElementSibling;
+      if (underlay?.localName === "g"
+        && /(?:^|[\s-])(?:backup|fallback)(?:\s|$)/i.test(underlay.getAttribute("class") || "")) {
+        hide();
+      }
+      const settle = (err) => {
+        if (receivedEvent || source() !== href) return;
+        if (err?.name === "EncodingError") hide();
+        else restore();
       };
       try {
-        image.decode().catch(onFailure);
+        image.decode().then(() => settle(), settle);
       } catch (err) {
-        onFailure(err);
+        settle(err);
       }
     }
   }
@@ -2912,7 +2926,6 @@ function swapToFile(file, state, useObjectChannel, options = {}) {
       if (isDragReacting && currentDragSvg === file && usesDirectionalDragBridge(file)) {
         applyDirectionalDragToObject(next, currentDragDirection, { warn: true });
       }
-      next.style.opacity = "1";
 
       for (const child of [...mediaLayer.querySelectorAll("object.clawd-object, img.clawd-img")]) {
         if (child !== next) {
@@ -2929,6 +2942,7 @@ function swapToFile(file, state, useObjectChannel, options = {}) {
       currentDisplayedState = commitState;
       currentDisplayedAssetUrl = url;
       guardSvgRasterLayers(next);
+      next.style.opacity = "1";
       applyMiniFlip(next, commitState);
       refreshAccessoryLayout();
       notifyPetVisualReadyOnce();

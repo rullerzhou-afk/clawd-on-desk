@@ -3349,6 +3349,65 @@ describe("raster layers in object-channel SVGs", () => {
     assert.equal(current.style.visibility, undefined);
   });
 
+  function backedLayer(decode, className = "character-backup") {
+    const image = layer("body.png", decode);
+    image.previousElementSibling = new FakeElement("g");
+    image.previousElementSibling.setAttribute("class", className);
+    return image;
+  }
+
+  it("shows the vector backup from the first drag frame until decode settles", async () => {
+    const harness = createRendererHarness();
+    let resolve, reject;
+    const good = backedLayer(() => new Promise(ok => { resolve = ok; }));
+    good.style.visibility = "inherit";
+    const bad = backedLayer(() => new Promise((_, fail) => { reject = fail; }), "art fallback");
+    const sprite = layer("only.png", () => new Promise(() => {}));
+    const ordinary = backedLayer(() => new Promise(() => {}), "background");
+    const object = mount(harness, "drag.svg", [good, bad, sprite, ordinary]);
+    assert.equal(object.style.opacity, "1");
+    assert.equal(good.style.visibility, "hidden");
+    assert.equal(bad.style.visibility, "hidden");
+    assert.equal(sprite.style.visibility, undefined);
+    assert.equal(ordinary.style.visibility, undefined);
+    resolve();
+    reject(new DOMException("corrupt", "EncodingError"));
+    await Promise.resolve();
+    assert.equal(good.style.visibility, "inherit");
+    assert.equal(bad.style.visibility, "hidden");
+  });
+
+  it("does not reveal a failed layer when an older decode succeeds", async () => {
+    const harness = createRendererHarness();
+    let resolve;
+    const image = backedLayer(() => new Promise(ok => { resolve = ok; }));
+    image.style.visibility = "visible";
+    mount(harness, "drag.svg", [image]);
+    image.listeners.get("error")();
+    resolve();
+    await Promise.resolve();
+    assert.equal(image.style.visibility, "hidden");
+    image.setAttribute("href", "recovered.png");
+    image.listeners.get("load")();
+    assert.equal(image.style.visibility, "visible");
+  });
+
+  it("restores backed layers if decoding is unsupported and ignores a superseded drag", async () => {
+    const harness = createRendererHarness();
+    let resolve;
+    const unsupported = backedLayer(() => { throw new TypeError("unavailable"); });
+    unsupported.style.visibility = "visible";
+    const pending = backedLayer(() => new Promise(ok => { resolve = ok; }));
+    pending.style.visibility = "inherit";
+    mount(harness, "drag.svg", [unsupported, pending]);
+    assert.equal(unsupported.style.visibility, "visible");
+    assert.equal(pending.style.visibility, "hidden");
+    mount(harness, "idle.svg", []);
+    resolve();
+    await Promise.resolve();
+    assert.equal(pending.style.visibility, "hidden");
+  });
+
   it("handles late image errors on the object timeout path without requiring decode()", () => {
     const harness = createRendererHarness();
     const bad = layer("missing.png");
