@@ -2933,6 +2933,105 @@ function createPetHitWindowForTest(harness, BrowserWindow, extraOptions = {}) {
   });
 }
 
+describe("Windows input renderer loss during a drag (#997)", () => {
+  function setup({ mini = false, quitting = false, isWin = true } = {}) {
+    const displays = [
+      { id: 1, bounds: { x: 0, y: 0, width: 2294, height: 960 }, workArea: { x: 0, y: 0, width: 2294, height: 912 } },
+      { id: 2, bounds: { x: 484, y: 960, width: 1537, height: 864 }, workArea: { x: 484, y: 960, width: 1537, height: 816 } },
+    ];
+    const { findNearestWorkArea } = require("../src/work-area");
+    const size = { width: 206, height: 206 };
+    let cursor = { x: 1000, y: 310 };
+    const { runtime, hitWin } = createRuntime({
+      isWin, displays, allowEdgePinning: true, effectivePixelSize: size,
+      renderWin: makeWindow({ x: 900, y: 250, ...size }),
+      getNearestWorkArea: (x, y) => findNearestWorkArea(displays, displays[0].workArea, x, y),
+      cursor: () => cursor,
+    });
+    const calls = [];
+    const context = {
+      isWin, isQuitting: quitting, hitWin, petWindowRuntime: runtime,
+      idlePaused: true, mouseOverPet: true, safeConsoleError() {},
+      _mini: { getMiniMode: () => mini, getMiniTransitioning: () => false },
+      getPetWindowBounds: runtime.getPetWindowBounds,
+      getEffectiveCurrentPixelSize: () => size,
+      computeFinalDragBounds: runtime.computeFinalDragBounds,
+      applyPetWindowBounds: runtime.applyPetWindowBounds,
+      syncHitWin() { calls.push("hit"); runtime.syncHitWin(); },
+      syncDisplayedVisualGeometry() { calls.push("geometry"); },
+      repositionAnchoredFloatingSurfaces() { calls.push("surfaces"); },
+      sendToRenderer(channel) { calls.push(channel); },
+      flushRuntimeStateToPrefs() { calls.push("save"); },
+    };
+    const source = fs.readFileSync(path.join(SRC_DIR, "main.js"), "utf8");
+    const match = source.match(/onRenderProcessGone: (\(details, ownedHitWin\) => \{[^]*?\n    \}),/);
+    assert.ok(match);
+    const crash = require("node:vm").runInNewContext(match[1], context);
+    return {
+      runtime, calls, hitWin, context,
+      crash: (owner = hitWin) => crash({ reason: "crashed" }, owner),
+      drag() {
+        runtime.setDragLocked(true);
+        runtime.beginDragSnapshot();
+        cursor = { x: 345, y: 906 };
+        runtime.moveWindowForDrag();
+      },
+    };
+  }
+
+  it("applies the normal final clamp when the input renderer cannot send drag-end", () => {
+    const h = setup();
+    h.drag();
+    const loose = h.runtime.getPetWindowBounds();
+    assert.equal(loose.y, 846);
+    const expected = h.runtime.computeFinalDragBounds(loose, { width: 206, height: 206 });
+    assert.ok(expected.y < loose.y);
+    h.crash();
+    assert.deepStrictEqual(h.runtime.getPetWindowBounds(), expected);
+    assert.equal(h.runtime.isDragLocked(), false);
+    assert.equal(h.context.idlePaused, false);
+    assert.equal(h.context.mouseOverPet, false);
+    assert.deepStrictEqual(h.calls, ["end-drag-reaction", "save", "hit", "geometry", "surfaces"]);
+    assert.ok(h.hitWin.calls.some(([name]) => name === "reload"));
+  });
+
+  it("leaves stale owners and shutdown alone and reloads even if recovery fails", () => {
+    const h = setup();
+    h.drag();
+    h.crash(makeWindow());
+    assert.equal(h.runtime.isDragLocked(), true);
+    const closing = setup({ quitting: true });
+    closing.crash();
+    assert.deepStrictEqual(closing.hitWin.calls, []);
+    h.context.syncHitWin = () => { throw new Error("unavailable"); };
+    h.crash();
+    assert.equal(h.runtime.isDragLocked(), false);
+    assert.ok(h.hitWin.calls.some(([name]) => name === "reload"));
+  });
+
+  it("does not move or persist a stationary press", () => {
+    const h = setup();
+    const before = h.runtime.getPetWindowBounds();
+    h.runtime.setDragLocked(true);
+    h.runtime.beginDragSnapshot();
+    h.crash();
+    assert.deepStrictEqual(h.runtime.getPetWindowBounds(), before);
+    assert.ok(!h.calls.includes("save"));
+  });
+
+  it("does not re-place the pet on an ordinary crash, in Mini mode or off Windows", () => {
+    for (const options of [{}, { mini: true }, { isWin: false }]) {
+      const h = setup(options);
+      if (options.mini || options.isWin === false) h.drag();
+      const before = h.runtime.getPetWindowBounds();
+      h.crash();
+      assert.deepStrictEqual(h.runtime.getPetWindowBounds(), before);
+      assert.deepStrictEqual(h.calls, []);
+      assert.ok(h.hitWin.calls.some(([name]) => name === "reload"));
+    }
+  });
+});
+
 describe("pet window close requests", () => {
   for (const [windowName, createWindow] of [
     ["render", createPetRenderWindowForTest],

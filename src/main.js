@@ -5756,12 +5756,33 @@ function createWindow() {
       syncHitStateAfterLoad();
     },
     onRenderProcessGone: (details, ownedHitWin) => {
+      if (isQuitting || ownedHitWin !== hitWin) return;
       safeConsoleError("hitWin renderer crashed:", details.reason);
+      const interrupted = isWin && petWindowRuntime.isDragLocked();
       petWindowRuntime.setDragLocked(false);
       petWindowRuntime.clearDragSnapshot();
       idlePaused = false;
       mouseOverPet = false;
-      petWindowRuntime.reloadWindowWebContents(ownedHitWin, { crashKey: "hitWin", details });
+      try {
+        // The input renderer cannot send drag-end after a crash. Loose drag
+        // bounds can put the whole hit area in a gap between offset displays.
+        if (interrupted && !_mini.getMiniMode() && !_mini.getMiniTransitioning()) {
+          sendToRenderer("end-drag-reaction");
+          const bounds = getPetWindowBounds();
+          const target = bounds && computeFinalDragBounds(bounds, getEffectiveCurrentPixelSize());
+          if (target && (target.x !== bounds.x || target.y !== bounds.y)) {
+            applyPetWindowBounds(target);
+            flushRuntimeStateToPrefs();
+          }
+          syncHitWin();
+          syncDisplayedVisualGeometry();
+          repositionAnchoredFloatingSurfaces();
+        }
+      } catch (err) {
+        safeConsoleError("Could not restore pet position after input renderer loss:", err.message);
+      } finally {
+        petWindowRuntime.reloadWindowWebContents(ownedHitWin, { crashKey: "hitWin", details });
+      }
     },
   });
 
