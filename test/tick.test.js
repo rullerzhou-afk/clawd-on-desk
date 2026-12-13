@@ -573,6 +573,29 @@ describe("tick eye tracking preference (#1276)", () => {
     return ctx;
   }
 
+  it("preserves Codex Pet gaze angles and reports movement within a sector only on follow idle", () => {
+    const theme = cloneTheme(_defaultTheme);
+    theme.eyeTracking = { codexPetGaze: true, eyeRatioX: 0.5, eyeRatioY: 0.5 };
+    const channels = { eyeMoves: [], pointers: [] };
+    pointerAwareCtx(theme, channels);
+    tickApi = loader.initTick(ctx);
+    tickApi.startMainTick();
+    mock.timers.tick(1);
+
+    for (const point of [{ x: -250, y: -350 }, { x: -550, y: -750 }, { x: 52, y: 51 }]) {
+      cursor = point;
+      mock.timers.tick(100);
+    }
+    ctx.currentSvg = "alternate-idle.svg";
+    cursor = { x: 300, y: 100 };
+    mock.timers.tick(100);
+    ctx.currentSvg = theme.states.idle[0];
+    ctx.eyeTrackingEnabled = false;
+    cursor = { x: 100, y: 300 };
+    mock.timers.tick(100);
+    assert.deepStrictEqual(channels.eyeMoves, [[-0.6, -0.8], [-0.6, -0.8], [0, 0]]);
+  });
+
   it("suppresses eye-move and pointer-bridge IPC while disabled", () => {
     const theme = cloneTheme(_defaultTheme);
     const channels = { eyeMoves: [], pointers: [] };

@@ -738,6 +738,7 @@ initWithConfig(tc);
 
 // Theme switch: reload + IPC push overrides additionalArguments
 window.electronAPI.onThemeConfig((newConfig) => {
+  if (tc.eyeTracking?.codexPetGaze) detachEyeTracking();
   // Clean up layered tracking before reinitializing
   _cleanupLayeredTracking();
   cancelPendingSwap("theme-config");
@@ -3180,11 +3181,12 @@ window.electronAPI.onKimiPermissionPulse(() => {
 });
 
 // --- Eye tracking (idle state only) ---
-// Two systems coexist:
+// Eye tracking targets:
 //   1. Single-target (legacy): eyeTarget/bodyTarget/shadowTarget + applyEyeMove
 //      Used by default clawd theme (tc.eyeTracking.ids config)
 //   2. Layered tracking: per-element <g> wrappers + independent easing per layer
 //      Used when tc.eyeTracking.trackingLayers is defined (e.g. calico theme)
+//   3. Codex Pet V2: the universal SVG root selects an idle atlas frame.
 
 let eyeTarget = null;
 let bodyTarget = null;
@@ -3192,6 +3194,57 @@ let shadowTarget = null;
 let lastEyeDx = 0;
 let lastEyeDy = 0;
 let eyeAttachToken = 0;
+
+const codexPetGazeSupport = new WeakMap();
+let codexPetGazeDirection = null;
+let codexPetGazeTimer = null;
+
+function hasCodexPetGazeFrames(root) {
+  const canvas = document.createElement("canvas");
+  const width = 192;
+  const height = 208;
+  canvas.width = 8 * width;
+  canvas.height = 2 * height;
+  try {
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    context.drawImage(root.querySelector("image.atlas"), 0, -9 * height);
+    for (let direction = 0; direction < 16; direction++) {
+      const left = (direction % 8) * width;
+      const top = Math.floor(direction / 8) * height;
+      const pixels = context.getImageData(left, top, width, height).data;
+      if (!pixels.some((value, index) => index % 4 === 3 && value > 0)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearCodexPetGaze() {
+  if (codexPetGazeDirection === null) return;
+  clearTimeout(codexPetGazeTimer);
+  codexPetGazeDirection = null;
+  eyeTarget.removeAttribute("data-clawd-gaze");
+}
+
+function applyCodexPetGaze(dx, dy) {
+  if (!eyeTarget) return;
+  if (dx === 0 && dy === 0) return clearCodexPetGaze();
+  if (!codexPetGazeSupport.has(eyeTarget)) {
+    codexPetGazeSupport.set(eyeTarget, hasCodexPetGazeFrames(eyeTarget));
+  }
+  if (!codexPetGazeSupport.get(eyeTarget)) return;
+
+  clearTimeout(codexPetGazeTimer);
+  codexPetGazeTimer = setTimeout(clearCodexPetGaze, 2000);
+  const sector = (Math.atan2(dx, -dy) * 8 / Math.PI + 16) % 16;
+  if (codexPetGazeDirection !== null) {
+    const delta = Math.abs(sector - codexPetGazeDirection);
+    if (Math.min(delta, 16 - delta) < 0.65) return;
+  }
+  codexPetGazeDirection = Math.round(sector) % 16;
+  eyeTarget.setAttribute("data-clawd-gaze", `d${codexPetGazeDirection}`);
+}
 
 // ── Single-target eye tracking (legacy) ──
 
@@ -3411,6 +3464,7 @@ function _cleanupLayeredTracking() {
 function attachEyeTracking(objectEl) {
   if (!objectEl || objectEl.tagName !== "OBJECT") return;
   const token = ++eyeAttachToken;
+  clearCodexPetGaze();
   eyeTarget = null;
   bodyTarget = null;
   shadowTarget = null;
@@ -3423,6 +3477,11 @@ function attachEyeTracking(objectEl) {
       const svgDoc = objectEl.contentDocument;
       if (!svgDoc) {
         if (attempt < EYE_ATTACH_MAX_ATTEMPTS) setTimeout(() => tryAttach(attempt + 1), EYE_ATTACH_RETRY_MS);
+        return;
+      }
+
+      if (tc.eyeTracking?.codexPetGaze) {
+        eyeTarget = svgDoc.documentElement;
         return;
       }
 
@@ -3462,6 +3521,7 @@ function attachEyeTracking(objectEl) {
 
 function detachEyeTracking() {
   eyeAttachToken++;
+  clearCodexPetGaze();
   // Single-target cleanup
   eyeTarget = null;
   bodyTarget = null;
@@ -3699,8 +3759,10 @@ function watchDisplayScale() {
 
 window.electronAPI.onEyeMove((dx, dy) => {
   const effectiveDx = miniLeftFlip ? -dx : dx;
-  lastEyeDx = effectiveDx;
-  lastEyeDy = dy;
+  if (!tc.eyeTracking?.codexPetGaze) {
+    lastEyeDx = effectiveDx;
+    lastEyeDy = dy;
+  }
 
   noteLowPowerActivity();
 
@@ -3713,6 +3775,11 @@ window.electronAPI.onEyeMove((dx, dy) => {
     detachEyeTracking();
     if (clawdEl && clawdEl.isConnected && clawdEl.tagName === "OBJECT"
       && tracksEyesForFile(currentState, currentDisplayedSvg)) attachEyeTracking(clawdEl);
+    return;
+  }
+
+  if (tc.eyeTracking?.codexPetGaze) {
+    applyCodexPetGaze(effectiveDx, dy);
     return;
   }
 
