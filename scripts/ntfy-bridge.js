@@ -15,6 +15,7 @@
 // Optional tags: clawd-session-<id>, clawd-event-<Event>. Messages without a
 // clawd-<state> tag are ignored so the topic can carry other traffic.
 
+const { setTimeout: sleep } = require("node:timers/promises");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -33,6 +34,10 @@ const DEFAULT_EVENTS = {
   notification: "Notification",
 };
 const SAFE_TOKEN = /^[A-Za-z0-9._-]{1,64}$/;
+// Keep this script standalone. Mirror isCustomApplicationId in src/custom-applications.js.
+const CUSTOM_ID = /^custom-[a-z0-9-]+-[a-f0-9]{12}$/;
+const MESSAGE_ID = /^[A-Za-z0-9]{12}$/;
+const RECENT_LIMIT = 1024;
 const DEFAULT_SERVER = "https://ntfy.sh";
 const MAX_LINE_BYTES = 64 * 1024;
 
@@ -59,7 +64,7 @@ function messageToState(msg, agentId) {
   if (!state) return null;
   return {
     agent_id: agentId,
-    session_id: session || String(msg.topic || "ntfy"),
+    session_id: session || "ntfy",
     state,
     event: event || DEFAULT_EVENTS[state],
   };
@@ -68,7 +73,9 @@ function messageToState(msg, agentId) {
 function readRuntimePort(homeDir = os.homedir()) {
   try {
     const r = JSON.parse(fs.readFileSync(path.join(homeDir, ".clawd", "runtime.json"), "utf8"));
-    if (r && r.app === "clawd-on-desk" && Number.isInteger(r.port) && r.port > 0) return r.port;
+    if (r?.app !== "clawd-on-desk") return null;
+    const port = typeof r.port === "string" && /^[1-9]\d{0,4}$/.test(r.port) ? Number(r.port) : r.port;
+    if (Number.isInteger(port) && port > 0 && port <= 65535) return port;
   } catch {}
   return null;
 }
@@ -90,15 +97,25 @@ function postState(port, body) {
 // Split a streamed body into complete lines; the tail stays buffered.
 function createLineSplitter(onLine) {
   let buf = "";
-  return (chunk) => {
-    buf += chunk;
-    let i;
-    while ((i = buf.indexOf("\n")) >= 0) {
-      const line = buf.slice(0, i).trim();
-      buf = buf.slice(i + 1);
-      if (line) onLine(line);
+  let dropping = false;
+  return async (chunk) => {
+    let start = 0;
+    while (start < chunk.length) {
+      const end = chunk.indexOf("\n", start);
+      if (!dropping) {
+        buf += chunk.slice(start, end < 0 ? chunk.length : end);
+        if (Buffer.byteLength(buf) > MAX_LINE_BYTES) {
+          buf = "";
+          dropping = true;
+        }
+      }
+      if (end < 0) return;
+      const line = buf.trim();
+      buf = "";
+      dropping = false;
+      if (line) await onLine(line);
+      start = end + 1;
     }
-    if (buf.length > MAX_LINE_BYTES) buf = "";
   };
 }
 
@@ -121,41 +138,79 @@ function parseArgs(argv, env = process.env) {
 
 function validateOptions(opts) {
   if (!opts.topic || !/^[A-Za-z0-9_-]{1,64}$/.test(opts.topic)) return "a valid --topic is required";
-  if (!opts.agentId) return "--agent-id is required (register a custom agent in Settings first)";
+  if (typeof opts.agentId !== "string" || !CUSTOM_ID.test(opts.agentId)) {
+    return "--agent-id must be a registered custom agent ID from Settings";
+  }
   let url;
   try { url = new URL(opts.server); } catch { return "--server must be an http(s) URL"; }
   if (url.protocol !== "https:" && url.protocol !== "http:") return "--server must be an http(s) URL";
   return null;
 }
 
-async function run(opts, { fetchImpl = fetch, log = console.log, signal } = {}) {
-  let since = "0s";
+async function run(opts, {
+  fetchImpl = fetch, log = console.log, signal, homeDir,
+  forward = postState, wait = sleep,
+} = {}) {
+  const error = validateOptions(opts);
+  if (error) throw new Error(error);
+
+  const recent = new Set();
+  let since = null;
   let delay = 1000;
   const base = opts.server.replace(/\/+$/, "");
-  while (!signal || !signal.aborted) {
+  const streamUrl = `${base}/${opts.topic}/json`;
+  const headers = opts.token ? { Authorization: `Bearer ${opts.token}` } : {};
+
+  async function consume(line) {
+    if (signal?.aborted) return;
+    let msg;
+    try { msg = JSON.parse(line); } catch { return; }
+    if (msg?.event !== "message" || typeof msg.id !== "string" || !MESSAGE_ID.test(msg.id)) return;
+    // ntfy can replay other messages from the cursor's second. A duplicate
+    // must not move the cursor backwards. Consume offline drops as well.
+    if (recent.has(msg.id)) return;
+    recent.add(msg.id);
+    if (recent.size > RECENT_LIMIT) recent.delete(recent.values().next().value);
+    since = msg.id;
+    const body = messageToState(msg, opts.agentId);
+    if (!body) return;
+    const port = readRuntimePort(homeDir);
+    if (!port) return log("clawd is offline, dropping event");
     try {
-      const headers = opts.token ? { Authorization: `Bearer ${opts.token}` } : {};
-      const res = await fetchImpl(`${base}/${opts.topic}/json?since=${encodeURIComponent(since)}`, { headers, signal });
-      if (!res.ok) throw new Error(`ntfy HTTP ${res.status}`);
+      const status = await forward(port, body);
+      if (status !== 200) log(`clawd /state returned ${status || "no response"} for ${body.state}`);
+    } catch {
+      log("clawd forwarding failed, dropping event");
+    }
+  }
+
+  while (!signal?.aborted) {
+    try {
+      // Stay live-only until we have a real published message to resume from.
+      const res = await fetchImpl(since ? `${streamUrl}?since=${since}` : streamUrl, { headers, signal });
+      if (!res.ok) {
+        await res.body?.cancel?.();
+        throw new Error("subscription failed");
+      }
       delay = 1000;
       const decoder = new TextDecoder();
-      const split = createLineSplitter(async (line) => {
-        let msg;
-        try { msg = JSON.parse(line); } catch { return; }
-        if (msg && msg.id) since = msg.id;
-        const body = messageToState(msg, opts.agentId);
-        if (!body) return;
-        const port = readRuntimePort();
-        if (!port) return log("clawd is offline, dropping event");
-        const status = await postState(port, body);
-        if (status !== 200) log(`clawd /state returned ${status || "no response"} for ${body.state}`);
-      });
-      for await (const chunk of res.body) split(decoder.decode(chunk, { stream: true }));
-    } catch (err) {
-      if (signal && signal.aborted) return;
-      log(`ntfy stream error: ${err.message}; retrying in ${delay}ms`);
+      const split = createLineSplitter(consume);
+      for await (const chunk of res.body) {
+        if (signal?.aborted) return;
+        await split(decoder.decode(chunk, { stream: true }));
+      }
+    } catch {
+      if (signal?.aborted) return;
+      // Fetch errors can include the private topic URL.
+      log(`ntfy stream error, retrying in ${delay}ms`);
     }
-    await new Promise((r) => setTimeout(r, delay));
+    if (signal?.aborted) return;
+    try {
+      await wait(delay, undefined, { signal });
+    } catch (err) {
+      if (signal?.aborted) return;
+      throw err;
+    }
     delay = Math.min(delay * 2, 30000);
   }
 }

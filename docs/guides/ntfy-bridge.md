@@ -8,8 +8,9 @@ The bridge is **state-only**. Allow/Deny decisions cannot be made through ntfy a
 
 ## Setup
 
-1. In **Settings → Agents**, register a custom agent and copy its Agent ID.
-2. Run the bridge next to Clawd (Node 18+, no dependencies):
+1. Download [the standalone bridge script](../../scripts/ntfy-bridge.js) from the same repository revision as this guide. If using a packaged Clawd installation, save the raw file as `ntfy-bridge.js` and use its local path in the command below. It needs Node.js 18 or newer and no packages.
+2. In **Settings → AI Coding Tools**, scan a folder containing a launchable local application you control and register it as a custom agent. For a remote-only tool, register a dedicated local launcher for that tool. The JavaScript source file itself is not a Windows executable. Registration gives the bridge an identity, and Clawd does not launch the application. Enable the card and copy its `custom-…` Agent ID. Built-in IDs are rejected before subscribing.
+3. Run the bridge on the Clawd machine. Replace the example topic and ID with your own values.
 
 ```bash
 node scripts/ntfy-bridge.js --topic my-agents --agent-id custom-nova-ai-0123456789ab
@@ -23,11 +24,11 @@ Options: `--server <url>` (default `https://ntfy.sh`, also `NTFY_SERVER`), `--to
 
 - Use an unguessable topic name, for example `clawd-$(openssl rand -hex 16)`, not `my-agents`.
 - Prefer an access-controlled topic (self-hosted ntfy, or ntfy.sh with a reserved topic) and set `NTFY_TOKEN` on the bridge so it can subscribe. Give senders a token with write-only access.
-- The bridge forwards state only, never permission decisions, so the worst a stranger can do is animate the pet.
+- Publishers can also create or change session rows and displace other sessions when the list is full. Restrict publishing access. The bridge never sends permission decisions.
 
 ## Sender side
 
-Publish with tags. The `clawd-<state>` tag is required; other messages on the topic are ignored.
+Publish with tags. Use a `clawd-<state>` tag. Messages without one are ignored.
 
 ```bash
 curl -H "Tags: clawd-working,clawd-session-build42" -d "tool running" https://ntfy.sh/my-agents
@@ -36,10 +37,12 @@ curl -H "Tags: clawd-attention,clawd-session-build42,clawd-event-Stop" -d "done"
 
 | Tag | Meaning |
 |---|---|
-| `clawd-idle` / `thinking` / `working` / `juggling` / `error` / `attention` / `notification` | Required. The state to show. |
-| `clawd-session-<id>` | Optional. Groups events into one session (default: the topic name). |
+| `clawd-idle` / `clawd-thinking` / `clawd-working` / `clawd-juggling` / `clawd-error` / `clawd-attention` / `clawd-notification` | Required. The state to show. |
+| `clawd-session-<id>` | Optional. Groups events into one session (default: `ntfy` to keep the topic out of session logs). Use distinct session tags for parallel jobs or topics sharing one Agent ID. |
 | `clawd-event-<Event>` | Optional. Overrides the default event name for that state. |
 
 `<id>` and `<Event>` accept only letters, digits, `.`, `_` and `-`. The message body is never forwarded to Clawd, so do not put secrets or prompts in tags.
 
-The bridge reconnects with backoff and resumes from the last message id. If Clawd is not running, events are dropped rather than queued.
+The bridge starts live and reconnects with backoff. Until the first published message with a valid ID, reconnects stay live-only. After that it resumes from the last unique message ID, ignoring open and keepalive frames. It remembers the most recent 1,024 IDs in memory to suppress replays without losing distinct events from the same second. A restart clears that history.
+
+State requests run in stream order. The bridge checks the local runtime port for each event. Offline or failed deliveries are dropped and are not queued for retry. The bridge does not guarantee exactly-once delivery after cache expiry or a long disconnect.
