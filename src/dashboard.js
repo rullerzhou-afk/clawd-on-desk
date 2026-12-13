@@ -566,6 +566,7 @@ module.exports = function initDashboard(ctx) {
       if (!autoShow) return;
       applySettingsPlacement(options);
       dashboardWindow.show();
+      ctx.onSessionListShown?.();
       scheduleSettingsPlacementSync(options);
       focusPage();
     });
@@ -689,6 +690,7 @@ module.exports = function initDashboard(ctx) {
       }
       applySettingsPlacement(options);
       dashboardWindow.show();
+      ctx.onSessionListShown?.();
       scheduleSettingsPlacementSync(options);
       focusPage();
       sendI18n();
