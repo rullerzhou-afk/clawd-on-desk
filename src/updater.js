@@ -1004,6 +1004,12 @@ function initUpdater(ctx, deps = {}) {
           : require("electron-updater").autoUpdater);
       autoUpdaterInstance.autoDownload = false;
       autoUpdaterInstance.autoInstallOnAppQuit = true;
+      if (app.isPackaged && runtimePlatform === "win32") {
+        const { guardWindowsInstaller } = require("./windows-update-guard");
+        guardWindowsInstaller(autoUpdaterInstance, {
+          installDir: deps.installDir, homeDir: deps.homeDir, log,
+        });
+      }
       return autoUpdaterInstance;
     } catch (err) {
       log(`ERROR: electron-updater load failed: ${err.message}`);

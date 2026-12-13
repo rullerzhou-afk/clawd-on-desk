@@ -10,6 +10,7 @@ const path = require("path");
 const {
   APPIMAGE_HOOK_MARKER_FILE,
   discoverClawdPort,
+  windowsUpdateMarkerPath,
 } = require("./server-config");
 const { buildElectronLaunchConfig } = require("./shared-process");
 
@@ -152,6 +153,24 @@ function isGrokCompatibilityHookEnv(env = process.env) {
   return Boolean(env && env.GROK_HOOK_EVENT && String(env.GROK_HOOK_EVENT).trim());
 }
 
+// Both Claude SessionStart and Codex's cold-start retry use this launcher.
+// Bound a crashed or cancelled installer to five minutes without changing
+// either agent's startup preference. Never suppress a live server probe.
+function windowsInstallInProgress(options) {
+  if ((options.platform || process.platform) !== "win32") return false;
+  const hooksDir = options.hooksDir || __dirname;
+  if (!hooksDir.includes("app.asar")) return false;
+  try {
+    const installDir = path.resolve(hooksDir, "..", "..", "..");
+    const marker = windowsUpdateMarkerPath(installDir, options);
+    const stat = fs.lstatSync(marker);
+    const age = (options.now || Date.now)() - Math.floor(stat.mtimeMs);
+    return stat.isFile() && stat.size === 0 && age >= 0 && age < 5 * 60 * 1000;
+  } catch {
+    return false;
+  }
+}
+
 function main(deps = {}) {
   const env = deps.env || process.env;
   const exit = deps.exit || ((code) => process.exit(code));
@@ -167,14 +186,17 @@ function main(deps = {}) {
   }
 
   const discover = deps.discoverClawdPort || discoverClawdPort;
-  const launch = deps.launchApp || launchApp;
+  const launch = deps.launchApp || (() => launchApp(deps));
 
   discover({ timeoutMs: INITIAL_DISCOVER_TIMEOUT_MS }, (port) => {
     if (port) {
       exit(0);
       return;
     }
-    launch();
+    if (launch() === false) {
+      exit(0);
+      return;
+    }
     waitForClawdPort({
       discoverClawdPort: discover,
       setTimeout: deps.setTimeout,
@@ -216,6 +238,7 @@ function launchApp(options = {}) {
       if (isWin) {
         // __dirname: <install>/resources/app.asar.unpacked/hooks
         // exe:       <install>/Clawd on Desk.exe
+        if (windowsInstallInProgress(options)) return false;
         const installDir = path.resolve(hooksDir, "..", "..", "..");
         const exe = path.join(installDir, "Clawd on Desk.exe");
         spawnDetached(
