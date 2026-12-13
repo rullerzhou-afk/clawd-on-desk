@@ -3432,6 +3432,97 @@ describe("renderer object-channel selection", () => {
   });
 });
 
+describe("renderer first-frame recovery", () => {
+  function start() {
+    return createRendererHarness({
+      initialObjectData: "",
+      themeConfig: { idleFollowSvg: "idle.svg", idleDefaultVisual: "reading.svg", rendering: { svgChannel: "object" } },
+    });
+  }
+
+  function failBoth(h) {
+    assert.strictEqual(h.api.pendingNext.tagName, "OBJECT");
+    h.api.pendingNext.listeners.get("error")();
+    assert.strictEqual(h.api.pendingNext.tagName, "IMG");
+    h.api.pendingNext.listeners.get("error")();
+  }
+
+  function retry(h) {
+    return drainActiveTimers(h, timer => timer.ms === 350, 1);
+  }
+
+  it("retries the first pose despite an opaque empty placeholder and then uses the theme idle", () => {
+    const h = start();
+    h.clawd.style.opacity = "1";
+    failBoth(h);
+    assert.strictEqual(retry(h), 1);
+    assert.strictEqual(h.api.pendingSvgFile, "reading.svg");
+    failBoth(h);
+    retry(h);
+    assert.strictEqual(h.api.pendingSvgFile, "idle.svg");
+    h.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(h.api.currentDisplayedSvg, "idle.svg");
+    assert.strictEqual(h.electronCalls.filter(c => c.name === "notifyPetVisualReady").length, 1);
+    assert.strictEqual(retry(h), 0);
+  });
+
+  it("does not acknowledge an empty SVG as the first frame and can use another idle pose", () => {
+    const h = createRendererHarness({
+      initialObjectData: "",
+      themeConfig: { idleFollowSvg: "idle.svg", idleFallbackSvg: "look.svg", rendering: { svgChannel: "object" } },
+    });
+    for (let i = 0; i < 3; i++) {
+      const object = h.api.pendingNext;
+      object.contentDocument = { documentElement: { localName: "svg", childElementCount: 0 } };
+      object.listeners.get("load")();
+      assert.strictEqual(h.api.currentDisplayedSvg, null);
+      assert.strictEqual(h.api.pendingNext, null);
+      assert.strictEqual(retry(h), 1);
+    }
+    assert.strictEqual(h.api.pendingSvgFile, "look.svg");
+    h.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(h.electronCalls.filter(c => c.name === "notifyPetVisualReady").length, 1);
+  });
+
+  it("resumes after theme-config cancels the initial swap without a following state", () => {
+    const h = start();
+    h.electronHandlers.onThemeConfig({ idleFollowSvg: "replacement.svg" });
+    assert.strictEqual(h.api.pendingNext, null);
+    retry(h);
+    assert.strictEqual(h.api.pendingSvgFile, "replacement.svg");
+  });
+
+  it("leaves a newer pending or committed state alone", () => {
+    const h = start();
+    failBoth(h);
+    const stale = h.activeTimers().find(t => t.ms === 350);
+    assert.ok(stale);
+    h.electronHandlers.onStateChange("working", "typing.svg");
+    const next = h.api.pendingNext;
+    stale.callback();
+    assert.strictEqual(h.api.pendingNext, next);
+    next.listeners.get("load")();
+    stale.callback();
+    assert.strictEqual(h.api.currentDisplayedSvg, "typing.svg");
+    assert.strictEqual(h.api.pendingNext, null);
+  });
+
+  it("pauses retries while hidden and stops after three recovery attempts", () => {
+    const h = start();
+    h.electronHandlers.onPetHiddenChange(true);
+    failBoth(h);
+    retry(h);
+    assert.strictEqual(h.api.pendingNext, null);
+    h.electronHandlers.onPetHiddenChange(false);
+    for (let i = 0; i < 3; i++) {
+      assert.strictEqual(retry(h), 1);
+      failBoth(h);
+    }
+    assert.strictEqual(retry(h), 0);
+    assert.strictEqual(h.api.pendingNext, null);
+  });
+});
+
 describe("renderer pet tint", () => {
   it("applies the stamped tint before the pre-IPC initial media load", () => {
     const filter = "sepia(0.8) saturate(2.2) hue-rotate(-18deg) brightness(1.05)";
