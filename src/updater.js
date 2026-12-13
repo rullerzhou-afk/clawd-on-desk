@@ -5,6 +5,7 @@ const fs = require("fs");
 const electron = require("electron");
 const { redactSecrets } = require("./secret-redact");
 const { getUpdateInstallFormat } = require("./update-install-format");
+const { buildRelaunchOptions } = require("./win-auto-start-desktop-guard");
 
 const RELEASES_LATEST_URL = "https://github.com/rullerzhou-afk/clawd-on-desk/releases/latest";
 const APT_GUIDE_URL = "https://apt.clawdondesk.com/";
@@ -1297,7 +1298,7 @@ function initUpdater(ctx, deps = {}) {
     });
     await new Promise((resolve) => setTimeout(resolve, 1200));
     hideBubble();
-    app.relaunch();
+    app.relaunch(buildRelaunchOptions(process.argv));
     app.exit(0);
   }
 
