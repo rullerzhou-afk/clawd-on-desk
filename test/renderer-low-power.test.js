@@ -696,6 +696,42 @@ describe("renderer directional drag reactions (#620)", () => {
     assert.strictEqual(harness.mediaLayer.querySelectorAll("object.clawd-object, img.clawd-img").length, 1);
   });
 
+  it("keeps the last facing until the drag visual changes, even across a quick redrag (#1433)", () => {
+    const harness = makeUniversalCodexPetHarness();
+    const { root, objectEl } = commitUniversalCodexPet(harness, "codex-pet-idle-loop.svg", "idle-loop");
+    const { onStartDragReaction, onEndDragReaction, onStateChange } = harness.electronHandlers;
+
+    onStartDragReaction("left");
+    onEndDragReaction();
+    // Main has not sent the next visual yet. Removing left here shows the right row.
+    assert.strictEqual(harness.api.isDragReacting, false);
+    assert.strictEqual(harness.api.currentDragDirection, null);
+    assert.strictEqual(root.getAttribute("data-clawd-codex-pet-visual"), "drag-directional");
+    assert.strictEqual(root.getAttribute("data-clawd-drag-direction"), "left");
+
+    onStartDragReaction("right");
+    onEndDragReaction();
+    assert.strictEqual(root.getAttribute("data-clawd-drag-direction"), "right");
+    onStateChange("working", "codex-pet-running-loop.svg");
+    assert.strictEqual(harness.api.clawdEl, objectEl);
+    assert.strictEqual(root.getAttribute("data-clawd-codex-pet-visual"), "running-loop");
+    assert.strictEqual(root.hasAttribute("data-clawd-drag-direction"), false);
+    assert.strictEqual(root.getAttribute("data-clawd-drag-directional"), "v1");
+  });
+
+  it("does not reuse a left drag for a directionless Codex Pet preview after idle (#1433)", () => {
+    const harness = makeUniversalCodexPetHarness();
+    const { root, objectEl } = commitUniversalCodexPet(harness, "codex-pet-idle-loop.svg", "idle-loop");
+    harness.electronHandlers.onStartDragReaction("left");
+    harness.electronHandlers.onEndDragReaction();
+    harness.electronHandlers.onStateChange("idle", "codex-pet-idle-loop.svg");
+    harness.electronHandlers.onPlayClickReaction("codex-pet-drag-directional-loop.svg", 1000, { settingsPreview: true });
+
+    assert.strictEqual(harness.api.clawdEl, objectEl);
+    assert.strictEqual(root.getAttribute("data-clawd-codex-pet-visual"), "drag-directional");
+    assert.notStrictEqual(root.getAttribute("data-clawd-drag-direction"), "left");
+  });
+
   it("restarts an already selected universal one-shot without replacing its object", () => {
     const harness = makeUniversalCodexPetHarness();
     const attached = commitUniversalCodexPet(

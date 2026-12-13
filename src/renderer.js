@@ -2070,18 +2070,6 @@ function applyDirectionalDragToObject(objectEl, direction, options = {}) {
   }
 }
 
-function clearDirectionalDragFromObject(objectEl) {
-  if (!objectEl || objectEl.tagName !== "OBJECT") return false;
-  try {
-    const root = objectEl.contentDocument && objectEl.contentDocument.documentElement;
-    if (!root || !root.hasAttribute("data-clawd-drag-direction")) return false;
-    root.removeAttribute("data-clawd-drag-direction");
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function getCodexPetVisualForFile(file) {
   if (!file) return null;
   const basename = String(file).replace(/\\/g, "/").split("/").pop().split(/[?#]/, 1)[0];
@@ -2133,13 +2121,18 @@ function applyCodexPetVisualToObject(objectEl, file, options = {}) {
       if (warn) warnCodexPetVisualBridgeOnce("v1 marker missing");
       return false;
     }
-    const unchanged = root.getAttribute("data-clawd-codex-pet-visual") === visual;
+    const previousVisual = root.getAttribute("data-clawd-codex-pet-visual");
+    const unchanged = previousVisual === visual;
     if (!unchanged) root.setAttribute("data-clawd-codex-pet-visual", visual);
     if (visual === "drag-directional") {
       const direction = normalizeDragDirection(options.direction);
       if (direction && root.getAttribute("data-clawd-drag-direction") !== direction) {
         root.setAttribute("data-clawd-drag-direction", direction);
       }
+    } else if (previousVisual === "drag-directional") {
+      // Release can precede the next visual. Clearing left while the drag is
+      // still visible would briefly show the wrapper's default right row.
+      root.removeAttribute("data-clawd-drag-direction");
     }
     if (unchanged && options.restart === true) restartCodexPetVisualAnimation(root);
     return true;
@@ -2207,7 +2200,6 @@ function endDragReaction() {
   isDragReacting = false;
   currentDragSvg = null;
   currentDragDirection = null;
-  clearDirectionalDragFromObject(clawdEl);
   // A click reaction that started during the drag holds the same cursor-polling
   // pause and is still running; endReaction() releases it when that one ends.
   if (!wasDragReacting || isReacting) return;
