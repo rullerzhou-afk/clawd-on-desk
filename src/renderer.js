@@ -2764,6 +2764,68 @@ function cancelPendingSwap(reason = "superseded", options = {}) {
   return true;
 }
 
+// A loaded SVG can still paint a broken-image icon above its vector fallback.
+// Inspect only the current document's own raster elements, without fetching
+// another copy or delaying the swap for image decoding.
+function guardSvgRasterLayers(objectEl, attempt = 0) {
+  if (objectEl !== clawdEl || !objectEl.isConnected) return;
+  let root;
+  try {
+    root = objectEl.contentDocument?.documentElement;
+  } catch {
+    return;
+  }
+  if (!root) {
+    // Chromium may expose contentDocument shortly after the load callback.
+    if (attempt < 8) setTimeout(() => guardSvgRasterLayers(objectEl, attempt + 1), 25);
+    return;
+  }
+  if (!root.querySelectorAll) return;
+
+  for (const image of root.querySelectorAll("image")) {
+    const source = () => image.getAttribute("href") || image.getAttribute("xlink:href");
+    const href = source();
+    if (!href || /^(?:#|data:)/i.test(href) || !/\.(?:png|webp)(?:[?#]|$)/i.test(href)) continue;
+    const current = () => {
+      if (objectEl !== clawdEl || !objectEl.isConnected || !image.isConnected) return false;
+      try {
+        return objectEl.contentDocument?.documentElement === root;
+      } catch {
+        return false;
+      }
+    };
+    let loaded = false;
+    let hidden = false;
+    let previous;
+    const hide = () => {
+      if (!current() || source() !== href || image.style.visibility === "hidden") return;
+      previous = image.style.visibility;
+      image.style.visibility = "hidden";
+      hidden = true;
+    };
+    image.addEventListener("error", hide);
+    image.addEventListener("load", () => {
+      loaded = true;
+      if (!hidden || !current()) return;
+      if (image.style.visibility === "hidden") image.style.visibility = previous;
+      hidden = false;
+    });
+
+    // Catch failures that occurred before the parent load event. A later
+    // successful load takes precedence over an older decode rejection.
+    if (typeof image.decode === "function") {
+      const onFailure = (err) => {
+        if (!loaded && err?.name === "EncodingError") hide();
+      };
+      try {
+        image.decode().catch(onFailure);
+      } catch (err) {
+        onFailure(err);
+      }
+    }
+  }
+}
+
 function swapToFile(file, state, useObjectChannel, options = {}) {
   const allowImageFallback = options.allowImageFallback !== false;
   const visualRequest = normalizeVisualRequest(options.visualRequest);
@@ -2866,6 +2928,7 @@ function swapToFile(file, state, useObjectChannel, options = {}) {
       currentDisplayedSvg = file;
       currentDisplayedState = commitState;
       currentDisplayedAssetUrl = url;
+      guardSvgRasterLayers(next);
       applyMiniFlip(next, commitState);
       refreshAccessoryLayout();
       notifyPetVisualReadyOnce();

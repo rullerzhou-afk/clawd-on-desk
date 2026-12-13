@@ -3211,6 +3211,156 @@ describe("renderer low-power idle mode", () => {
   });
 });
 
+describe("raster layers in object-channel SVGs", () => {
+  function mount(harness, file, images, viaTimeout = false) {
+    harness.api.swapToFile(file, "working", true);
+    const object = harness.api.pendingNext;
+    const { root } = attachFakeSvgDocument(object);
+    for (const image of images) root.appendChild(image);
+    if (viaTimeout) harness.activeTimers().find((timer) => timer.ms === 3000).callback();
+    else object.listeners.get("load")();
+    return object;
+  }
+
+  function layer(href, decode) {
+    const image = new FakeElement("image");
+    image.setAttribute("href", href);
+    image.decode = decode;
+    return image;
+  }
+
+  it("hides only the failed raster when the outer SVG loads successfully", async () => {
+    const harness = createRendererHarness();
+    const good = layer("head.png", () => Promise.resolve());
+    good.style.visibility = "visible";
+    const bad = layer("body.webp", () => Promise.reject(new DOMException("corrupt image", "EncodingError")));
+    let skippedDecodes = 0;
+    const vector = layer("#symbol", () => { skippedDecodes++; });
+    const embedded = layer("data:image/png;base64,AA==", () => { skippedDecodes++; });
+    const object = mount(harness, "layered.svg", [good, bad, vector, embedded]);
+    await Promise.resolve();
+    assert.equal(skippedDecodes, 0);
+    assert.equal(bad.style.visibility, "hidden");
+    assert.equal(good.style.visibility, "visible");
+    assert.equal(vector.style.visibility, undefined);
+    assert.equal(object.style.opacity, "1");
+    assert.equal(harness.api.pendingNext, null);
+  });
+
+  it("ignores late failures from a superseded document or a replaced href", async () => {
+    const harness = createRendererHarness();
+    let rejectOld;
+    const old = layer("old.png", () => new Promise((_, reject) => { rejectOld = reject; }));
+    mount(harness, "old.svg", [old]);
+    const changed = layer("changing.png", () => Promise.reject(new DOMException("replaced", "EncodingError")));
+    mount(harness, "new.svg", [changed]);
+    changed.setAttribute("href", "ready.png");
+    rejectOld(new DOMException("detached", "EncodingError"));
+    await Promise.resolve();
+    assert.equal(old.style.visibility, undefined);
+    assert.equal(changed.style.visibility, undefined);
+  });
+
+  it("waits briefly for a late document and bounds retries for a missing document", async () => {
+    const harness = createRendererHarness();
+    harness.api.swapToFile("late.svg", "working", true);
+    const object = harness.api.pendingNext;
+    object.listeners.get("load")();
+    assert.strictEqual(harness.api.clawdEl, object);
+    const bad = layer("late.png?rev=1#head", () => Promise.reject(new DOMException("broken", "EncodingError")));
+    attachFakeSvgDocument(object).root.appendChild(bad);
+    assert.equal(drainActiveTimers(harness, timer => timer.ms === 25), 1);
+    await Promise.resolve();
+    assert.equal(bad.style.visibility, "hidden");
+
+    harness.api.swapToFile("missing.svg", "working", true);
+    harness.api.pendingNext.listeners.get("load")();
+    assert.equal(drainActiveTimers(harness, timer => timer.ms === 25), 8);
+  });
+
+  it("isolates a synchronous decode exception and keeps other layers observable", () => {
+    const harness = createRendererHarness();
+    const unsupported = layer("head.png", () => { throw new TypeError("decode unavailable"); });
+    const other = layer("");
+    other.setAttribute("xlink:href", "body.WEBP");
+    const broken = layer("broken.png", () => { throw new DOMException("corrupt", "EncodingError"); });
+    const current = mount(harness, "multi.svg", [unsupported, broken, other]);
+    assert.strictEqual(harness.api.clawdEl, current);
+    assert.equal(broken.style.visibility, "hidden");
+    assert.equal(unsupported.style.visibility, undefined);
+    other.listeners.get("error")();
+    assert.equal(other.style.visibility, "hidden");
+    unsupported.listeners.get("error")();
+    assert.equal(unsupported.style.visibility, "hidden");
+  });
+
+  it("ignores a stale decode failure after load and respects theme-owned visibility", async () => {
+    const harness = createRendererHarness();
+    let reject;
+    const healthy = layer("body.png", () => new Promise((_, fail) => { reject = fail; }));
+    const hidden = layer("hat.png");
+    hidden.style.visibility = "hidden";
+    mount(harness, "mixed.svg", [healthy, hidden]);
+    healthy.listeners.get("load")();
+    reject(new DOMException("older request", "EncodingError"));
+    hidden.listeners.get("error")();
+    hidden.listeners.get("load")();
+    await Promise.resolve();
+    assert.equal(healthy.style.visibility, undefined);
+    assert.equal(hidden.style.visibility, "hidden");
+  });
+
+  it("never acts on a replaced document, even when its object is still connected", () => {
+    const harness = createRendererHarness();
+    const old = layer("body.png");
+    const object = mount(harness, "old.svg", [old]);
+    old.style.visibility = "visible";
+    old.listeners.get("error")();
+    assert.equal(old.style.visibility, "hidden");
+    attachFakeSvgDocument(object);
+    old.listeners.get("load")();
+    assert.equal(old.style.visibility, "hidden");
+  });
+
+  it("keeps a rapid return from click reactions to working bound to the latest object", async () => {
+    const files = ["click-left.svg", "click-right.svg", "double.svg"];
+    const transitions = Object.fromEntries(["typing.svg", ...files].map(file => [file, { out: 500 }]));
+    const harness = createRendererHarness({ themeConfig: { rendering: { svgChannel: "object" }, transitions } });
+    let rejectOld;
+    const old = layer("body.png", () => new Promise((_, fail) => { rejectOld = fail; }));
+    const first = mount(harness, "typing.svg", [old]);
+    for (const file of files) {
+      harness.electronHandlers.onPlayClickReaction(file, 2000);
+      const click = harness.api.pendingNext;
+      attachFakeSvgDocument(click);
+      click.listeners.get("load")();
+    }
+    harness.electronHandlers.onStateChange("working", "typing.svg");
+    const next = harness.api.pendingNext;
+    const current = layer("body.png", () => Promise.resolve());
+    attachFakeSvgDocument(next).root.appendChild(current);
+    next.listeners.get("load")();
+    assert.ok(first.isConnected, "the old object is still fading out");
+    rejectOld(new DOMException("retired image", "EncodingError"));
+    await Promise.resolve();
+    assert.strictEqual(harness.api.clawdEl, next);
+    assert.equal(next.style.opacity, "1");
+    assert.equal(old.style.visibility, undefined);
+    assert.equal(current.style.visibility, undefined);
+  });
+
+  it("handles late image errors on the object timeout path without requiring decode()", () => {
+    const harness = createRendererHarness();
+    const bad = layer("missing.png");
+    bad.style.visibility = "inherit";
+    mount(harness, "late.svg", [bad], true);
+    bad.listeners.get("error")();
+    assert.equal(bad.style.visibility, "hidden");
+    bad.listeners.get("load")();
+    assert.equal(bad.style.visibility, "inherit");
+  });
+});
+
 describe("renderer object-channel selection", () => {
   it("uses OBJECT for Clawd's sleep and thinking SVGs when the theme lists them", () => {
     for (const [state, file] of [
