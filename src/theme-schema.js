@@ -1283,7 +1283,12 @@ function resolveEffectiveAttachmentCollection(authoredCfg, effectiveCfg, options
       const resolvedItem = { files: {} };
       for (const [file, descriptor] of Object.entries(itemOverride.files || {})) {
         const usages = usagesByFile.get(file);
-        if (!usages || usages.length === 0) continue;
+        if (!usages || usages.length === 0) {
+          // Same reason as the base descriptors above: keep the authored
+          // override so a preview or a later rebinding resolves it unchanged.
+          resolvedItem.files[file] = descriptor;
+          continue;
+        }
         const viewBoxes = new Map();
         for (const usage of usages) {
           viewBoxes.set(viewBoxKey(usage.effectiveViewBox), usage.effectiveViewBox);

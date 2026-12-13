@@ -462,6 +462,47 @@ describe("theme schema validation", () => {
     )));
   });
 
+  it("keeps item overrides for files that no state currently selects", () => {
+    const raw = validThemeJson({
+      customization: {
+        accessories: {
+          default: { staticFrame: { cx: 50, baseY: 20, width: 30 } },
+          files: {
+            "thinking.svg": {
+              staticFrame: { cx: 50, baseY: 20, width: 30 },
+              followTarget: { id: "body", frame: { cx: 50, baseY: 20, width: 30 } },
+            },
+          },
+          itemOverrides: {
+            "cowboy-hat": {
+              files: {
+                "thinking.svg": { staticFrame: { cx: 48, baseY: 19, width: 31 } },
+              },
+            },
+          },
+        },
+      },
+    });
+    assert.deepStrictEqual(schema.validateTheme(raw), []);
+
+    // The user rebinds the thinking state to another file, so nothing selects
+    // thinking.svg any more; the Settings picker can still preview it.
+    const effective = structuredClone(raw);
+    effective.states.thinking = ["idle.svg"];
+
+    const resolved = schema.resolveEffectiveAccessoryAttachments(raw, effective);
+    assert.deepStrictEqual(resolved.files["thinking.svg"], {
+      staticFrame: { cx: 50, baseY: 20, width: 30 },
+      followTarget: { id: "body", frame: { cx: 50, baseY: 20, width: 30 } },
+    });
+    assert.deepStrictEqual(
+      resolved.itemOverrides["cowboy-hat"]
+        && resolved.itemOverrides["cowboy-hat"].files["thinking.svg"],
+      { staticFrame: { cx: 48, baseY: 19, width: 31 } },
+      "an item override should survive its file losing every state binding"
+    );
+  });
+
   it("projects mini low-power overrides through the mini viewBox", () => {
     const miniStates = Object.fromEntries(
       schema.MINI_REQUIRED_STATES.map((state) => [state, [`${state}.svg`]])
