@@ -1212,6 +1212,8 @@ const petWindowRuntime = createPetWindowRuntime({
   onStrandedDragLockReleased: () => {
     idlePaused = false;
     mouseOverPet = false;
+    // A stalled input window may never acknowledge its forced release.
+    if (isWin) sendRawToRenderer("end-drag-reaction");
     // An alive renderer with a phantom capture (its isDragging still true
     // because the closing event was swallowed) drops it through the normal
     // stop path, so gesture state, drag reaction and the input gate unwind.
@@ -1751,6 +1753,8 @@ function resolveDragReactionFile(direction) {
 }
 
 function requestDragReaction(direction) {
+  // Ignore queued moves from a gesture that main already released.
+  if (isWin && !petWindowRuntime.isDragLocked()) return null;
   const normalizedDirection = direction === "left" || direction === "right" ? direction : null;
   const file = resolveDragReactionFile(normalizedDirection);
   if (!file) return null;

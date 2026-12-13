@@ -652,6 +652,112 @@ describe("renderer directional drag reactions (#620)", () => {
     return { objectEl: pending, ...attached };
   }
 
+  describe("drag release recovery", () => {
+    function loadPending(harness) {
+      const next = harness.api.pendingNext;
+      if (next.tagName === "OBJECT") attachDirectionalSvgDocument(next);
+      next.listeners.get("load")();
+    }
+
+    function dragging() {
+      const h = makeDirectionalHarness({ idleFollowSvg: "rest.svg" });
+      h.electronHandlers.onStateChange("working", "work.svg");
+      loadPending(h);
+      h.electronHandlers.onStartDragReaction("left");
+      loadPending(h);
+      return h;
+    }
+
+    function runReleaseTimer(h) {
+      const timer = h.activeTimers().find(t => t.ms === 250);
+      assert.ok(timer, "expected a bounded release check");
+      timer.cleared = true;
+      timer.callback();
+    }
+
+    it("discards a late drag load without replacing the previous pose", () => {
+      const h = makeDirectionalHarness();
+      const previous = h.api.clawdEl;
+      h.electronHandlers.onStartDragReaction("left");
+      const late = h.api.pendingNext;
+      attachDirectionalSvgDocument(late);
+      h.electronHandlers.onEndDragReaction();
+      late.listeners.get("load")();
+      assert.strictEqual(h.api.clawdEl, previous);
+      assert.strictEqual(h.api.pendingNext, null);
+      assert.strictEqual(h.electronCalls.filter(c => c.name === "resumeFromReaction").length, 1);
+    });
+
+    it("does not commit a released image-channel drag when its load is late", () => {
+      const h = makeDirectionalHarness({ rendering: { svgChannel: "img" } });
+      const previous = h.api.clawdEl;
+      h.electronHandlers.onStartDragReaction("right");
+      const image = h.api.pendingNext;
+      assert.strictEqual(image.tagName, "IMG");
+      h.electronHandlers.onEndDragReaction();
+      image.listeners.get("load")();
+      assert.equal(h.api.pendingNext, null);
+      assert.equal(h.api.clawdEl, previous);
+    });
+
+    it("returns to the last working pose if no state reply arrives", () => {
+      const h = dragging();
+      h.electronHandlers.onEndDragReaction();
+      h.electronHandlers.onEndDragReaction();
+      runReleaseTimer(h);
+      assert.strictEqual(h.api.pendingSvgFile, "work.svg");
+      loadPending(h);
+      assert.strictEqual(h.api.currentDisplayedState, "working");
+      assert.strictEqual(h.electronCalls.filter(c => c.name === "resumeFromReaction").length, 1);
+    });
+
+    it("keeps a slow state reply, then recovers if both channels fail", () => {
+      const h = dragging();
+      h.electronHandlers.onEndDragReaction();
+      h.electronHandlers.onStateChange("thinking", "think.svg");
+      const pending = h.api.pendingNext;
+      runReleaseTimer(h);
+      assert.strictEqual(h.api.pendingNext, pending);
+      for (let i = 0; i < 2; i++) {
+        h.api.pendingNext.listeners.get("error")();
+        h.api.pendingNext.listeners.get("error")();
+        runReleaseTimer(h);
+        assert.strictEqual(h.api.pendingSvgFile, i === 0 ? "think.svg" : "rest.svg");
+      }
+      loadPending(h);
+      assert.strictEqual(h.api.currentDisplayedState, "idle");
+    });
+
+    it("does not supersede a new drag, click, theme or a committed state", () => {
+      for (const action of ["drag", "click", "theme", "state"]) {
+        const h = dragging();
+        h.electronHandlers.onEndDragReaction();
+        if (action === "drag") h.electronHandlers.onStartDragReaction("right");
+        if (action === "click") h.electronHandlers.onPlayClickReaction("tap.svg", 1000);
+        if (action === "theme") h.electronHandlers.onThemeConfig({ assetsPath: "new" });
+        if (action === "state") {
+          h.electronHandlers.onStateChange("working", "drag-directional.svg");
+          if (h.api.pendingNext) loadPending(h);
+        }
+        const next = h.api.pendingNext;
+        const token = h.api.activeSwapToken;
+        drainActiveTimers(h, t => t.ms === 250);
+        assert.strictEqual(h.api.pendingNext, next, action);
+        assert.strictEqual(h.api.activeSwapToken, token, action);
+      }
+    });
+
+    it("gives up after a bounded wait without cancelling a newer load", () => {
+      const h = dragging();
+      h.electronHandlers.onEndDragReaction();
+      h.electronHandlers.onStateChange("working", "new.svg");
+      const next = h.api.pendingNext;
+      const checks = drainActiveTimers(h, t => t.ms === 250);
+      assert.ok(checks > 0 && checks < 50);
+      assert.strictEqual(h.api.pendingNext, next);
+    });
+  });
+
   it("keeps drag, release, and mid-drag state changes in one Codex Pet document", () => {
     const harness = makeUniversalCodexPetHarness();
     const attached = commitUniversalCodexPet(
