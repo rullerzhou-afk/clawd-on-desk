@@ -38,6 +38,7 @@ body { padding: 6px; }
   --deny-hover-border: #9ca3af;
   --primary-bg: #d97757;
   --primary-hover-bg: #c4684a;
+  --progress-track: rgba(0, 0, 0, 0.08);
   --danger-bg: #dc2626;
   --danger-hover-bg: #b91c1c;
 }
@@ -64,6 +65,7 @@ body { padding: 6px; }
     --deny-hover-border: rgba(255, 255, 255, 0.15);
     --primary-bg: #d97757;
     --primary-hover-bg: #c4684a;
+    --progress-track: rgba(255, 255, 255, 0.14);
     --danger-bg: #ef4444;
     --danger-hover-bg: #dc2626;
   }
@@ -159,6 +161,23 @@ body { padding: 6px; }
   box-shadow: var(--cmd-shadow);
   justify-content: center;
 }
+.progress {
+  display: none;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--progress-track);
+  overflow: hidden;
+}
+.progress.visible {
+  display: block;
+}
+.progress-fill {
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--primary-bg);
+  transition: width 0.3s var(--ease-spring);
+}
 .version {
   font-size: 12px;
   color: var(--text-muted);
@@ -240,6 +259,7 @@ body { padding: 6px; }
   </div>
   <div class="summary" id="summary">
     <div class="message" id="message"></div>
+    <div class="progress" id="progress"><div class="progress-fill" id="progressFill"></div></div>
     <div class="version" id="version"></div>
   </div>
   <div class="detail" id="detail"></div>
@@ -250,6 +270,8 @@ const card = document.getElementById("card");
 const titleEl = document.getElementById("title");
 const modePillEl = document.getElementById("modePill");
 const messageEl = document.getElementById("message");
+const progressEl = document.getElementById("progress");
+const progressFillEl = document.getElementById("progressFill");
 const versionEl = document.getElementById("version");
 const detailEl = document.getElementById("detail");
 const actionsEl = document.getElementById("actions");
@@ -336,6 +358,9 @@ function show(payload) {
 
   titleEl.textContent = payload.title || "";
   messageEl.textContent = payload.message || "";
+  const progress = payload.progress && typeof payload.progress === "object" ? payload.progress : null;
+  progressEl.classList.toggle("visible", !!progress);
+  progressFillEl.style.width = Number.isInteger(progress && progress.percent) ? `${progress.percent}%` : "0%";
   versionEl.textContent = payload.version ? `v${String(payload.version).replace(/^v/, "")}` : "";
   versionEl.style.display = payload.version ? "" : "none";
   detailEl.textContent = payload.detail || "";
@@ -369,8 +394,15 @@ function hide() {
   card.classList.add("hiding");
 }
 
+function applyProgress(data) {
+  if (card.dataset.mode !== "downloading" || !progressEl.classList.contains("visible")) return;
+  messageEl.textContent = data.message || messageEl.textContent;
+  progressFillEl.style.width = Number.isInteger(data.percent) ? `${data.percent}%` : "0%";
+}
+
 window.updateBubbleAPI.onShow(show);
 window.updateBubbleAPI.onHide(hide);
+window.updateBubbleAPI.onProgress(applyProgress);
 window.updateBubbleAPI.onCopyResult((result) => {
   const copyButton = actionsEl.querySelector('[data-action-id="copy-error"]');
   if (copyButton && result && result.label) copyButton.textContent = result.label;
