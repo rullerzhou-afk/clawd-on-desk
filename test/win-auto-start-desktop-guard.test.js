@@ -194,6 +194,46 @@ test("desktop guard fails closed when Koffi cannot load", () => {
   assert.match(logs[0], /error=koffi unavailable/);
 });
 
+test("desktop guard fails closed when a native binding throws during inspection", () => {
+  const throwingCases = [
+    { kernel32: { ProcessIdToSessionId() { throw new Error("session lookup blew up"); } } },
+    { user32: { GetProcessWindowStation() { throw new Error("window station blew up"); } } },
+    { user32: { GetUserObjectInformationW() { throw new Error("name query blew up"); } } },
+    { user32: { GetThreadDesktop() { throw new Error("desktop lookup blew up"); } } },
+  ];
+
+  for (const overrides of throwingCases) {
+    const { bindings } = makeBindings(overrides);
+    const inspection = inspectDesktop({ bindings });
+    assert.equal(inspection.interactive, false);
+    assert.equal(inspection.reason, "desktop-query-failed");
+    assert.equal(inspection.stage, "inspect-desktop");
+    assert.equal(inspection.win32Error, 0);
+    assert.match(inspection.error, /blew up$/);
+
+    const { result, logs, exits } = runMarkedGuard(bindings);
+    assert.equal(result.shouldSkip, true);
+    assert.equal(result.reason, "desktop-query-failed");
+    assert.equal(result.stage, "inspect-desktop");
+    assert.deepEqual(exits, [AUTO_START_NON_INTERACTIVE_DESKTOP_EXIT_CODE]);
+    assert.equal(logs.length, 1);
+    assert.match(logs[0], /reason=desktop-query-failed/);
+    assert.match(logs[0], /stage=inspect-desktop/);
+    assert.match(logs[0], /win32Error=0/);
+    assert.match(logs[0], /error=.*blew up$/);
+  }
+});
+
+test("desktop guard fails closed when a native binding throws a non-Error value", () => {
+  const { bindings } = makeBindings({
+    kernel32: { ProcessIdToSessionId() { throw "raw failure"; } },
+  });
+  const inspection = inspectDesktop({ bindings });
+  assert.equal(inspection.reason, "desktop-query-failed");
+  assert.equal(inspection.stage, "inspect-desktop");
+  assert.equal(inspection.error, "raw failure");
+});
+
 const queryFailureCases = [
   ["process-id-to-session-id", { kernel32: { ProcessIdToSessionId: () => false } }],
   ["get-process-window-station", { user32: { GetProcessWindowStation: () => null } }],

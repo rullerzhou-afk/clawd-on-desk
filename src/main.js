@@ -70,20 +70,20 @@ if (_xwaylandRelaunch) {
   console.error("Clawd: XWayland relaunch failed; continuing under native Wayland (issue #441).");
 }
 
-const { AUTO_START_ARG } = require("../hooks/auto-start");
 const {
   buildRelaunchOptions,
   maybeSkipNonInteractiveAutoStart,
   stripAutoStartArgFromArgv,
 } = require("./win-auto-start-desktop-guard");
-const _launchedByAutoStart = process.argv.includes(AUTO_START_ARG);
-if (maybeSkipNonInteractiveAutoStart({
+const _startupGuard = maybeSkipNonInteractiveAutoStart({
   app,
   argv: process.argv,
   platform: process.platform,
-}).shouldSkip) {
+});
+if (_startupGuard.shouldSkip) {
   return;
 }
+const _launchedByAutoStart = _startupGuard.launchedByAutoStart;
 if (_launchedByAutoStart) stripAutoStartArgFromArgv(process.argv);
 
 const { clampTextScale, scaleWidth, scaleHeight, resolveTextScaleForKey } = require("./text-scale");

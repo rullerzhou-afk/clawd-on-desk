@@ -185,7 +185,17 @@ function inspectDesktop(options = {}) {
       error: error && error.message ? error.message : String(error),
     };
   }
-  return inspectLoadedDesktop(bindings);
+  try {
+    return inspectLoadedDesktop(bindings);
+  } catch (error) {
+    return {
+      interactive: false,
+      reason: "desktop-query-failed",
+      stage: "inspect-desktop",
+      win32Error: 0,
+      error: error && error.message ? error.message : String(error),
+    };
+  }
 }
 
 function sanitizeLogField(value) {

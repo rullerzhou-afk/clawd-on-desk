@@ -253,8 +253,8 @@ function launchApp(options = {}) {
       if (isWin) {
         // __dirname: <install>/resources/app.asar.unpacked/hooks
         // exe:       <install>/Clawd on Desk.exe
-        const installDir = path.resolve(hooksDir, "..", "..", "..");
-        const exe = path.join(installDir, "Clawd on Desk.exe");
+        const installDir = path.win32.resolve(hooksDir, "..", "..", "..");
+        const exe = path.win32.join(installDir, "Clawd on Desk.exe");
         return spawnDetached(
           spawnProcess,
           exe,
