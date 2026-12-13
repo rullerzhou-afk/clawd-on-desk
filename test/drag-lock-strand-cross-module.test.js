@@ -156,6 +156,7 @@ function createMainSide(overrides = {}) {
   };
   let time = 0;
   let readIndex = 0;
+  const delayedForceDragReleases = [];
   const buttonReads = overrides.buttonReads || [-32768, 0, 0, 0];
   const syncHitWin = overrides.syncHitWin || (() => { state.syncHitWin += 1; });
   const watchdog = createWinDragWatchdog({
@@ -245,7 +246,8 @@ function createMainSide(overrides = {}) {
     state.idlePaused = false;
     state.mouseOverPet = false;
     state.pushed += 1;
-    renderer.apiHandlers.forceDragRelease(dragId);
+    if (overrides.deferForceDragRelease) delayedForceDragReleases.push(dragId);
+    else renderer.apiHandlers.forceDragRelease(dragId);
     return true;
   }
 
@@ -254,6 +256,11 @@ function createMainSide(overrides = {}) {
     state,
     watchdog,
     releaseStrandedDragLock,
+    flushForceDragReleases: () => {
+      for (const dragId of delayedForceDragReleases.splice(0)) {
+        renderer.apiHandlers.forceDragRelease(dragId);
+      }
+    },
     advance: (ms) => {
       time += ms;
       return watchdog.tick();
@@ -432,6 +439,60 @@ describe("Windows drag watchdog across renderer + main (#1448)", () => {
     assert.equal(h.advance(500), false, "the new drag needs its own fresh UP grace window");
     assert.equal(h.state.dragLocked, true);
     assert.equal(h.state.pushed, 1);
+  });
+
+  it("finishes drag A before press B while watchdog force-drag-release(A) is delayed", () => {
+    const fallIntents = [];
+    const h = createMainSide({
+      deferForceDragRelease: true,
+      buttonReads: [-32768, 0, 0, 0],
+      startGravityFall: (_onEnd, intentional) => fallIntents.push(intentional),
+    });
+    h.renderer.pointerdown(100, 100);
+    h.renderer.pointermove(180, 90, 1);
+    assert.equal(h.advance(150), false);
+    assert.equal(h.advance(150), true);
+    assert.equal(h.state.dragLocked, false, "main releases before the async renderer message arrives");
+    assert.deepEqual(h.renderer.locks(), [true]);
+
+    const pressBAt = h.renderer.apiCalls.length;
+    h.renderer.pointerdown(200, 200);
+    assert.deepEqual(h.renderer.apiCalls.slice(pressBAt), [
+      ["dragLock", false, undefined, 1],
+      ["dragEnd", false],
+      ["endDragReaction"],
+      ["dragLock", true, "mouse", 2],
+    ]);
+    assert.equal(h.state.dragLocked, true);
+
+    h.flushForceDragReleases();
+    assert.equal(h.state.dragLocked, true, "stale release(A) must not interrupt drag B");
+    h.renderer.pointerup(200);
+    assert.equal(h.state.dragLocked, false);
+    assert.deepEqual(fallIntents, [false]);
+    assert.equal(h.renderer.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+    assert.equal(h.renderer.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+  });
+
+  it("swallows late Ctrl+pointerup when buttons=0 precedes delayed watchdog release", () => {
+    const h = createMainSide({ deferForceDragRelease: true });
+    h.renderer.pointerdown(100, 100);
+    h.advance(0);
+    assert.equal(h.advance(150), true);
+    assert.equal(h.state.dragLocked, false);
+    assert.deepEqual(h.renderer.locks(), [true]);
+
+    h.renderer.pointermove(100, 100, 0);
+    h.flushForceDragReleases();
+    h.renderer.apiCalls.length = 0;
+
+    h.renderer.pointerup(100, { ctrlKey: true });
+    assert.deepEqual([...h.renderer.apiCalls], []);
+
+    h.renderer.pointerdown(200, 200);
+    h.renderer.pointerup(200);
+    assert.equal(h.renderer.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+    assert.equal(h.renderer.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
   });
 
   it("ignores stale force-drag-release(dragIdA) after drag B starts", () => {

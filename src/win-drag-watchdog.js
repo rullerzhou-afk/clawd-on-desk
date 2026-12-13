@@ -25,7 +25,10 @@ function getNativeBindings() {
 
 function createWinDragWatchdog(options = {}) {
   const isWin = options.isWin != null ? !!options.isWin : process.platform === "win32";
-  const now = typeof options.now === "function" ? options.now : Date.now;
+  const defaultNow = typeof performance !== "undefined" && typeof performance.now === "function"
+    ? () => performance.now()
+    : Date.now;
+  const now = typeof options.now === "function" ? options.now : defaultNow;
   const onStrandedRelease = typeof options.onStrandedRelease === "function"
     ? options.onStrandedRelease
     : () => {};

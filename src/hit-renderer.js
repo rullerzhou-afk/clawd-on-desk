@@ -93,6 +93,7 @@ function clearQueuedDragMove() {
 // --- Pointer handlers ---
 area.addEventListener("pointerdown", (e) => {
   if (e.button === 0) {
+    if (isDragging) stopDrag(false);
     suppressLateClick = false;
     suppressedClickPointerId = null;
     if (miniMode) { didDrag = false; return; }
@@ -113,6 +114,7 @@ area.addEventListener("pointerdown", (e) => {
 
 document.addEventListener("pointermove", (e) => {
   if (isDragging) {
+    if (e && e.pointerId != null && activeDragPointerId != null && e.pointerId !== activeDragPointerId) return;
     // A swallowed pointerup (UAC secure desktop, RDP reconnect, fullscreen
     // transition) leaves isDragging and the main-process drag lock stranded
     // while hover moves keep flowing. The first move with no pressed button
@@ -143,7 +145,7 @@ document.addEventListener("pointermove", (e) => {
 // Only the pointerup is an intentional release, which may throw the pet when
 // gravity is on; the context menu, lost capture or focus and the other paths
 // here interrupt the drag, and the pet just drops.
-function stopDrag(intentional = false, options = {}) {
+function stopDrag(intentional = false) {
   if (!isDragging) return;
   const cancelledPointerId = activeDragPointerId;
   const releasedId = activeDragId;
@@ -152,7 +154,7 @@ function stopDrag(intentional = false, options = {}) {
   isDragging = false;
   activeDragId = null;
   activeDragPointerId = null;
-  if (options.swallowLateClick === true && !hadMoved) {
+  if (!intentional && !hadMoved) {
     suppressLateClick = true;
     suppressedClickPointerId = cancelledPointerId;
   }
@@ -170,6 +172,7 @@ function stopDrag(intentional = false, options = {}) {
 
 document.addEventListener("pointerup", (e) => {
   if (e.button !== 0) return;
+  if (isDragging && e && e.pointerId != null && activeDragPointerId != null && e.pointerId !== activeDragPointerId) return;
   if (
     !isDragging
     && suppressLateClick
@@ -205,8 +208,14 @@ document.addEventListener("pointerup", (e) => {
   handleClick(e.clientX);
 });
 
-area.addEventListener("pointercancel", () => stopDrag());
-area.addEventListener("lostpointercapture", () => { if (isDragging) stopDrag(); });
+area.addEventListener("pointercancel", (e) => {
+  if (isDragging && e && e.pointerId != null && activeDragPointerId != null && e.pointerId !== activeDragPointerId) return;
+  stopDrag();
+});
+area.addEventListener("lostpointercapture", (e) => {
+  if (isDragging && e && e.pointerId != null && activeDragPointerId != null && e.pointerId !== activeDragPointerId) return;
+  if (isDragging) stopDrag();
+});
 window.addEventListener("blur", () => stopDrag());
 
 // Main released the lock because a user-invoked recovery ran (bring to
@@ -216,7 +225,7 @@ window.addEventListener("blur", () => stopDrag());
 window.hitAPI.onForceDragRelease((releaseDragId) => {
   if (!isDragging) return;
   if (releaseDragId != null && releaseDragId !== activeDragId) return;
-  stopDrag(false, { swallowLateClick: true });
+  stopDrag(false);
 });
 
 // --- Click reaction logic (2-click = poke, 4-click = flail) ---

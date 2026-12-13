@@ -51,6 +51,37 @@ describe("Windows stranded drag watchdog", () => {
     assert.equal(h.watchdog.isArmed(), false);
   });
 
+  it("uses the monotonic performance clock by default without options.now", () => {
+    const performanceDescriptor = Object.getOwnPropertyDescriptor(globalThis, "performance");
+    let time = 0;
+    let readIndex = 0;
+    const reads = [true, false, false, false];
+    const released = [];
+    Object.defineProperty(globalThis, "performance", {
+      configurable: true,
+      writable: true,
+      value: { now: () => time },
+    });
+
+    try {
+      const watchdog = createWinDragWatchdog({
+        isWin: true,
+        readPrimaryButtonDown: () => reads[Math.min(readIndex++, reads.length - 1)],
+        onStrandedRelease: (dragId) => released.push(dragId),
+      });
+      watchdog.onDragStart({ dragId: 7, pointerType: "mouse" });
+      assert.equal(watchdog.tick(), false);
+      time = 149;
+      assert.equal(watchdog.tick(), false);
+      assert.deepEqual(released, []);
+      time = 150;
+      assert.equal(watchdog.tick(), true);
+      assert.deepEqual(released, [7]);
+    } finally {
+      Object.defineProperty(globalThis, "performance", performanceDescriptor);
+    }
+  });
+
   it("releases only after 150ms elapsed across fast ticks", () => {
     const h = createHarness({ reads: [-32768, 0] });
     h.start();
