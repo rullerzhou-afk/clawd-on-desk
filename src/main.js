@@ -1882,6 +1882,9 @@ function syncRendererStateAfterLoad({ includeStartupRecovery = true } = {}) {
   sendToRenderer("pet-tint-change", resolvePetTintPayload(tintId, activeTheme));
   deliverAccessorySlotsSnapshot(activeTheme);
   sendToRenderer("low-power-idle-mode-change", lowPowerIdleMode);
+  // A reloaded renderer starts with the switch off and no power reading; this
+  // makes it subscribe to the battery again when the switch is on.
+  sendToRenderer("deep-sleep-animation-on-ac-change", _settingsController.get("deepSleepAnimationOnAc") === true);
   sendToRenderer("pet-hidden-change", petWindowRuntime.isPetEffectivelyHidden());
   if (_mini.getMiniMode()) {
     sendToRenderer("mini-mode-change", true, _mini.getMiniEdge());
@@ -5840,6 +5843,13 @@ function createWindow() {
     getCurrentState: () => _state.getCurrentState(),
     getCurrentSvg: () => _state.getCurrentSvg(),
     sendToRenderer,
+    refreshLowPowerVisual: refreshDisplayedVisualForLowPowerMode,
+    isReactionVisualActive: () => {
+      if (!displayedVisualProjection) return false;
+      const snapshot = displayedVisualProjection.getSnapshot();
+      const visual = snapshot.requested || snapshot.committed;
+      return !!(visual && visual.source === "reaction");
+    },
     requestDragReaction,
     requestClickReaction,
     refreshIdleVisualAfterDrag,
