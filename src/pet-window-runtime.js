@@ -2556,9 +2556,7 @@ function createPetWindowRuntime(options = {}) {
     if (!Number.isSafeInteger(delta.x) || !Number.isSafeInteger(delta.y)
       || Math.abs(delta.x) > 65535 || Math.abs(delta.y) > 65535 || (!delta.x && !delta.y)) return;
     const { cursor, bounds } = dragSnapshot;
-    const current = getPetWindowBounds();
-    if (!current || current.x !== bounds.x || current.y !== bounds.y
-      || current.width !== dragSnapshot.size.width || current.height !== dragSnapshot.size.height) return;
+    if (!sameRect(getPetWindowBounds(), bounds)) return;
     const target = computeAnchoredDragBounds(dragSnapshot,
       { x: cursor.x + delta.x, y: cursor.y + delta.y }, looseClampPetToDisplays);
     if (target) applyPetWindowBounds(target);
@@ -2619,6 +2617,10 @@ function createPetWindowRuntime(options = {}) {
     const cursor = getCursorScreenPoint();
     if (cursor && (cursor.x !== dragSnapshot.cursor.x || cursor.y !== dragSnapshot.cursor.y)) {
       dragSnapshot.sampledMotion = true;
+    } else if (isWin && !dragSnapshot.sampledMotion) {
+      // A stationary first sample must not write the effective size back
+      // over rounded bounds or an external resize before the release check.
+      return;
     }
     const bounds = computeAnchoredDragBounds(dragSnapshot, cursor, looseClampPetToDisplays);
     if (!bounds) return;

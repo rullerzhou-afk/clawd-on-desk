@@ -4673,6 +4673,39 @@ describe("stranded drag-lock release (#997 / #998)", () => {
     }
   });
 
+  it("keeps quick Windows drops when fractional scaling rounds the initial bounds", () => {
+    const effectivePixelSize = { width: 206, height: 206 };
+    for (const liveSize of [{ width: 206, height: 207 }, { width: 207, height: 206 }]) {
+      for (const withFrame of [false, true]) {
+        const start = { x: 200, y: 101, ...liveSize };
+        const { runtime } = createRuntime({ renderWin: makeWindow(start), effectivePixelSize });
+        runtime.setDragLocked(true);
+        runtime.beginDragSnapshot();
+        if (withFrame) runtime.moveWindowForDrag();
+        assert.deepEqual(runtime.getPetWindowBounds(), start);
+        runtime.setDragLocked(false, { x: -60, y: 0 });
+        assert.deepEqual(runtime.getPetWindowBounds(), { x: 140, y: 101, ...effectivePixelSize });
+      }
+    }
+  });
+
+  it("preserves a real one-DIP resize even when it restores the configured size", () => {
+    const effectivePixelSize = { width: 206, height: 206 };
+    for (const [from, to] of [[207, 206], [206, 207]]) {
+      for (const withFrame of [false, true]) {
+        const resized = { x: 200, y: 101, width: 206, height: to };
+        const renderWin = makeWindow({ ...resized, height: from });
+        const { runtime } = createRuntime({ renderWin, effectivePixelSize });
+        runtime.setDragLocked(true);
+        runtime.beginDragSnapshot();
+        renderWin.setBounds(resized);
+        if (withFrame) runtime.moveWindowForDrag();
+        runtime.setDragLocked(false, { x: -60, y: 0 });
+        assert.deepEqual(runtime.getPetWindowBounds(), resized);
+      }
+    }
+  });
+
   it("keeps sampled motion, external placement and invalid drops out of the fallback", () => {
     for (const kind of ["moved", "returned", "relocated", "resized", "invalid", "non-Windows", "cancel"]) {
       const cursor = { x: 130, y: 100 };
