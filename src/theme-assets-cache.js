@@ -196,6 +196,7 @@ function resolveExternalAssetsDir(themeId, themeDir, opts = {}) {
   fs.mkdirSync(cacheDir, { recursive: true });
 
   const rasterRefs = new Map();
+  const playbackFiles = [];
   try {
     const files = fs.readdirSync(sourceAssetsDir);
     for (const file of files) {
@@ -235,6 +236,7 @@ function resolveExternalAssetsDir(themeId, themeDir, opts = {}) {
           for (const ref of collectSafeRasterRefs(sanitized, sourceAssetsDir).values()) {
             rasterRefs.set(ref.destRel, ref);
           }
+          playbackFiles.push(file);
         } catch (e) {
           if (requireCompleteAssets) {
             const error = new Error(`Failed to cache SVG "${file}": ${e?.message ?? String(e)}`, { cause: e });
@@ -267,6 +269,10 @@ function resolveExternalAssetsDir(themeId, themeDir, opts = {}) {
     throw error;
   }
 
+  if (opts?.onPlaybackDir && !rasterCopyResult.missing.length && rasterRefs.size) {
+    const { prepareSvgPlayback } = require("./theme-svg-playback");
+    opts.onPlaybackDir(prepareSvgPlayback(cacheDir, playbackFiles, rasterRefs));
+  }
   return cacheDir;
 }
 

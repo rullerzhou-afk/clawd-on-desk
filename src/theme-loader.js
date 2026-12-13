@@ -270,8 +270,10 @@ function loadTheme(themeId, opts = {}) {
   // For external themes: sanitize SVGs + resolve asset paths
   if (!isBuiltin) {
     let assetsDir;
+    let playbackDir;
     try {
       assetsDir = _resolveExternalAssetsDir(themeId, themeDir, {
+        onPlaybackDir: dir => { playbackDir = dir; },
         strict,
         themeCacheDir,
         sourceAssetsDir: theme._assetsSourceDir,
@@ -293,7 +295,7 @@ function loadTheme(themeId, opts = {}) {
       });
     }
     theme._assetsDir = assetsDir;
-    theme._assetsFileUrl = pathToFileURL(assetsDir).href;
+    theme._assetsFileUrl = pathToFileURL(playbackDir || assetsDir).href;
   } else {
     theme._assetsDir = assetsSvgDir;
     theme._assetsFileUrl = null; // built-in uses relative path

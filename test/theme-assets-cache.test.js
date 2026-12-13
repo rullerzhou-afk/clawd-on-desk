@@ -40,6 +40,72 @@ function readCacheMeta(themeCacheDir, themeId) {
   return JSON.parse(fs.readFileSync(path.join(themeCacheDir, themeId, ".cache-meta.json"), "utf8"));
 }
 
+describe("layered SVG playback cache", () => {
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aZkAAAAASUVORK5CYII=", "base64");
+  const pose = '<svg><g class="pet-backup"/><image href="media/body.png"/></svg>';
+  function playback(fixture) {
+    let playbackDir;
+    const assets = resolveExternalAssetsDir(fixture.themeId, fixture.themeDir, {
+      themeCacheDir: fixture.themeCacheDir,
+      onPlaybackDir: dir => { playbackDir = dir; },
+    });
+    return { assets, view: playbackDir || assets };
+  }
+
+  it("embeds synchronized PNGs only in playback, without losing dependencies on reload", () => {
+    const f = makeFixture("layers", {
+      "idle.svg": pose.replace("<svg>", '<svg><script>bad()</script><image href="data:image/png;base64,AA=="/>'),
+      "drag.svg": pose.replace("href=", "xlink:href="),
+      "media/body.png": png,
+    });
+    const { assets, view } = playback(f);
+    assert.notStrictEqual(assets, view);
+    for (const file of ["idle.svg", "drag.svg"]) {
+      const contents = fs.readFileSync(path.join(view, file), "utf8");
+      assert.ok(contents.includes("data:image/png;base64," + png.toString("base64")));
+      assert.match(contents, /data-clawd-embedded="png"/);
+      assert.doesNotMatch(contents, /AA==|script|media\//);
+      assert.match(fs.readFileSync(path.join(assets, file), "utf8"), /media\/body\.png/);
+    }
+    const target = path.join(view, "drag.svg");
+    const before = fs.statSync(target).mtimeMs;
+    assert.strictEqual(playback(f).view, view);
+    assert.strictEqual(fs.statSync(target).mtimeMs, before);
+    assert.deepStrictEqual(fs.readFileSync(path.join(assets, "media/body.png")), png);
+    fs.writeFileSync(path.join(f.assetsDir, "drag.svg"), pose.replace("<svg>", '<svg id="new">'));
+    assert.strictEqual(playback(f).view, view);
+    assert.match(fs.readFileSync(target, "utf8"), /id="new"/);
+    fs.unlinkSync(path.join(f.assetsDir, "media/body.png"));
+    assert.strictEqual(playback(f).view, assets);
+  });
+
+  it("falls back as a unit for mixed dependencies, unmarked images and invalid PNGs", () => {
+    for (const extra of [
+      '<svg><image href="media/body.png"/></svg>',
+      '<svg><path fill="url(media/body.png)"/></svg>',
+      pose.replace("body.png", "body.png#fragment"),
+      pose.replace("body.png", "body.webp"),
+    ]) {
+      const f = makeFixture("mixed", { "drag.svg": pose, "other.svg": extra, "media/body.png": png, "media/body.webp": png });
+      const { assets, view } = playback(f);
+      assert.strictEqual(view, assets);
+    }
+    const f = makeFixture("invalid", { "drag.svg": pose, "media/body.png": "invalid" });
+    const { assets, view } = playback(f);
+    assert.strictEqual(view, assets);
+  });
+
+  it("bounds repeated references before creating expanded files", () => {
+    const f = makeFixture("many", {
+      "idle.svg": "<svg>" + pose.repeat(9) + "</svg>",
+      "media/body.png": Buffer.concat([png, Buffer.alloc(400 * 1024)]),
+    });
+    const { assets, view } = playback(f);
+    assert.strictEqual(view, assets);
+    assert.ok(!fs.existsSync(path.join(assets, ".playback")));
+  });
+});
+
 describe("theme-assets-cache path helpers", () => {
   it("returns source assets directly when no cache root is configured", () => {
     const fixture = makeFixture("no-cache", {});

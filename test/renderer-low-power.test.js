@@ -3357,6 +3357,21 @@ describe("raster layers in object-channel SVGs", () => {
     return image;
   }
 
+  it("keeps cached PNG colors during decode but hides corrupt playback layers", async () => {
+    const harness = createRendererHarness();
+    let reject;
+    const cached = backedLayer(() => new Promise((_, fail) => { reject = fail; }));
+    cached.setAttribute("href", "data:image/png;base64,AA==");
+    cached.setAttribute("data-clawd-embedded", "png");
+    mount(harness, "cached.svg", [cached]);
+    assert.notEqual(cached.style.visibility, "hidden");
+    reject(new DOMException("corrupt PNG", "EncodingError"));
+    await Promise.resolve();
+    assert.equal(cached.style.visibility, "hidden");
+    cached.listeners.get("load")();
+    assert.notEqual(cached.style.visibility, "hidden");
+  });
+
   it("shows the vector backup from the first drag frame until decode settles", async () => {
     const harness = createRendererHarness();
     let resolve, reject;

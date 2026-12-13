@@ -2811,7 +2811,9 @@ function guardSvgRasterLayers(objectEl, attempt = 0, pending = null) {
   for (const image of root.querySelectorAll("image")) {
     const source = () => image.getAttribute("href") || image.getAttribute("xlink:href");
     const href = source();
-    if (!href || /^(?:#|data:)/i.test(href) || !/\.(?:png|webp)(?:[?#]|$)/i.test(href)) continue;
+    const embedded = image.getAttribute("data-clawd-embedded") === "png"
+      && href?.startsWith("data:image/png;base64,");
+    if (!embedded && (!href || /^(?:#|data:)/i.test(href) || !/\.(?:png|webp)(?:[?#]|$)/i.test(href))) continue;
     const current = () => {
       if (!isLiveRasterObject(objectEl) || !image.isConnected) return false;
       try {
@@ -2850,13 +2852,15 @@ function guardSvgRasterLayers(objectEl, attempt = 0, pending = null) {
       const underlay = image.previousElementSibling;
       const backed = underlay?.localName === "g"
         && /(?:^|[\s-])(?:backup|fallback)(?:\s|$)/i.test(underlay.getAttribute("class") || "");
-      if (backed) hide();
+      // The self-contained layer has no external request to wait for.
+      // Keep it visible while decoding, but still mask real failures.
+      if (backed && !embedded) hide();
       const settle = (err) => {
         if (receivedEvent || source() !== href) return;
         if (err?.name === "EncodingError") hide();
         else {
           restore();
-          if (!err && backed && current()) warmSharedRaster(objectEl, href);
+          if (!err && backed && !embedded && current()) warmSharedRaster(objectEl, href);
         }
       };
       try {
