@@ -588,6 +588,68 @@ describe("hit-renderer stranded drag release", () => {
     });
   }
 
+  it("swallows cancelled moved mouse A's late Ctrl+pointerup after force-drag-release and touch B finishes first", () => {
+    const h = createHarness();
+    h.pointerdown({ pointerId: 1, pointerType: "mouse", isPrimary: true });
+    h.pointermove({ pointerId: 1, clientX: 130, clientY: 100, buttons: 1 });
+    h.apiHandlers.forceDragRelease(1);
+    h.pointerdown({ pointerId: 2, pointerType: "touch", isPrimary: true, clientX: 200, clientY: 200 });
+    h.pointerup({ pointerId: 2, isPrimary: true, clientX: 200 });
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+    h.fireTimer((t) => t.ms === 400);
+    h.apiCalls.length = 0;
+
+    h.pointerup({ pointerId: 1, isPrimary: true, ctrlKey: true });
+    assert.deepStrictEqual(h.apiCalls, []);
+
+    h.pointerdown({ pointerId: 1, pointerType: "mouse", isPrimary: true });
+    h.pointerup({ pointerId: 1, isPrimary: true });
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+  });
+
+  it("swallows cancelled moved mouse A's late Ctrl+pointerup after buttons=0 and touch B finishes first", () => {
+    const h = createHarness();
+    h.pointerdown({ pointerId: 1, pointerType: "mouse", isPrimary: true });
+    h.pointermove({ pointerId: 1, clientX: 130, clientY: 100, buttons: 1 });
+    h.pointermove({ pointerId: 1, clientX: 130, clientY: 100, buttons: 0 });
+    h.pointerdown({ pointerId: 2, pointerType: "touch", isPrimary: true, clientX: 200, clientY: 200 });
+    h.pointerup({ pointerId: 2, isPrimary: true, clientX: 200 });
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+    h.fireTimer((t) => t.ms === 400);
+    h.apiCalls.length = 0;
+
+    h.pointerup({ pointerId: 1, isPrimary: true, ctrlKey: true });
+    assert.deepStrictEqual(h.apiCalls, []);
+
+    h.pointerdown({ pointerId: 1, pointerType: "mouse", isPrimary: true });
+    h.pointerup({ pointerId: 1, isPrimary: true });
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+  });
+
+  it("swallows moved mouse A's late Ctrl+pointerup after touch B takes over and finishes first", () => {
+    const h = createHarness();
+    h.pointerdown({ pointerId: 1, pointerType: "mouse", isPrimary: true });
+    h.pointermove({ pointerId: 1, clientX: 130, clientY: 100, buttons: 1 });
+    h.pointerdown({ pointerId: 2, pointerType: "touch", isPrimary: true, clientX: 200, clientY: 200 });
+    h.pointerup({ pointerId: 2, isPrimary: true, clientX: 200 });
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+    h.fireTimer((t) => t.ms === 400);
+    h.apiCalls.length = 0;
+
+    h.pointerup({ pointerId: 1, isPrimary: true, ctrlKey: true });
+    assert.deepStrictEqual(h.apiCalls, []);
+
+    h.pointerdown({ pointerId: 1, pointerType: "mouse", isPrimary: true });
+    h.pointerup({ pointerId: 1, isPrimary: true });
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+  });
+
   it("ignores secondary touch pointers without interrupting the primary drag", () => {
     const h = createHarness();
     h.pointerdown({ pointerId: 2, pointerType: "touch", isPrimary: true });

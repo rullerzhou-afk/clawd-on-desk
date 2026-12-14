@@ -158,12 +158,11 @@ function stopDrag(intentional = false) {
   if (!isDragging) return;
   const cancelledPointerId = activeDragPointerId;
   const releasedId = activeDragId;
-  const hadMoved = didDrag;
   clearQueuedDragMove();
   isDragging = false;
   activeDragId = null;
   activeDragPointerId = null;
-  if (!intentional && !hadMoved) {
+  if (!intentional) {
     if (cancelledPointerId != null) {
       if (suppressedClickPointerIds.size >= 16) {
         suppressedClickPointerIds.delete(suppressedClickPointerIds.values().next().value);
