@@ -1780,8 +1780,27 @@ function requestClickReaction(file, duration) {
   });
 }
 
+// state.js has already recorded the new logical state. Do not supersede a
+// physical drag with a routine state refresh. The normal end signal (after
+// any gravity fall) requests the latest pose through resume-from-reaction.
+function keepHeldDragForRefresh(state, file) {
+  if (!isWin || !["idle", "working", "thinking"].includes(state)
+      || !petWindowRuntime.isDragLocked() || doNotDisturb || pendingPermissions.length
+      || petWindowRuntime.isPetEffectivelyHidden() || _mini.getMiniMode() || _mini.getMiniTransitioning()
+      || themeRuntime.isReloadInProgress() || _state.isSettingsPreviewVisual()
+      || state !== _state.getCurrentState() || file !== _state.getCurrentSvg()) return false;
+
+  const snapshot = displayedVisualProjection?.getSnapshot();
+  const active = snapshot?.requested || snapshot?.committed;
+  const theme = getActiveTheme();
+  const drag = theme?.reactions?.drag;
+  return !!(drag && active?.source === "reaction" && active.themeId === theme._id
+    && active.file && [drag.file, drag.fileLeft, drag.fileRight].includes(active.file));
+}
+
 function sendToRenderer(channel, ...args) {
   if (channel === "state-change") {
+    if (args.length === 2 && keepHeldDragForRefresh(args[0], args[1])) return;
     return requestDisplayedVisual(args[0], args[1], args[2] || {});
   }
   return sendRawToRenderer(channel, ...args);
