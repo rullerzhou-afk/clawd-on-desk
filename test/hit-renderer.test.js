@@ -125,6 +125,35 @@ function createHarness({ isMac = false, sendState = {} } = {}) {
 }
 
 describe("hit-renderer drag-move backpressure", () => {
+  it("uses a matching Windows mouse release when every move was coalesced", () => {
+    for (const [x, y, ctrlKey] of [[70, 0, true], [0, -4, false]]) {
+      const h = createHarness();
+      h.pointerdown({ pointerId: 9 });
+      h.pointerup({ pointerId: 9, clientX: 100 + x, clientY: 100 + y, ctrlKey });
+      const unlock = h.apiCalls.find(([name, locked]) => name === "dragLock" && !locked);
+      assert.deepStrictEqual({ ...unlock[2] }, { x, y });
+      assert.deepStrictEqual(h.apiCalls.filter(([name]) => name === "dragEnd"), [["dragEnd", true]]);
+      assert.ok(!h.apiCalls.some(([name]) => ["showDashboard", "revealSessionHud", "startDragReaction"].includes(name)));
+    }
+  });
+
+  it("preserves clicks at the drag threshold and ignores untrusted release deltas", () => {
+    for (const [kind, up] of [
+      ["threshold", { clientX: 103, clientY: 97 }],
+      ["other pointer", { pointerId: 2, clientX: 170 }],
+      ["pen", { pointerType: "pen", clientX: 170 }],
+      ["invalid", { clientX: NaN, clientY: 170 }],
+      ["non-Windows", { clientX: 170 }],
+    ]) {
+      const h = createHarness();
+      if (kind === "non-Windows") h.context.window.hitPlatform.platform = "linux";
+      h.pointerdown();
+      h.pointerup({ ...up, ctrlKey: true });
+      assert.ok(!h.apiCalls.some(([name]) => name === "dragEnd"), kind);
+      if (kind === "threshold") assert.ok(h.apiCalls.some(([name]) => name === "showDashboard"));
+    }
+  });
+
   it("preserves the Windows mouse displacement when released before the first frame", () => {
     const h = createHarness();
     h.pointerdown({ clientX: 80, clientY: 45 });
@@ -143,7 +172,7 @@ describe("hit-renderer drag-move backpressure", () => {
       h.pointerdown({ pointerType: ["touch", "pen"].includes(kind) ? kind : "mouse" });
       if (kind !== "click") h.pointermove({ clientX: 150 });
       if (kind === "cancel") h.apiHandlers.forceDragRelease();
-      h.pointerup({ clientX: 150, pointerId: kind === "mismatch" ? 2 : 1 });
+      h.pointerup({ clientX: kind === "click" ? 103 : 150, pointerId: kind === "mismatch" ? 2 : 1 });
       const unlock = h.apiCalls.find(([name, locked]) => name === "dragLock" && !locked);
       assert.equal(unlock?.[2], undefined, kind);
     }

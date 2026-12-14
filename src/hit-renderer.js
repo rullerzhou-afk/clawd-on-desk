@@ -165,6 +165,15 @@ function stopDrag(intentional = false, release) {
 
 document.addEventListener("pointerup", (e) => {
   if (e.button !== 0) return;
+  // A quick drop can arrive without any intervening pointermove. Use the
+  // same per-axis threshold before stopDrag decides whether to send a delta.
+  if (isDragging && !didDrag && mouseDragPointerId != null
+    && e.pointerType === "mouse" && e.pointerId === mouseDragPointerId
+    && Number.isFinite(e.clientX) && Number.isFinite(e.clientY)
+    && (Math.abs(e.clientX - mouseDownX) > DRAG_THRESHOLD
+      || Math.abs(e.clientY - mouseDownY) > DRAG_THRESHOLD)) {
+    didDrag = true;
+  }
   const wasDrag = didDrag;
   stopDrag(true, e);
   if (wasDrag) return;
