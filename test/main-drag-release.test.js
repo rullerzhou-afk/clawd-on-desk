@@ -40,6 +40,7 @@ function heldPoseHarness() {
   const requests = [];
   const ctx = {
     isWin: true, doNotDisturb: false, pendingPermissions: [],
+    companionPets: { syncs: 0, scheduleSync() { this.syncs++; } },
     getActiveTheme: () => theme,
     _state: {
       getCurrentState: () => current.name, getCurrentSvg: () => current.file,
@@ -67,6 +68,7 @@ test("a steady state cannot supersede a pending or visible Windows drag before r
     send(current.name, current.file);
   }
   assert.equal(requests.length, 0);
+  assert.equal(ctx.companionPets.syncs, 33, "companion pets still receive every state change");
   ctx.petWindowRuntime.isDragLocked = () => false;
   send(current.name, current.file);
   assert.equal(requests.length, 1);
