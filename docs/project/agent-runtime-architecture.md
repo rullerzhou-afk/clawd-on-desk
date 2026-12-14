@@ -1087,3 +1087,19 @@ Remote SSH 有两条明确分开的 transport 路径：
 - 支持 en / zh / zh-TW / ko / ja / pt-BR / es
 - 文案集中在 `src/i18n.js`
 - 语言偏好持久化到 `clawd-prefs.json`，启动时通过 `hydrate()` 灌入 controller
+
+## General Constraints And Gotchas Moved From AGENTS.md
+
+以下通用条目原在根 `AGENTS.md`，因篇幅较大挪到这里，内容逐字保留。
+
+### Constraints
+
+- `agentCmdlineCheck` 只对进程名在 `agentCmdlineNames` 里的祖先进程运行，默认是 `DEFAULT_AGENT_CMDLINE_NAMES`：`node` / `node.exe`，加上 Linux 上没设过 `process.title` 的 Node 在 `ps -o comm=` 里的名字——Node 23.8–25.4（含全部 24.x）把主线程命名为 `MainThread`、≥ 25.5 为 `node-MainThread`，Linux 报的进程名就是主线程名。传入 `agentCmdlineNames` 会整体替换默认值：只想加名字的 adapter 必须在选项里直接写成 `agentCmdlineNames: new Set([..., ...DEFAULT_AGENT_CMDLINE_NAMES])`（如 ZCode；可以跨行，方括号里只能有普通字符串字面量和 `...DEFAULT_AGENT_CMDLINE_NAMES` 本身，不能有注释或其他表达式；简写属性、先存进变量，或任何不是这个形状的提及（包括注释里的）都会被判不合格，因为文本检查无法核对），只有刻意只探测非 Node 宿主的（WorkBuddy 的 `electron`）例外，`test/shared-process.test.js` 会扫描 `hooks/*.js` 检查
+- 官方可下载主题（`official-theme-*`）是受管分发层，不是 built-in、也不提升信任：catalog 是固定远端小目录（renderer 只能传 themeId），下载走 Electron main `net.request` 的 manual redirect + 精确 CDN host allowlist + 固定 bytes/SHA-256（未支持 host 返回稳定 `DOWNLOAD_HOST_UNSUPPORTED`，不允许 catalog 扩展 allowlist），ZIP 只在 manager 专属 staging 内流式解压并以 marker-before-rename 同卷提交，最终以 `isBuiltin=false` 加载（`trustedRuntime` 无效）。`setThemeSelection` / `removeTheme` / `officialTheme.commitInstall` / `officialTheme.uninstall` / `theme` update 共用 `lockKey="theme"`；卸载 active 主题必须等 `waitForThemeReloadSettled()`。主仓库附带一份目录快照 `src/official-theme-catalog-snapshot.json`：网络拉取失败时列表先用上一次成功加载的目录（内存 LKG 或磁盘缓存），都没有才用快照；第一次拉取有结果之前（`uninitialized`）不用快照；快照**不作安装依据**，安装仍只认经校验的网络/磁盘目录。快照只作列表回落（仍显示 `offline` 和重试），不含素材与预览图，不写磁盘缓存，且参与版本不能回退的比较；发布前用 `npm run update:official-theme-snapshot` 刷新。不要把 Hash Sage / Whale-chan 的动画素材（APNG / WebP），或把它们写成内置主题的文案带回主仓库
+- Dashboard 数字快选是**完整 Dashboard 同一页面的临时键盘模式，仅 macOS/Windows**；Linux 明确 NOT SUPPORTED（不是待验证）。平台 gate 的唯一真相是 `shortcut-actions.js` 的 `supportedPlatforms` + `isShortcutActionSupported()`，Settings 展示、globalShortcut 注册/录制、设置命令和冲突占用都必须服从它；遗留的不支持绑定只忽略执行，不删用户 prefs、不占其他快捷键。darwin/win32 的 Dashboard 页面活在 `WebContentsView` 里，`BrowserWindow.fromWebContents()` 对它返回 null、BaseWindow 不触发 `ready-to-show`；页面 WC 一律从 owner 取。禁止用 `hide()`+`showInactive()` 归还已显示的普通宿主（实测会遮挡来源窗口），只能 opacity/input parking 并幂等恢复捕获值。详见 `docs/project/theme-state-ui.md`
+
+### High-Risk Gotchas
+
+- 会议模式（#1382，`src/meeting-mode.js`）不是新的隐藏层：它按时长（30/60/120 分钟）同时打开手动 petHidden 和 DND，记住进入前两者的状态，结束时只撤销自己打开的那一半。用户手动显示桌宠（快捷键 / 菜单 / Dock 点击 / 再次启动 / 移到主显示器）或唤醒会先结束会议模式；会议中退出迷你模式保留 DND，到点恢复不清全屏自动隐藏；计时器睡眠期间可能不走，`powerMonitor` resume / unlock-screen 时重查结束时间；不持久化。不要改用 `setContentProtection`：macOS 15 起 ScreenCaptureKit 截屏忽略它（electron/electron#48258）
+- Session HUD 默认显示所有非 headless、非 sleeping 的 live session，包括 badge=Done 的 idle session；不要按 `state !== "idle"` 过滤。两个独立、默认关闭的显示偏好为 `sessionHudHideCompletedCodexEphemeral` 与 `sessionHudHideActiveCodexEphemeral`：用 snapshot 字段 `hudHiddenByPreference` 分别收起明确的本机 Codex 临时完成行，或 thinking/working 行，均可能包含普通侧边聊天。活动偏好还通过只读投影排除该活动对宠物状态/SVG 的驱动；保留已识别子代理、pending 权限/原生问题、错误和完成确认提示。完成偏好不屏蔽完成动画；仅开活动偏好时，完成行会重新显示。两者都不是后台来源识别，不删除 canonical 会话、不结束任务、不改变 Dashboard、系统 keep-awake、审批或小结；见运行时架构。
+- 外部审查命令（#995，`permissionReviewCommand`，默认空数组 = 关闭）只能是 argv 数组、不经 shell，只在自动化即将自行 allow 的普通工具请求上运行；stdin 是 `{tool, toolInput, agent, sessionId, cwd}`，退出码 0 表示不反对，其余（含超时、找不到/不可执行、并发超限、payload 超限、设置读取失败）一律降级到人工卡片。它本质是 downgrade-only：不得升级 ask/deny、不得改写输入或授予 session trust；问题/计划审查不运行，`destructiveActionReminder` 已 hold 的请求也不运行。判定必须在路由接受请求时用 `src/permission-review.js` 一次性冻结成 `permissionReview`（异步 `spawn`，绝不 `execFileSync`），因为 `showPermissionBubble`/`canAutoResolvePendingPermission`/`sweep`/remote-only 都是同步调用；没有冻结戳的条目按“未审查”hold。进程有并发上限、超时与退出清理（`stopActivePermissionReviews`），输出与 stdin 都有界。该设置是 commandOnly，首个版本只允许手改 prefs，见 `docs/guides/permission-external-review.md`。
