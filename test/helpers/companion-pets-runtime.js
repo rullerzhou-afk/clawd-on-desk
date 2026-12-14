@@ -11,7 +11,8 @@ const { fileURLToPath } = require("node:url");
 const { createCompanionPetRuntime } = require("../../src/companion-pet-runtime");
 const themeLoader = require("../../src/theme-loader");
 
-function fixture(t, { platform = "darwin", loader } = {}) {
+function fixture(t, { platform = "darwin", loader, scale = 1,
+  sizes = { S: { width: 200, height: 200 }, M: { width: 280, height: 280 }, L: { width: 360, height: 360 } } } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-companion-theme-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   themeLoader.init(path.join(__dirname, "../../src"), directory);
@@ -31,6 +32,13 @@ function fixture(t, { platform = "darwin", loader } = {}) {
       this.options = options;
       const { x, y, width, height } = options;
       this.bounds = { x, y, width, height };
+      // Like Electron at a fractional scale, the window keeps physical pixels and reads back
+      // rounded-up logical ones.
+      this.physical = scale === 1 ? null : {
+        x: Math.round(x * scale), y: Math.round(y * scale),
+        width: Math.ceil(width * scale), height: Math.ceil(height * scale),
+      };
+      this.writes = [];
       this.calls = [];
       this.webContents = new EventEmitter();
       this.webContents.mainFrame = {};
@@ -45,9 +53,29 @@ function fixture(t, { platform = "darwin", loader } = {}) {
     async loadFile(file) { this.file = file; }
     destroy() { this.destroyed = true; this.emit("closed"); }
     isDestroyed() { return !!this.destroyed; }
-    getBounds() { return { ...this.bounds }; }
-    setBounds(value) { this.bounds = value; }
-    setPosition(x, y) { Object.assign(this.bounds, { x, y }); }
+    getBounds() {
+      if (this.physical === null) return { ...this.bounds };
+      const p = this.physical;
+      return { x: Math.round(p.x / scale), y: Math.round(p.y / scale),
+        width: Math.ceil(p.width / scale), height: Math.ceil(p.height / scale) };
+    }
+    setBounds(value) {
+      this.writes.push({ x: value.x, y: value.y, width: value.width, height: value.height });
+      if (this.physical === null) {
+        this.bounds = value;
+        return;
+      }
+      this.physical = { x: Math.round(value.x * scale), y: Math.round(value.y * scale),
+        width: Math.ceil(value.width * scale), height: Math.ceil(value.height * scale) };
+    }
+    setPosition(x, y) {
+      if (this.physical === null) {
+        Object.assign(this.bounds, { x, y });
+        return;
+      }
+      const current = this.getBounds();
+      this.setBounds({ x, y, width: current.width, height: current.height });
+    }
     setTitle(value) { this.title = value; }
     setAlwaysOnTop(value) { this.top = value; }
     setIgnoreMouseEvents(ignore, options) { this.calls.push(["setIgnoreMouseEvents", ignore, options]); }
@@ -61,8 +89,7 @@ function fixture(t, { platform = "darwin", loader } = {}) {
   const cursor = { x: -1, y: -1 };
   screen.getCursorScreenPoint = () => ({ ...cursor });
   const main = { x: 920, y: 250, width: 280, height: 280 };
-  const runtime = createCompanionPetRuntime({ BrowserWindow: Window, screen, ipcMain, platform, loader, timers,
-    sizes: { S: { width: 200, height: 200 }, M: { width: 280, height: 280 }, L: { width: 360, height: 360 } },
+  const runtime = createCompanionPetRuntime({ BrowserWindow: Window, screen, ipcMain, platform, loader, timers, sizes,
     Menu: { buildFromTemplate: items => ({ popup: options => { menus.push(items); popups.push(options); } }) },
     getMainBounds: () => main, savePosition: (...args) => saved.push(args), t: key => key,
     hidePet: id => hidden.push(id), openManagement: () => { management++; } });
@@ -480,6 +507,173 @@ test("PR #1434 follow-up: a non-square window carries the body rectangle where o
     assert.deepEqual([w.bounds.width, w.bounds.height], [width, height]);
     assert.deepEqual(bodyInPixels(), expected, `${width}x${height}: the hit box follows the letterboxed artwork`);
   }
+});
+
+const SCALED_PET = { S: { width: 206, height: 208 }, M: { width: 206, height: 208 }, L: { width: 206, height: 208 } };
+
+// Every one of these window writes carries this size.
+function assertWrittenSize(writes, width, height, label) {
+  assert.ok(writes.length > 0, label + ": the window was written");
+  for (const b of writes) {
+    assert.deepEqual([b.width, b.height], [width, height], `${label}: a write of ${b.width}x${b.height}`);
+  }
+}
+
+test("PR #1434 follow-up: a companion keeps its size while being dragged, and across drags, at a fractional Windows scale", t => {
+  const f = fixture(t, { platform: "win32", scale: 1.25, sizes: SCALED_PET });
+  f.runtime.sync(f.catalog);
+  const w = f.wins[0];
+  const before = w.getBounds();
+  assert.deepEqual([before.width, before.height], [207, 208], "Electron reads the 206x208 window back a little larger");
+  w.webContents.emit("did-finish-load");
+  const visuals = w.messages.length;
+  assert.equal(visuals, 1, "the page got its first visual");
+  const event = { sender: w.webContents, senderFrame: w.webContents.mainFrame };
+  const drag = (phase, x, y) => f.ipcMain.emit("companion:drag", event, phase, { x, y });
+  // Each drag starts 50 further along and releases another 50 to the right and down.
+  const shift = 50;
+  for (let round = 0; round < 3; round++) {
+    drag("start", 100 + round * shift, 100);
+    for (let i = 1; i <= 50; i++) drag("move", 100 + round * shift + i, 100 + i);
+    drag("end", 100 + (round + 1) * shift, 100 + shift);
+  }
+  assert.equal(w.writes.length, 3 * 51, "every move and release writes the window");
+  assertWrittenSize(w.writes, 206, 208, "drag");
+  assert.equal(w.messages.length, visuals, "a drag that keeps the size does not resend the visual");
+  const after = w.getBounds();
+  assert.deepEqual([after.width, after.height], [before.width, before.height], "the window reads back the same size as before the first drag");
+  assert.deepEqual([after.x, after.y], [before.x + 3 * shift, before.y + 3 * shift], "and it moved by what the three drags displaced");
+});
+
+test("PR #1434 follow-up: a companion keeps its size when edge pinning is switched off repeatedly, at a fractional Windows scale", t => {
+  const f = fixture(t, { platform: "win32", scale: 1.25, sizes: SCALED_PET });
+  f.runtime.sync(f.catalog);
+  const w = f.wins[0];
+  const before = w.getBounds();
+  for (let round = 0; round < 3; round++) {
+    f.runtime.sync(f.catalog, { allowEdgePinning: true });
+    f.runtime.sync(f.catalog);
+  }
+  assert.equal(w.writes.length, 3, "dropping edge pinning writes the window once per round");
+  assertWrittenSize(w.writes, 206, 208, "dropping edge pinning");
+  assert.deepEqual(w.getBounds(), before);
+});
+
+test("PR #1434 follow-up: after a drag shrank a companion and a reclamp restored it, the next drag keeps the restored size", t => {
+  const f = fixture(t);
+  const secondScreen = { id: 1, bounds: { x: 1200, y: 0, width: 1200, height: 900 } };
+  f.runtime.sync({ ...f.catalog, pets: [{ ...f.pet, x: 2120, y: 570, positionSaved: true, positionDisplay: secondScreen }] });
+  const w = f.wins[0];
+  const event = { sender: w.webContents, senderFrame: w.webContents.mainFrame };
+  const drag = (phase, x, y) => f.ipcMain.emit("companion:drag", event, phase, { x, y });
+  f.displays[1].workArea.width = 200;
+  drag("start", 10, 10);
+  drag("end", 20, 20);
+  assert.equal(w.getBounds().width, 200, "the drag release shrinks the window to the work area");
+  f.displays[1].workArea.width = 1200;
+  f.screen.emit("display-metrics-changed");
+  assert.equal(w.getBounds().width, 280, "reclamp restores the pet size");
+  drag("start", 30, 30);
+  drag("move", 40, 40);
+  assert.deepEqual([w.getBounds().width, w.getBounds().height], [280, 280], "a later drag writes the restored size");
+  assert.deepEqual([w.writes.at(-1).width, w.writes.at(-1).height], [280, 280]);
+});
+
+test("PR #1434 follow-up: a drag after the size setting changed writes the new size", t => {
+  const f = fixture(t);
+  f.runtime.sync(f.catalog);
+  const w = f.wins[0];
+  assert.deepEqual([w.getBounds().width, w.getBounds().height], [280, 280], "size M");
+  f.runtime.sync({ ...f.catalog, pets: [{ ...f.pet, size: "L" }] });
+  assert.deepEqual([w.getBounds().width, w.getBounds().height], [360, 360], "size L");
+  const event = { sender: w.webContents, senderFrame: w.webContents.mainFrame };
+  const drag = (phase, x, y) => f.ipcMain.emit("companion:drag", event, phase, { x, y });
+  const written = w.writes.length;
+  drag("start", 10, 10);
+  for (let i = 1; i <= 3; i++) drag("move", 10 + i, 10 + i);
+  drag("end", 13, 13);
+  const duringDrag = w.writes.slice(written);
+  assert.equal(duringDrag.length, 4, "three moves and the release");
+  assertWrittenSize(w.writes, 360, 360, "drag after a size change");
+  assert.deepEqual([w.getBounds().width, w.getBounds().height], [360, 360]);
+});
+
+test("PR #1434 follow-up: a drag after a release shrank the window keeps the shrunken size while moving", t => {
+  const f = fixture(t);
+  const secondScreen = { id: 1, bounds: { x: 1200, y: 0, width: 1200, height: 900 } };
+  f.runtime.sync({ ...f.catalog, pets: [{ ...f.pet, x: 2120, y: 570, positionSaved: true, positionDisplay: secondScreen }] });
+  const w = f.wins[0];
+  const event = { sender: w.webContents, senderFrame: w.webContents.mainFrame };
+  const drag = (phase, x, y) => f.ipcMain.emit("companion:drag", event, phase, { x, y });
+  f.displays[1].workArea.width = 200;
+  drag("start", 10, 10);
+  drag("end", 20, 20);
+  assert.deepEqual([w.getBounds().width, w.getBounds().height], [200, 280], "the release shrinks the window to the work area");
+
+  const written = w.writes.length;
+  drag("start", 30, 30);
+  for (let i = 1; i <= 3; i++) drag("move", 30 + i, 30 + i);
+  drag("end", 33, 33);
+  const secondDrag = w.writes.slice(written);
+  assert.equal(secondDrag.length, 4, "three moves and the release");
+  for (const b of secondDrag) {
+    assert.deepEqual([b.width, b.height], [200, 280], `a write of ${b.width}x${b.height} during the second drag`);
+  }
+  assert.deepEqual([w.getBounds().width, w.getBounds().height], [200, 280]);
+});
+
+function petOnSecondScreen(f) {
+  const secondScreen = { id: 1, bounds: { x: 1200, y: 0, width: 1200, height: 900 } };
+  f.runtime.sync({ ...f.catalog, pets: [{ ...f.pet, x: 2120, y: 570, positionSaved: true, positionDisplay: secondScreen }] });
+  const w = f.wins[0];
+  const event = { sender: w.webContents, senderFrame: w.webContents.mainFrame };
+  return { w, drag: (phase, x, y) => f.ipcMain.emit("companion:drag", event, phase, { x, y }) };
+}
+
+test("PR #1434 follow-up: a reclamp that shrinks the work area during a drag makes the later moves and the release use the shrunken size", t => {
+  const f = fixture(t);
+  const { w, drag } = petOnSecondScreen(f);
+  drag("start", 10, 10);
+  f.displays[1].workArea.width = 200;
+  f.screen.emit("display-metrics-changed");
+  assert.deepEqual([w.getBounds().width, w.getBounds().height], [200, 280], "the reclamp shrinks the window");
+  const reclamped = w.writes.length;
+  for (let i = 1; i <= 3; i++) drag("move", 10 + i, 10 + i);
+  drag("end", 13, 13);
+  assertWrittenSize(w.writes.slice(reclamped), 200, 280, "after the reclamp");
+  assert.deepEqual([w.getBounds().width, w.getBounds().height], [200, 280]);
+});
+
+test("PR #1434 follow-up: a reclamp that grows the work area during a drag makes the later moves and the release keep the restored size", t => {
+  const f = fixture(t);
+  f.displays[1].workArea.width = 200;
+  const { w, drag } = petOnSecondScreen(f);
+  assert.deepEqual([w.getBounds().width, w.getBounds().height], [200, 280], "the window opens shrunk to the work area");
+  drag("start", 10, 10);
+  f.displays[1].workArea.width = 1200;
+  f.screen.emit("display-metrics-changed");
+  assert.deepEqual([w.getBounds().width, w.getBounds().height], [280, 280], "the reclamp restores the pet size");
+  const reclamped = w.writes.length;
+  for (let i = 1; i <= 3; i++) drag("move", 10 + i, 10 + i);
+  drag("end", 13, 13);
+  assertWrittenSize(w.writes.slice(reclamped), 280, 280, "after the reclamp");
+  assert.deepEqual([w.getBounds().width, w.getBounds().height], [280, 280], "still the pet size after the release");
+});
+
+test("PR #1434 follow-up: a size change during a drag makes the later moves and the release use the new size", t => {
+  const f = fixture(t);
+  f.runtime.sync(f.catalog);
+  const w = f.wins[0];
+  const event = { sender: w.webContents, senderFrame: w.webContents.mainFrame };
+  const drag = (phase, x, y) => f.ipcMain.emit("companion:drag", event, phase, { x, y });
+  drag("start", 10, 10);
+  f.runtime.sync({ ...f.catalog, pets: [{ ...f.pet, size: "L" }] });
+  assert.deepEqual([w.getBounds().width, w.getBounds().height], [360, 360], "the size change enlarges the window");
+  const resized = w.writes.length;
+  for (let i = 1; i <= 3; i++) drag("move", 10 + i, 10 + i);
+  drag("end", 13, 13);
+  assertWrittenSize(w.writes.slice(resized), 360, 360, "after the size change");
+  assert.deepEqual([w.getBounds().width, w.getBounds().height], [360, 360], "still the new size after the release");
 });
 
 test("PR #1434 follow-up: a reloaded page starts with the window ignoring the mouse again, in the native window and in the cache", t => {

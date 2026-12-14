@@ -168,12 +168,20 @@ function createCompanionPetRuntime({
       [...entries.values()].map(entry => entry.win.getBounds()));
   }
 
+  // At a fractional Windows scale Electron reads a window back a little larger than what was
+  // written, and setPosition writes that read-back size back, so a dragged pet would grow with
+  // every move. The runtime therefore remembers the size it requested and always writes that.
+  function applyBounds(entry, bounds) {
+    entry.win.setBounds(bounds);
+    entry.requestedSize = { width: bounds.width, height: bounds.height };
+  }
+
   function reclamp() {
     for (const entry of entries.values()) {
       const b = entry.win.getBounds();
       const area = screen.getDisplayMatching(b).workArea;
       const size = resolvePixelSize(entry.pet.size, area, sizes);
-      entry.win.setBounds(clamp({ ...b, ...size }, area, clampOptions(entry)));
+      applyBounds(entry, clamp({ ...b, ...size }, area, clampOptions(entry)));
       refreshVisualIfResized(entry);
       sendPointer(entry);
     }
@@ -214,7 +222,10 @@ function createCompanionPetRuntime({
     if (!entry || event.senderFrame !== event.sender.mainFrame) return;
     if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
     if (phase === "start") {
-      entry.drag = { point, bounds: entry.win.getBounds() };
+      const current = entry.win.getBounds();
+      // Only the start position is kept. Every move reads the size from entry.requestedSize, so a
+      // reclamp or a size change during the drag still applies.
+      entry.drag = { point, origin: { x: current.x, y: current.y } };
       return;
     }
     // A release whose press never arrived still ends whatever the page thinks is dragging.
@@ -225,18 +236,18 @@ function createCompanionPetRuntime({
     if (phase !== "move" && phase !== "end") return;
     const start = entry.drag;
     const b = {
-      ...start.bounds,
-      x: Math.round(start.bounds.x + point.x - start.point.x),
-      y: Math.round(start.bounds.y + point.y - start.point.y),
+      ...entry.requestedSize,
+      x: Math.round(start.origin.x + point.x - start.point.x),
+      y: Math.round(start.origin.y + point.y - start.point.y),
     };
     if (phase === "move") {
-      entry.win.setPosition(b.x, b.y);
+      applyBounds(entry, b);
       return;
     }
     entry.drag = null;
     const display = screen.getDisplayMatching(b);
     const saved = clamp(b, display.workArea, clampOptions(entry));
-    entry.win.setBounds(saved);
+    applyBounds(entry, saved);
     refreshVisualIfResized(entry);
     sendPointer(entry);
     try {
@@ -255,6 +266,8 @@ function createCompanionPetRuntime({
     for (const event of DISPLAY_EVENTS) screen[method](event, reclamp);
   }
 
+  // Deliberately the size read back from the window, not the requested one: the page sees the
+  // window as it really is, so the pointer and body ratios have to follow the real size.
   function pointerInWindow(win) {
     const b = win.getBounds();
     const p = screen.getCursorScreenPoint();
@@ -292,15 +305,17 @@ function createCompanionPetRuntime({
   }
 
   function open(pet, options) {
+    const bounds = getBounds(pet, !!options.allowEdgePinning);
     const win = new BrowserWindow({
-      ...getBounds(pet, !!options.allowEdgePinning), title: pet.name, show: false, frame: false, transparent: true, skipTaskbar: true,
+      ...bounds, title: pet.name, show: false, frame: false, transparent: true, skipTaskbar: true,
       alwaysOnTop: !!options.alwaysOnTop, focusable: false, hasShadow: false, resizable: false,
       fullscreenable: false, maximizable: false, minimizable: false, autoHideMenuBar: true,
       ...(platform === "darwin" ? { type: "panel", roundedCorners: false } : {}),
       webPreferences: { sandbox: true, nodeIntegration: false, contextIsolation: true,
         preload: path.join(__dirname, "preload-companion-pet.js") },
     });
-    const entry = { win, pet, ready: false, top: !!options.alwaysOnTop, ignoringMouse: true };
+    const entry = { win, pet, ready: false, top: !!options.alwaysOnTop, ignoringMouse: true,
+      requestedSize: { width: bounds.width, height: bounds.height } };
     entries.set(pet.id, entry);
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("will-navigate", event => event.preventDefault());
@@ -357,12 +372,12 @@ function createCompanionPetRuntime({
       if (entry.pet.size !== pet.size) {
         const b = entry.win.getBounds();
         const area = screen.getDisplayMatching(b).workArea;
-        entry.win.setBounds(clamp({ ...b, ...resolvePixelSize(pet.size, area, sizes) }, area, clampOptions(entry, allowEdgePinning)));
+        applyBounds(entry, clamp({ ...b, ...resolvePixelSize(pet.size, area, sizes) }, area, clampOptions(entry, allowEdgePinning)));
         refreshVisualIfResized(entry);
         sendPointer(entry);
       } else if (prevEdgePinning && !allowEdgePinning) {
         const b = entry.win.getBounds();
-        entry.win.setBounds(clamp(b, screen.getDisplayMatching(b).workArea, clampOptions(entry, false)));
+        applyBounds(entry, clamp({ ...b, ...entry.requestedSize }, screen.getDisplayMatching(b).workArea, clampOptions(entry, false)));
         refreshVisualIfResized(entry);
         sendPointer(entry);
       }
