@@ -4939,6 +4939,8 @@ function startCompanionPets() {
       BrowserWindow, ipcMain, screen, Menu: require("electron").Menu, sizes: SIZES, getMainBounds: getPetWindowBounds,
       savePosition, hidePet: id => companionPets.action({ op: "visibility", id, visible: false }),
       openManagement: () => settingsWindowRuntime.open({ tab: "companions" }), t,
+      // _menu is created further down at module level, so it is read when a menu is opened.
+      popupMenu: (menu, onClose) => _menu.popupMenuFromOwner(menu, onClose),
     }),
     getFacts: () => ({ sessions: _state.getCompanionPresentationSessions(), pendingPermissions,
       isNotificationEnabled: id => _runtimeAgentGate.isAgentNotificationHookEnabled(id),

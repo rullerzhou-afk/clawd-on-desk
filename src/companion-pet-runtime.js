@@ -132,7 +132,7 @@ function visualFor(themeData, state, lowPower, size) {
 }
 
 function createCompanionPetRuntime({
-  BrowserWindow, ipcMain, screen, Menu, sizes, getMainBounds, savePosition, hidePet, openManagement, t,
+  BrowserWindow, ipcMain, screen, Menu, popupMenu, sizes, getMainBounds, savePosition, hidePet, openManagement, t,
   loader = themeLoader, platform = process.platform, timers = globalThis,
 }) {
   const entries = new Map();
@@ -320,19 +320,31 @@ function createCompanionPetRuntime({
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("will-navigate", event => event.preventDefault());
     win.webContents.on("context-menu", () => {
-      // The window keeps the mouse while its menu is open, so the leave check must not cut in.
+      // While the menu is open, or still waiting to open, the window keeps the mouse, so the
+      // leave check must not cut in, and a second menu is not opened.
+      if (entry.menuOpen) return;
       entry.menuOpen = true;
-      Menu.buildFromTemplate([
+      const onClose = () => {
+        entry.menuOpen = false;
+        sendPointer(entry);
+      };
+      const menu = Menu.buildFromTemplate([
         { label: entry.pet.name, enabled: false },
         { label: t("companionManageInSettings"), click: () => openManagement() },
         { label: t("companionHide"), click: () => {
           try { hidePet(pet.id); }
           catch (err) { console.warn("Could not hide companion:", err.message); }
         } },
-      ]).popup({ window: win, callback: () => {
-        entry.menuOpen = false;
-        sendPointer(entry);
-      } });
+      ]);
+      if (platform === "win32") {
+        // On Windows a menu opened by an app that is not in the foreground stays open when
+        // the user clicks elsewhere, so it is opened from the main pet's focusable host
+        // window instead. macOS is left alone: showing and focusing that host would take
+        // the focus away from the program the user is working in.
+        if (!popupMenu(menu, onClose)) entry.menuOpen = false;
+      } else {
+        menu.popup({ window: win, callback: onClose });
+      }
     });
     win.webContents.on("did-finish-load", () => {
       if (win.isDestroyed()) return;

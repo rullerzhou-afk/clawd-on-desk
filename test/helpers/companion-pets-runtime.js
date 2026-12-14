@@ -11,7 +11,7 @@ const { fileURLToPath } = require("node:url");
 const { createCompanionPetRuntime } = require("../../src/companion-pet-runtime");
 const themeLoader = require("../../src/theme-loader");
 
-function fixture(t, { platform = "darwin", loader, scale = 1,
+function fixture(t, { platform = "darwin", loader, scale = 1, handsOverMenu = true, closesMenuOnHandOver = false,
   sizes = { S: { width: 200, height: 200 }, M: { width: 280, height: 280 }, L: { width: 360, height: 360 } } } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-companion-theme-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
@@ -23,7 +23,10 @@ function fixture(t, { platform = "darwin", loader, scale = 1,
     setInterval: (...args) => { const id = globalThis.setInterval(...args); intervals.started.push(id); return id; },
     clearInterval: id => { intervals.cleared.push(id); globalThis.clearInterval(id); },
   };
-  const wins = [], menus = [], popups = [], saved = [], hidden = [];
+  const wins = [], menus = [], saved = [], hidden = [];
+  // Every menu the runtime opens, with the callback that closes it. A menu opened from the
+  // companion window itself also records that window.
+  const popups = [];
   let management = 0;
   class Window extends EventEmitter {
     constructor(options) {
@@ -90,7 +93,18 @@ function fixture(t, { platform = "darwin", loader, scale = 1,
   screen.getCursorScreenPoint = () => ({ ...cursor });
   const main = { x: 920, y: 250, width: 280, height: 280 };
   const runtime = createCompanionPetRuntime({ BrowserWindow: Window, screen, ipcMain, platform, loader, timers, sizes,
-    Menu: { buildFromTemplate: items => ({ popup: options => { menus.push(items); popups.push(options); } }) },
+    Menu: { buildFromTemplate: items => Object.assign(items, {
+      popup: ({ window, callback }) => {
+        menus.push(items);
+        popups.push({ menu: items, onClose: callback, window });
+      },
+    }) },
+    popupMenu: (menu, onClose) => {
+      menus.push(menu);
+      popups.push({ menu, onClose });
+      if (closesMenuOnHandOver) onClose();
+      return handsOverMenu;
+    },
     getMainBounds: () => main, savePosition: (...args) => saved.push(args), t: key => key,
     hidePet: id => hidden.push(id), openManagement: () => { management++; } });
   t.after(() => runtime.dispose());
@@ -704,10 +718,10 @@ test("PR #1434 follow-up: closing the companion menu tells the page where the po
   Object.assign(f.cursor, { x: w.bounds.x + 100, y: w.bounds.y + 50 });
   w.webContents.emit("context-menu");
   assert.deepEqual(f.pointerMessages(w), []);
-  f.popups[0].callback();
+  f.popups[0].onClose();
   assert.deepEqual(f.pointerMessages(w), [{ x: 100 / 280, y: 50 / 280 }]);
   w.destroyed = true;
-  f.popups[0].callback();
+  f.popups[0].onClose();
   assert.equal(f.pointerMessages(w).length, 1);
 });
 
@@ -785,7 +799,7 @@ test("PR #1434 follow-up: the leave check stays quiet while the companion menu i
   assert.deepEqual(f.pointerMessages(f.w), [], "the open menu holds the mouse, so nothing is sent");
   assert.equal(f.mouseSwitches(f.w).length, 2, "the window still catches the mouse: the load and the hit report only");
 
-  f.popups.at(-1).callback();
+  f.popups.at(-1).onClose();
   assert.deepEqual(f.pointerMessages(f.w), [null], "the menu closing reports the pointer");
   t.mock.timers.tick(100);
   assert.deepEqual(f.pointerMessages(f.w), [null, null], "the check resumes once the menu is closed");
@@ -794,6 +808,87 @@ test("PR #1434 follow-up: the leave check stays quiet while the companion menu i
   assert.deepEqual(f.mouseSwitches(f.w).at(-1), ["setIgnoreMouseEvents", true, { forward: true }], "the page's report lets clicks through again");
   t.mock.timers.tick(300);
   assert.deepEqual(f.pointerMessages(f.w), [null, null], "and the check stops with it");
+});
+
+test("PR #1434 follow-up: a companion's context menu is handed to the injected popup function together with its close callback", t => {
+  const f = fixture(t, { platform: "win32" });
+  f.runtime.sync(f.catalog);
+  const w = f.wins[0];
+  w.webContents.emit("did-finish-load");
+  w.webContents.emit("context-menu");
+  assert.equal(f.popups.length, 1, "the menu is handed over once, not opened from the companion window");
+  assert.deepEqual(f.popups[0].menu.map(item => item.label), ["Snow", "companionManageInSettings", "companionHide"]);
+  assert.equal(typeof f.popups[0].onClose, "function");
+  f.popups[0].menu[1].click();
+  f.popups[0].menu[2].click();
+  assert.equal(f.managed(), 1);
+  assert.deepEqual(f.hidden, [f.pet.id]);
+});
+
+test("PR #1434 follow-up: a menu the popup function does not take leaves the leave check working on Windows", t => {
+  const f = heldPet(t, { platform: "win32", handsOverMenu: false });
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  f.cursorInside();
+  f.hit(true);
+  assert.equal(f.intervals.started.length, 1, "the check is running");
+  f.w.webContents.emit("context-menu");
+  assert.equal(f.popups.length, 1, "the menu was offered");
+  f.cursorOutside();
+  t.mock.timers.tick(100);
+  assert.deepEqual(f.pointerMessages(f.w), [null], "no menu holds the mouse, so the pointer leaving is reported");
+  f.hit(false);
+});
+
+test("PR #1434 follow-up: only Windows opens a companion's menu through the injected popup function; macOS and Linux open it from the companion window", t => {
+  for (const platform of ["win32", "darwin", "linux"]) {
+    const f = fixture(t, { platform });
+    f.runtime.sync(f.catalog);
+    const w = f.wins[0];
+    w.webContents.emit("did-finish-load");
+    w.webContents.emit("context-menu");
+    assert.equal(f.popups.length, 1, platform);
+    assert.equal(f.popups[0].window, platform === "win32" ? undefined : w, `${platform}: the window the menu is opened from`);
+    assert.deepEqual(f.popups[0].menu.map(item => item.label), ["Snow", "companionManageInSettings", "companionHide"], platform);
+    if (platform !== "win32") {
+      Object.assign(f.cursor, { x: w.bounds.x + 100, y: w.bounds.y + 50 });
+      f.popups[0].onClose();
+      assert.deepEqual(f.pointerMessages(w), [{ x: 100 / 280, y: 50 / 280 }], `${platform}: closing the window's menu reports the pointer`);
+    }
+  }
+});
+
+test("PR #1434 follow-up: on Windows a menu closed before the popup function returns is not left marked open, so the leave check keeps working", t => {
+  const f = heldPet(t, { platform: "win32", closesMenuOnHandOver: true });
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  f.cursorInside();
+  f.hit(true);
+  f.w.webContents.emit("context-menu");
+  assert.equal(f.popups.length, 1, "the menu was handed over");
+  f.cursorOutside();
+  t.mock.timers.tick(100);
+  assert.deepEqual(f.pointerMessages(f.w), [{ x: 10 / 280, y: 10 / 280 }, null],
+    "the close reports the pointer inside, then the leave check, still running, reports it leaving");
+  f.hit(false);
+});
+
+test("PR #1434 follow-up: on Windows a second context menu while one is open is not handed over, and the leave check waits for the first to close", t => {
+  const f = heldPet(t, { platform: "win32" });
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  f.cursorInside();
+  f.hit(true);
+  f.w.webContents.emit("context-menu");
+  f.w.webContents.emit("context-menu");
+  assert.equal(f.popups.length, 1, "only the first menu is handed over");
+  f.cursorOutside();
+  t.mock.timers.tick(100);
+  t.mock.timers.tick(100);
+  assert.deepEqual(f.pointerMessages(f.w), [], "the open menu keeps the mouse, so nothing is sent");
+
+  f.popups[0].onClose();
+  assert.deepEqual(f.pointerMessages(f.w), [null], "closing the menu reports the pointer");
+  t.mock.timers.tick(100);
+  assert.deepEqual(f.pointerMessages(f.w), [null, null], "the leave check resumes once the menu is closed");
+  f.hit(false);
 });
 
 test("PR #1434 follow-up: a hit report during the open menu is honoured, and the page and the window agree again once it is closed", t => {
@@ -806,7 +901,7 @@ test("PR #1434 follow-up: a hit report during the open menu is honoured, and the
   assert.deepEqual(f.mouseSwitches(f.w).at(-1), catching);
   assert.equal(f.intervals.started.length, 1, "the check is running");
   f.w.webContents.emit("context-menu");
-  const callback = f.popups.at(-1).callback;
+  const closeMenu = f.popups.at(-1).onClose;
 
   f.cursorOutside();
   f.hit(false);
@@ -815,7 +910,7 @@ test("PR #1434 follow-up: a hit report during the open menu is honoured, and the
   t.mock.timers.tick(300);
   assert.deepEqual(f.pointerMessages(f.w), [], "nothing is sent while nothing holds the mouse");
 
-  callback();
+  closeMenu();
   assert.deepEqual(f.pointerMessages(f.w), [null], "the menu closing reports the pointer");
   t.mock.timers.tick(300);
   assert.deepEqual(f.pointerMessages(f.w), [null], "the window still lets clicks through, so no check is running");
