@@ -5,13 +5,20 @@ const { pathToFileURL } = require("node:url");
 const themeLoader = require("./theme-loader");
 const { buildStateBindings, resolveVisualBinding } = require("./state-visual-resolver");
 const { buildDisplaySnapshot, findMatchingDisplay } = require("./work-area");
-const { getAssetRectScreen } = require("./hit-geometry");
+const { getAssetRectScreen, fitViewBoxIntoRect, resolveViewBox } = require("./hit-geometry");
+const { createHitboxRuntime, resolveHitBoxForSvg } = require("./state-hitbox-resolver");
 const { getProportionalPixelSize } = require("./size-utils");
 const { computeStableVisibleContentMargins, getRestClampMargins } = require("./visible-margins");
 
 const PAGE = path.join(__dirname, "companion-pet.html");
 const DRAG = "companion:drag";
+const HIT = "companion:hit";
+const POINTER = "companion:pointer";
 const DISPLAY_EVENTS = ["display-added", "display-removed", "display-metrics-changed"];
+// Windows does not reliably tell the page that the pointer left a window that catches the
+// mouse, so there, while a pet holds the mouse for its body, the main process checks the
+// cursor and sends its position once the cursor is outside the window.
+const LEAVE_CHECK_MS = 100;
 
 function resolvePixelSize(sizeKey, area, sizes) {
   if (typeof sizeKey === "string" && /^P:\d+(?:\.\d+)?$/.test(sizeKey)) {
@@ -70,7 +77,35 @@ function loadVisualTheme(id, variant, dark, loader) {
     if (id === "clawd") throw err;
     theme = loader.loadTheme("clawd", { appearance: opts.appearance });
   }
-  return { theme, bindings: buildStateBindings(theme), assets: loader.createThemeContext(theme) };
+  return { theme, bindings: buildStateBindings(theme), assets: loader.createThemeContext(theme),
+    hitBoxes: createHitboxRuntime(theme) };
+}
+
+// The body rectangle in window ratios, grown to whole pixels and kept inside the window.
+// The page draws the artwork with object-fit: contain into the asset rect, so the hit box is
+// mapped into the letterboxed rectangle; for a square window this equals getHitRectScreen.
+function bodyFor(themeData, key, file, size) {
+  const bounds = { ...size, x: 0, y: 0 };
+  const hitBox = resolveHitBoxForSvg(file, themeData.hitBoxes);
+  if (!hitBox) return null;
+  const artRect = getAssetRectScreen(themeData.theme, bounds, key, file);
+  const viewBox = resolveViewBox(themeData.theme, key, file);
+  if (!artRect || !viewBox) return null;
+  const drawn = fitViewBoxIntoRect(artRect, viewBox);
+  const scale = drawn.w / viewBox.width;
+  const hit = {
+    left: drawn.x + (hitBox.x - viewBox.x) * scale,
+    top: drawn.y + (hitBox.y - viewBox.y) * scale,
+    right: drawn.x + (hitBox.x - viewBox.x + hitBox.w) * scale,
+    bottom: drawn.y + (hitBox.y - viewBox.y + hitBox.h) * scale,
+  };
+  if (![hit.left, hit.top, hit.right, hit.bottom].every(Number.isFinite)) return null;
+  const left = Math.max(0, Math.floor(hit.left));
+  const top = Math.max(0, Math.floor(hit.top));
+  const right = Math.min(size.width, Math.ceil(hit.right));
+  const bottom = Math.min(size.height, Math.ceil(hit.bottom));
+  if (right <= left || bottom <= top) return null;
+  return { left: left / size.width, top: top / size.height, right: right / size.width, bottom: bottom / size.height };
 }
 
 function visualFor(themeData, state, lowPower, size) {
@@ -87,21 +122,27 @@ function visualFor(themeData, state, lowPower, size) {
   // Idle companion pets never run a theme's eye-tracking script.
   const object = scripted && state !== "idle" && !paused;
   const rect = getAssetRectScreen(theme, { ...size, x: 0, y: 0 }, key, file);
+  const body = bodyFor(themeData, key, file, size);
   return {
     url: pathToFileURL(assets.resolveAssetPath(file)).href, object, paused,
     width: rect.w / size.width, height: rect.h / size.height,
     left: rect.x / size.width, top: rect.y / size.height,
+    ...(body ? { body } : {}),
   };
 }
 
 function createCompanionPetRuntime({
   BrowserWindow, ipcMain, screen, Menu, sizes, getMainBounds, savePosition, hidePet, openManagement, t,
-  loader = themeLoader, platform = process.platform,
+  loader = themeLoader, platform = process.platform, timers = globalThis,
 }) {
   const entries = new Map();
   let last = null;
   let observing = false;
   let disposed = false;
+  // Electron forwards mouse moves of an ignored window only on macOS and Windows.
+  const forwardsMouse = platform === "darwin" || platform === "win32";
+  // Only Windows was seen to drop the page's mouseleave once the window catches the mouse.
+  const watchesLeave = platform === "win32";
 
   function clampOptions(entry, allowEdgePinning = !!last?.options?.allowEdgePinning) {
     return { allowEdgePinning, theme: entry?.themeData?.theme || null };
@@ -133,7 +174,39 @@ function createCompanionPetRuntime({
       const area = screen.getDisplayMatching(b).workArea;
       const size = resolvePixelSize(entry.pet.size, area, sizes);
       entry.win.setBounds(clamp({ ...b, ...size }, area, clampOptions(entry)));
+      refreshVisualIfResized(entry);
+      sendPointer(entry);
     }
+  }
+
+  function setIgnoringMouse(entry, ignore, force = false) {
+    if (!force && entry.ignoringMouse === ignore) return;
+    entry.ignoringMouse = ignore;
+    if (!entry.win.isDestroyed()) entry.win.setIgnoreMouseEvents(ignore, { forward: true });
+    updateLeaveWatch(entry);
+  }
+
+  function updateLeaveWatch(entry) {
+    const watch = watchesLeave && !entry.ignoringMouse && !!entry.visual?.body && !entry.win.isDestroyed();
+    if (watch === !!entry.leaveTimer) return;
+    if (!watch) {
+      timers.clearInterval(entry.leaveTimer);
+      entry.leaveTimer = null;
+      return;
+    }
+    entry.leaveTimer = timers.setInterval(() => {
+      // A drag or an open menu holds the mouse until it ends, and each sends the pointer itself.
+      if (entry.drag || entry.menuOpen || entry.win.isDestroyed()) return;
+      if (!pointerInWindow(entry.win)) sendPointer(entry);
+    }, LEAVE_CHECK_MS);
+  }
+
+  function hit(event, inside) {
+    const entry = [...entries.values()].find(item => item.win.webContents === event.sender);
+    if (!entry || event.senderFrame !== event.sender.mainFrame || !forwardsMouse) return;
+    // Dropping the mouse mid-drag would strand the pointer capture and lose the release.
+    if (entry.drag && !inside) return;
+    setIgnoringMouse(entry, !inside);
   }
 
   function drag(event, phase, point) {
@@ -144,7 +217,12 @@ function createCompanionPetRuntime({
       entry.drag = { point, bounds: entry.win.getBounds() };
       return;
     }
-    if (!entry.drag || (phase !== "move" && phase !== "end")) return;
+    // A release whose press never arrived still ends whatever the page thinks is dragging.
+    if (!entry.drag) {
+      if (phase === "end") sendPointer(entry);
+      return;
+    }
+    if (phase !== "move" && phase !== "end") return;
     const start = entry.drag;
     const b = {
       ...start.bounds,
@@ -159,6 +237,8 @@ function createCompanionPetRuntime({
     const display = screen.getDisplayMatching(b);
     const saved = clamp(b, display.workArea, clampOptions(entry));
     entry.win.setBounds(saved);
+    refreshVisualIfResized(entry);
+    sendPointer(entry);
     try {
       savePosition(entry.pet.id, { x: saved.x, y: saved.y, positionSaved: true, positionDisplay: buildDisplaySnapshot(display) });
     } catch (err) {
@@ -171,11 +251,44 @@ function createCompanionPetRuntime({
     observing = active;
     const method = active ? "on" : "removeListener";
     ipcMain[method](DRAG, drag);
+    ipcMain[method](HIT, hit);
     for (const event of DISPLAY_EVENTS) screen[method](event, reclamp);
   }
 
+  function pointerInWindow(win) {
+    const b = win.getBounds();
+    const p = screen.getCursorScreenPoint();
+    if (p.x < b.x || p.y < b.y || p.x >= b.x + b.width || p.y >= b.y + b.height) return null;
+    return { x: (p.x - b.x) / b.width, y: (p.y - b.y) / b.height };
+  }
+
   function send(entry) {
-    if (entry.ready && entry.visual) entry.win.webContents.send("companion:visual", entry.visual);
+    if (entry.ready && entry.visual) entry.win.webContents.send("companion:visual", { ...entry.visual, pointer: pointerInWindow(entry.win) });
+  }
+
+  // The page judges the pointer against the window as it last heard of it, so tell it again
+  // whenever the window moved or resized without the pointer moving.
+  function sendPointer(entry) {
+    if (entry.ready && !entry.win.isDestroyed()) entry.win.webContents.send(POINTER, pointerInWindow(entry.win));
+  }
+
+  function refreshVisual(entry) {
+    const bounds = entry.win.getBounds();
+    entry.visual = visualFor(entry.themeData, entry.state, entry.lowPower, bounds);
+    // Without click-through (Linux) the whole window stays draggable, so the page must not
+    // treat anything as transparent.
+    if (entry.visual && !forwardsMouse) delete entry.visual.body;
+    entry.visualSize = { width: bounds.width, height: bounds.height };
+    updateLeaveWatch(entry);
+  }
+
+  // The body rectangle is in window ratios, so a new size means a new rectangle.
+  function refreshVisualIfResized(entry) {
+    if (!entry.visualSize) return;
+    const bounds = entry.win.getBounds();
+    if (bounds.width === entry.visualSize.width && bounds.height === entry.visualSize.height) return;
+    refreshVisual(entry);
+    send(entry);
   }
 
   function open(pet, options) {
@@ -187,11 +300,13 @@ function createCompanionPetRuntime({
       webPreferences: { sandbox: true, nodeIntegration: false, contextIsolation: true,
         preload: path.join(__dirname, "preload-companion-pet.js") },
     });
-    const entry = { win, pet, ready: false, top: !!options.alwaysOnTop };
+    const entry = { win, pet, ready: false, top: !!options.alwaysOnTop, ignoringMouse: true };
     entries.set(pet.id, entry);
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("will-navigate", event => event.preventDefault());
     win.webContents.on("context-menu", () => {
+      // The window keeps the mouse while its menu is open, so the leave check must not cut in.
+      entry.menuOpen = true;
       Menu.buildFromTemplate([
         { label: entry.pet.name, enabled: false },
         { label: t("companionManageInSettings"), click: () => openManagement() },
@@ -199,15 +314,24 @@ function createCompanionPetRuntime({
           try { hidePet(pet.id); }
           catch (err) { console.warn("Could not hide companion:", err.message); }
         } },
-      ]).popup({ window: win });
+      ]).popup({ window: win, callback: () => {
+        entry.menuOpen = false;
+        sendPointer(entry);
+      } });
     });
     win.webContents.on("did-finish-load", () => {
       if (win.isDestroyed()) return;
       entry.ready = true;
+      // The window is mostly transparent: let clicks there reach the apps behind it until
+      // the page reports that the pointer is on the body. Linux keeps catching the whole window.
+      // A reloaded page starts from "outside", so the native state is forced to match the cache.
+      if (forwardsMouse) setIgnoringMouse(entry, true, true);
       send(entry);
       win.showInactive();
     });
     win.on("closed", () => {
+      timers.clearInterval(entry.leaveTimer);
+      entry.leaveTimer = null;
       if (entries.get(pet.id) === entry) entries.delete(pet.id);
       if (!entries.size) observe(false);
     });
@@ -234,10 +358,13 @@ function createCompanionPetRuntime({
         const b = entry.win.getBounds();
         const area = screen.getDisplayMatching(b).workArea;
         entry.win.setBounds(clamp({ ...b, ...resolvePixelSize(pet.size, area, sizes) }, area, clampOptions(entry, allowEdgePinning)));
-        entry.state = null;
+        refreshVisualIfResized(entry);
+        sendPointer(entry);
       } else if (prevEdgePinning && !allowEdgePinning) {
         const b = entry.win.getBounds();
         entry.win.setBounds(clamp(b, screen.getDisplayMatching(b).workArea, clampOptions(entry, false)));
+        refreshVisualIfResized(entry);
+        sendPointer(entry);
       }
       entry.pet = pet;
       if (entry.top !== !!options.alwaysOnTop) {
@@ -255,7 +382,7 @@ function createCompanionPetRuntime({
       if (entry.state !== next || entry.lowPower !== !!options.lowPowerIdleMode) {
         entry.state = next;
         entry.lowPower = !!options.lowPowerIdleMode;
-        entry.visual = visualFor(entry.themeData, next, entry.lowPower, entry.win.getBounds());
+        refreshVisual(entry);
         send(entry);
       }
     }
