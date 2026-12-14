@@ -152,3 +152,102 @@ test("active-only settings effect refreshes pet after mirror update, without lif
   assert.deepEqual(calls, ["mirror", "snapshot"]);
   router.dispose();
 });
+
+const submitOpts = {
+  agentId: "codex", codexOriginator: "Codex Desktop", codexClientEphemeral: true,
+  hookSource: "codex-official", profileId: "local",
+};
+
+function interruptedHarness(t) {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
+  const { api, ctx } = harness(t, { sessionHudHideCompletedCodexEphemeral: true });
+  function submit(id = sid) {
+    api.updateSession(id, "thinking", "UserPromptSubmit", submitOpts);
+  }
+  function interrupt(id = sid) {
+    api.updateSession(id, "idle", "Interrupt", submitOpts);
+  }
+  const snapshot = () => api.getLastSessionSnapshot();
+  return { api, ctx, submit, interrupt, snapshot };
+}
+
+test("a collapsed Codex submit stays off the HUD through Interrupt and SessionEnd", t => {
+  const { api, submit, interrupt, snapshot } = interruptedHarness(t);
+  submit();
+  assert.equal(snapshot().hudTotalNonIdle, 0);
+  t.mock.timers.tick(400);
+  interrupt();
+  assert.equal(snapshot().hudTotalNonIdle, 0);
+  assert.equal(snapshot().sessions[0].lastEvent.rawEvent, "Interrupt");
+  assert.equal(api.sessions.get(sid).state, "idle");
+  assert.ok(api.getPetPresentationSessions(api.sessions).has(sid));
+  t.mock.timers.tick(1500);
+  api.emitSessionSnapshot();
+  assert.equal(snapshot().hudTotalNonIdle, 0);
+  api.updateSession(sid, "idle", "SessionEnd", submitOpts);
+  assert.equal(snapshot().sessions.length, 0);
+  t.mock.timers.tick(3000);
+  assert.equal(snapshot().sessions.length, 0);
+});
+
+test("interrupted rows reappear at independent deadlines without another hook", t => {
+  const second = "codex:bbbbbbbb-1111-4111-8111-111111111111";
+  const { submit, interrupt, snapshot } = interruptedHarness(t);
+  submit();
+  interrupt();
+  t.mock.timers.tick(500);
+  submit(second);
+  interrupt(second);
+  t.mock.timers.tick(1699);
+  assert.equal(snapshot().hudTotalNonIdle, 0);
+  t.mock.timers.tick(1);
+  assert.equal(snapshot().hudTotalNonIdle, 1);
+  t.mock.timers.tick(500);
+  assert.equal(snapshot().hudTotalNonIdle, 2);
+});
+
+test("pending approvals and preference changes immediately end the HUD grace", t => {
+  const { api, ctx, submit, interrupt, snapshot } = interruptedHarness(t);
+  submit();
+  interrupt();
+  assert.equal(snapshot().hudTotalNonIdle, 0);
+  ctx.pendingPermissions.push({ sessionId: sid });
+  api.emitSessionSnapshot();
+  assert.equal(snapshot().hudTotalNonIdle, 1);
+  ctx.pendingPermissions.length = 0;
+  api.emitSessionSnapshot();
+  assert.equal(snapshot().hudTotalNonIdle, 1);
+  api.updateSession(sid, "idle", "SessionEnd", submitOpts);
+  submit();
+  interrupt();
+  assert.equal(snapshot().hudTotalNonIdle, 0);
+  ctx.sessionHudHideActiveCodexEphemeral = false;
+  api.emitSessionSnapshot();
+  assert.equal(snapshot().hudTotalNonIdle, 1);
+});
+
+test("only a previously collapsed, unnamed, local submit-only turn gets a grace period", t => {
+  const { submit, snapshot } = interruptedHarness(t);
+  submit();
+  const previousHudSessions = snapshot().sessions;
+  const options = { previousHudSessions, sessionHudHideActiveCodexEphemeral: true, sessionHudHideCompletedCodexEphemeral: true };
+  const first = { event: "UserPromptSubmit", state: "thinking", at: Date.now() };
+  const last = { event: "Interrupt", state: "idle", at: Date.now() };
+  const row = temporary({ state: "idle", recentEvents: [first, last] });
+  const hidden = (changes, prefs) => buildSessionSnapshotEntry(sid, { ...row, ...changes }, {}, { ...options, ...prefs }).hudHiddenByPreference;
+  assert.equal(hidden(), true);
+  for (const extra of [
+    { sessionTitle: "named" }, { transcriptPath: "/foo" }, { codexClientEphemeral: false },
+    { host: "remote" }, { profileId: "other" }, { codexSource: "cli" }, { agentId: "claude-code" },
+    { requiresCompletionAck: true }, { recentEvents: [last] }, { subagentId: "child" },
+    { recentEvents: [first, { event: "PreToolUse" }, last] },
+    { recentEvents: [first, { ...last, event: "ApiError" }] },
+    { recentEvents: [first, { ...last, at: first.at + 1 }] },
+  ]) assert.equal(hidden(extra), false, JSON.stringify(extra));
+  for (const prefs of [
+    { previousHudSessions: [] }, { sessionHudHideCompletedCodexEphemeral: false },
+    { previousHudSessions: [{ ...previousHudSessions[0], hudHiddenByPreference: false }] },
+    { getSessionPresentation: () => ({ pendingAttention: true }) },
+    { getSessionPresentation: () => ({ activeSubagentCount: 1 }) },
+  ]) assert.equal(hidden({}, prefs), false);
+});

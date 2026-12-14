@@ -37,6 +37,7 @@ const {
   isDoneEvent,
   normalizeTitle,
   shouldAutoClearDetachedSession: shouldAutoClearDetachedSessionWithDeps,
+  HUD_INTERRUPT_GRACE_MS,
   buildSessionSnapshot: buildSessionSnapshotFromSessions,
   getActiveSessionAliasKeys: getActiveSessionAliasKeysFromSessions,
   sessionSnapshotSignature,
@@ -409,6 +410,8 @@ const CLAUDE_ELICITATION_COMPLETION_PROBE_MAX_MS = 5 * 60 * 1000;
 const CLAUDE_ELICITATION_COMPLETION_TOOLS = new Set(["AskUserQuestion"]);
 let lastSessionSnapshotSignature = null;
 let lastSessionSnapshot = null;
+let hudInterruptTimer = null;
+let hudInterruptDeadline = Infinity;
 let startupRecoveryActive = false;
 let startupRecoveryTimer = null;
 const STARTUP_RECOVERY_MAX_MS = 300000;
@@ -1476,6 +1479,7 @@ function buildSessionSnapshot() {
   const hudPendingAttentionIds = getHudPendingAttentionIds();
   const projected = projectPendingAttention(pendingAttentionIds);
   return buildSessionSnapshotFromSessions(sessions, {
+    previousHudSessions: lastSessionSnapshot?.sessions,
     getSessionPresentation: (id) => ({
       effectiveState: projected.get(id)?.state,
       activeSubagentCount: sessions.get(id)?.agentId === "qoder"
@@ -1515,12 +1519,36 @@ function broadcastSessionSnapshot(snapshot) {
   try { ctx.broadcastSessionSnapshot(snapshot); } catch {}
 }
 
+// One timer for all held rows. If SessionEnd never comes, recompute the HUD
+// at the earliest deadline even when no other hook arrives. No lifecycle or
+// pet-state transition is needed.
+function scheduleHudInterruptExpiry(snapshot) {
+  let next = Infinity;
+  for (const entry of snapshot.sessions) {
+    if (entry.hudHiddenByPreference && entry.state === "idle" && entry.lastEvent?.rawEvent === "Interrupt") {
+      next = Math.min(next, entry.lastEvent.at + HUD_INTERRUPT_GRACE_MS);
+    }
+  }
+  if (next === hudInterruptDeadline) return;
+  if (hudInterruptTimer !== null) clearTimeout(hudInterruptTimer);
+  hudInterruptTimer = null;
+  hudInterruptDeadline = next;
+  if (!Number.isFinite(next)) return;
+  hudInterruptTimer = setTimeout(() => {
+    hudInterruptTimer = null;
+    hudInterruptDeadline = Infinity;
+    emitSessionSnapshot();
+  }, Math.max(1, next - Date.now()));
+  hudInterruptTimer.unref?.();
+}
+
 function emitSessionSnapshot(options = {}) {
   const force = !!options.force;
   const snapshot = buildSessionSnapshot();
   const signature = sessionSnapshotSignature(snapshot);
   const changed = force || signature !== lastSessionSnapshotSignature;
   lastSessionSnapshot = snapshot;
+  scheduleHudInterruptExpiry(snapshot);
   if (changed) {
     lastSessionSnapshotSignature = signature;
     broadcastSessionSnapshot(snapshot);
@@ -4968,6 +4996,9 @@ function cleanup() {
   kimiPermissionSuspectTimers.clear();
   kimiPermissionGateLedgers.clear();
   for (const id of [...codexExitProbes.keys()]) clearCodexExitProbe(id);
+  if (hudInterruptTimer !== null) clearTimeout(hudInterruptTimer);
+  hudInterruptTimer = null;
+  hudInterruptDeadline = Infinity;
   stopStaleCleanup();
 }
 
