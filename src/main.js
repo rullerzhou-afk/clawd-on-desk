@@ -2200,6 +2200,8 @@ const topmostRuntime = createTopmostRuntime({
   // pet-window-runtime's single ignore-mouse writer instead of this module
   // calling hitWin.setIgnoreMouseEvents() directly.
   setImeEditingPetDodge: (value) => petWindowRuntime.setImeEditingPetDodge(value),
+  // companionPets is only set once the companion pets start, so it is read when a replay runs.
+  getCompanionPetWindows: () => companionPets?.windows() || [],
 });
 const {
   reassertWinTopmost,
@@ -4941,6 +4943,10 @@ function startCompanionPets() {
       openManagement: () => settingsWindowRuntime.open({ tab: "companions" }), t,
       // _menu is created further down at module level, so it is read when a menu is opened.
       popupMenu: (menu, onClose) => _menu.popupMenuFromOwner(menu, onClose),
+      // macOS only: a shown companion gets its window level, and a moved or resized one is
+      // checked against the text-input bubbles. Read when called, like the menu above.
+      onShown: win => topmostRuntime.refreshCompanionPet(win),
+      onGeometryChanged: () => topmostRuntime.syncCompanionDodges(),
     }),
     getFacts: () => ({ sessions: _state.getCompanionPresentationSessions(), pendingPermissions,
       isNotificationEnabled: id => _runtimeAgentGate.isAgentNotificationHookEnabled(id),

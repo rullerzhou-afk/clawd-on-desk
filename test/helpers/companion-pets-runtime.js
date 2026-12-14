@@ -12,7 +12,8 @@ const { createCompanionPetRuntime } = require("../../src/companion-pet-runtime")
 const themeLoader = require("../../src/theme-loader");
 
 function fixture(t, { platform = "darwin", loader, scale = 1, handsOverMenu = true, closesMenuOnHandOver = false,
-  sizes = { S: { width: 200, height: 200 }, M: { width: 280, height: 280 }, L: { width: 360, height: 360 } } } = {}) {
+  sizes = { S: { width: 200, height: 200 }, M: { width: 280, height: 280 }, L: { width: 360, height: 360 } },
+  onShown, onGeometryChanged } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-companion-theme-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   themeLoader.init(path.join(__dirname, "../../src"), directory);
@@ -81,9 +82,13 @@ function fixture(t, { platform = "darwin", loader, scale = 1, handsOverMenu = tr
     }
     setTitle(value) { this.title = value; }
     setAlwaysOnTop(value) { this.top = value; }
+    setOpacity(value) { this.opacity = value; this.calls.push(["setOpacity", value]); }
     setIgnoreMouseEvents(ignore, options) { this.calls.push(["setIgnoreMouseEvents", ignore, options]); }
     showInactive() { this.visible = true; this.calls.push(["showInactive"]); }
   }
+  // Every window the runtime reported as shown, and how many times it reported a geometry change,
+  // each with the messages the page had received by then.
+  const shown = [], geometry = [];
   const screen = new EventEmitter(), ipcMain = new EventEmitter();
   const displays = [0, 1200].map((x, i) => ({ id: i, bounds: { x, y: 0, width: 1200, height: 900 },
     workArea: { x, y: 0, width: 1200, height: 850 }, scaleFactor: 1 }));
@@ -106,14 +111,17 @@ function fixture(t, { platform = "darwin", loader, scale = 1, handsOverMenu = tr
       return handsOverMenu;
     },
     getMainBounds: () => main, savePosition: (...args) => saved.push(args), t: key => key,
-    hidePet: id => hidden.push(id), openManagement: () => { management++; } });
+    hidePet: id => hidden.push(id), openManagement: () => { management++; },
+    onShown: win => { shown.push(win); onShown?.(win); },
+    onGeometryChanged: () => { geometry.push(wins.map(w => [...w.messages])); onGeometryChanged?.(); } });
   t.after(() => runtime.dispose());
   const pet = { id: "00112233", visible: true, name: "Snow", size: "M", theme: "clawd", variant: "default" };
   const catalog = { enabled: true, pets: [pet], assignments: {} };
   const mouseSwitches = win => win.calls.filter(call => call[0] === "setIgnoreMouseEvents");
   const pointerMessages = win => win.sent.filter(call => call[0] === "companion:pointer").map(call => call[1]);
   return { runtime, wins, screen, ipcMain, directory, catalog, pet, main, menus, popups, saved, hidden, managed: () => management,
-    displays, cursor, mouseSwitches, pointerMessages, intervals };
+    displays, cursor, mouseSwitches, pointerMessages, intervals, shown, geometry,
+    opacityWrites: win => win.calls.filter(call => call[0] === "setOpacity").map(call => call[1]) };
 }
 
 test("companion windows exist only for visible pets and use a single sandboxed, non-focusing surface per pet", t => {
@@ -996,6 +1004,277 @@ test("PR #1434 follow-up: the leave check follows the body rectangle while a pet
   vanishes.cursorOutside();
   t.mock.timers.tick(300);
   assert.deepEqual(vanishes.pointerMessages(vanishes.w), [], "nothing is sent for a window that is all body");
+});
+
+const FADE_OPACITY = require("../../src/topmost-runtime").IME_EDIT_PET_FADE_OPACITY;
+
+test("PR #1434 follow-up: the companion catalog hands out the shown windows of its window runtime, and none without one", t => {
+  const { createCompanionPets } = require("../../src/companion-pets");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-companion-store-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let catalog = { enabled: false, pets: [], assignments: {} };
+  const listed = [{ win: "window" }];
+  let runtime = null;
+  const pets = createCompanionPets({
+    store: { snapshot: () => catalog, update: () => catalog },
+    createWindows: () => (runtime = { windows: () => listed, sync() {}, dispose() {} }),
+    getFacts: () => ({ sessions: [] }), getWindowOptions: () => ({}), refreshMain() {}, changed() {},
+    knownAgent: () => true, knownTheme: () => true,
+  });
+  t.after(() => pets.dispose());
+  assert.deepEqual(pets.windows(), []);
+  catalog = { ...catalog, enabled: true, pets: [{ id: "00112233", visible: true, theme: "clawd", variant: "default" }] };
+  pets.sync();
+  assert.ok(runtime, "the window runtime exists once a pet is shown");
+  assert.deepEqual(pets.windows(), listed);
+});
+
+test("PR #1434 follow-up: on macOS a companion is reported as shown right after it is shown, on Windows and Linux never", t => {
+  for (const platform of ["darwin", "win32", "linux"]) {
+    const seen = [];
+    const f = fixture(t, { platform, onShown: win => seen.push(win.visible) });
+    f.runtime.sync(f.catalog);
+    const w = f.wins[0];
+    assert.deepEqual(f.shown, [], `${platform}: not before the page has loaded`);
+    w.webContents.emit("did-finish-load");
+    assert.deepEqual(f.shown, platform === "darwin" ? [w] : [], platform);
+    assert.deepEqual(seen, platform === "darwin" ? [true] : [], `${platform}: reported once the window is visible`);
+  }
+});
+
+test("PR #1434 follow-up: when a companion is reported as shown, windows() already lists it", t => {
+  for (const platform of ["darwin", "win32", "linux"]) {
+    const listed = [];
+    const f = fixture(t, { platform, onShown: () => listed.push(f.runtime.windows().map(companion => companion.win)) });
+    f.runtime.sync(f.catalog);
+    const w = f.wins[0];
+    w.webContents.emit("did-finish-load");
+    assert.deepEqual(listed, platform === "darwin" ? [[w]] : [], platform);
+  }
+});
+
+test("PR #1434 follow-up: windows() lists only companions that are shown and not destroyed, with their live window", t => {
+  const f = fixture(t);
+  f.runtime.sync(f.catalog);
+  const w = f.wins[0];
+  assert.deepEqual(f.runtime.windows(), [], "still loading");
+  w.webContents.emit("did-finish-load");
+  assert.equal(f.runtime.windows().length, 1);
+  assert.equal(f.runtime.windows()[0].win, w);
+  f.runtime.sync({ ...f.catalog, enabled: false });
+  assert.deepEqual(f.runtime.windows(), [], "destroyed with the last pet");
+});
+
+test("PR #1434 follow-up: getBodyRect scales the body ratios to the window on screen, is null without a visual and the whole window without a body", t => {
+  const f = fixture(t);
+  f.runtime.sync(f.catalog);
+  const w = f.wins[0];
+  w.webContents.emit("did-finish-load");
+  const body = w.messages.at(-1).body;
+  const expected = b => ({ x: b.x + body.left * b.width, y: b.y + body.top * b.height,
+    width: (body.right - body.left) * b.width, height: (body.bottom - body.top) * b.height });
+  assert.deepEqual(f.runtime.windows()[0].getBodyRect(), expected(w.bounds));
+  f.ipcMain.emit("companion:drag", { sender: w.webContents, senderFrame: w.webContents.mainFrame }, "start", { x: 10, y: 10 });
+  f.ipcMain.emit("companion:drag", { sender: w.webContents, senderFrame: w.webContents.mainFrame }, "end", { x: 110, y: 60 });
+  assert.deepEqual(f.runtime.windows()[0].getBodyRect(), expected(w.bounds), "follows the window");
+
+  const withoutBody = fixture(t, { loader: { ...themeLoader, loadTheme: (id, opts) => ({ ...themeLoader.loadTheme(id, opts), hitBoxes: {} }) } });
+  withoutBody.runtime.sync(withoutBody.catalog);
+  withoutBody.wins[0].webContents.emit("did-finish-load");
+  assert.deepEqual(withoutBody.runtime.windows()[0].getBodyRect(), withoutBody.wins[0].bounds, "the whole window takes the mouse");
+
+  const withoutVisual = fixture(t, { loader: { ...themeLoader, loadTheme: (id, opts) => ({ ...themeLoader.loadTheme(id, opts), states: {}, _stateBindings: {} }) } });
+  withoutVisual.runtime.sync(withoutVisual.catalog);
+  withoutVisual.wins[0].webContents.emit("did-finish-load");
+  assert.equal(withoutVisual.wins[0].messages.at(-1), undefined, "no visual was sent");
+  assert.equal(withoutVisual.runtime.windows()[0].getBodyRect(), null);
+});
+
+test("PR #1434 follow-up: a geometry change is reported once per drag move, once after the release and once after a reclamp", t => {
+  const f = fixture(t);
+  f.runtime.sync(f.catalog);
+  const w = f.wins[0];
+  w.webContents.emit("did-finish-load");
+  f.geometry.length = 0;
+  const event = { sender: w.webContents, senderFrame: w.webContents.mainFrame };
+  const drag = (phase, x, y) => f.ipcMain.emit("companion:drag", event, phase, { x, y });
+
+  drag("start", 10, 10);
+  drag("move", 20, 20);
+  drag("move", 30, 30);
+  drag("move", 40, 40);
+  assert.equal(f.geometry.length, 3, "every move, but not the press");
+  drag("end", 40, 40);
+  assert.equal(f.geometry.length, 4, "the release");
+  f.displays[0].workArea.height = 500;
+  f.screen.emit("display-metrics-changed");
+  assert.equal(f.geometry.length, 5, "the reclamp");
+  f.runtime.sync(f.catalog);
+  assert.equal(f.geometry.length, 5, "a round that changes nothing");
+});
+
+test("PR #1434 follow-up: a round that changes the size and the theme reports one geometry change, after the new visual", t => {
+  const f = fixture(t);
+  f.runtime.sync(f.catalog);
+  const w = f.wins[0];
+  w.webContents.emit("did-finish-load");
+  const before = w.messages.length;
+  f.geometry.length = 0;
+
+  f.runtime.sync({ ...f.catalog, pets: [{ ...f.pet, size: "L", theme: "cloudling" }] });
+
+  assert.deepEqual([w.bounds.width, w.bounds.height], [360, 360]);
+  assert.equal(f.geometry.length, 1);
+  // The size change sends the old theme at the new size first; the theme change sends the final visual.
+  assert.equal(w.messages.length, before + 2);
+  assert.match(w.messages.at(-1).url, /cloudling-idle/);
+  assert.deepEqual(f.geometry[0][0].at(-1), w.messages.at(-1), "reported after the last visual of the round");
+});
+
+test("PR #1434 follow-up: the dodge fallback fades a companion and lets clicks through; a later hit report does not take the mouse back, and switching it off restores the last report", t => {
+  const f = fixture(t);
+  f.runtime.sync(f.catalog);
+  const w = f.wins[0];
+  w.webContents.emit("did-finish-load");
+  const hit = inside => f.ipcMain.emit("companion:hit", { sender: w.webContents, senderFrame: w.webContents.mainFrame }, inside);
+  const catching = ["setIgnoreMouseEvents", false, { forward: true }];
+  const ignoring = ["setIgnoreMouseEvents", true, { forward: true }];
+  hit(true);
+  assert.deepEqual(f.mouseSwitches(w).at(-1), catching);
+  const companion = f.runtime.windows()[0];
+
+  companion.setDodgeFallback(true);
+  assert.deepEqual(f.opacityWrites(w), [FADE_OPACITY]);
+  assert.deepEqual(f.mouseSwitches(w).at(-1), ignoring, "clicks go through to the bubble");
+  hit(true);
+  assert.equal(f.mouseSwitches(w).length, 3, "the page still says the pointer is on the body, to no effect");
+  assert.equal(f.opacityWrites(w).length, 1);
+
+  companion.setDodgeFallback(false);
+  assert.deepEqual(f.opacityWrites(w), [FADE_OPACITY, 1]);
+  assert.deepEqual(f.mouseSwitches(w).at(-1), catching, "back to catching the mouse without waiting for the page");
+});
+
+test("PR #1434 follow-up: a fallback switched on during a drag keeps the mouse until the release, and a hit report during the drag changes nothing", t => {
+  const f = fixture(t);
+  f.runtime.sync(f.catalog);
+  const w = f.wins[0];
+  w.webContents.emit("did-finish-load");
+  const event = { sender: w.webContents, senderFrame: w.webContents.mainFrame };
+  const hit = inside => f.ipcMain.emit("companion:hit", event, inside);
+  const drag = (phase, x, y) => f.ipcMain.emit("companion:drag", event, phase, { x, y });
+  hit(true);
+  const switches = f.mouseSwitches(w).length;
+  const pointerMessages = f.pointerMessages(w).length;
+
+  drag("start", 10, 10);
+  f.runtime.windows()[0].setDodgeFallback(true);
+  assert.deepEqual(f.opacityWrites(w), [FADE_OPACITY], "the pet fades at once");
+  assert.equal(f.mouseSwitches(w).length, switches, "the window keeps the mouse");
+  drag("move", 60, 60);
+  assert.deepEqual([w.bounds.x, w.bounds.y], [f.main.x - 280 - 8 + 50, f.main.y + 50], "the drag goes on");
+  hit(true);
+  assert.equal(f.mouseSwitches(w).length, switches, "a report during the drag does not switch either");
+
+  drag("end", 60, 60);
+  assert.deepEqual(f.mouseSwitches(w).at(-1), ["setIgnoreMouseEvents", true, { forward: true }], "released, the clicks go through");
+  assert.equal(f.pointerMessages(w).length, pointerMessages + 1, "the page still hears where the pointer is");
+});
+
+test("PR #1434 follow-up: a fallback switched off while the page says the pointer is off the body keeps the window ignoring the mouse", t => {
+  const f = fixture(t);
+  f.runtime.sync(f.catalog);
+  const w = f.wins[0];
+  w.webContents.emit("did-finish-load");
+  const companion = f.runtime.windows()[0];
+
+  companion.setDodgeFallback(true);
+  companion.setDodgeFallback(false);
+
+  assert.deepEqual(f.opacityWrites(w), [FADE_OPACITY, 1]);
+  assert.deepEqual(f.mouseSwitches(w), [["setIgnoreMouseEvents", true, { forward: true }]], "only the write from loading");
+});
+
+test("PR #1434 follow-up: a native mouse switch that throws is not taken as done, so the next report of the same value writes it again", t => {
+  const f = fixture(t);
+  f.runtime.sync(f.catalog);
+  const w = f.wins[0];
+  w.webContents.emit("did-finish-load");
+  const hit = inside => f.ipcMain.emit("companion:hit", { sender: w.webContents, senderFrame: w.webContents.mainFrame }, inside);
+  const catching = ["setIgnoreMouseEvents", false, { forward: true }];
+  const ignoring = ["setIgnoreMouseEvents", true, { forward: true }];
+  const setIgnoreMouseEvents = w.setIgnoreMouseEvents.bind(w);
+  let failures = 1;
+  w.setIgnoreMouseEvents = (ignore, options) => {
+    if (failures-- > 0) throw new Error("the native call failed");
+    setIgnoreMouseEvents(ignore, options);
+  };
+
+  assert.throws(() => hit(true), /the native call failed/);
+  hit(true);
+  assert.deepEqual(f.mouseSwitches(w), [ignoring, catching], "the same report is written again instead of being skipped as unchanged");
+
+  w.setIgnoreMouseEvents = setIgnoreMouseEvents;
+  hit(true);
+  assert.equal(f.mouseSwitches(w).length, 2, "a write that worked is not repeated");
+});
+
+test("PR #1434 follow-up: on Linux a drag release and switching the dodge fallback on or off never write the mouse mode", t => {
+  const f = fixture(t, { platform: "linux" });
+  f.runtime.sync(f.catalog);
+  const w = f.wins[0];
+  w.webContents.emit("did-finish-load");
+  const event = { sender: w.webContents, senderFrame: w.webContents.mainFrame };
+  const drag = (phase, x, y) => f.ipcMain.emit("companion:drag", event, phase, { x, y });
+  const companion = f.runtime.windows()[0];
+
+  drag("start", 10, 10);
+  drag("move", 60, 60);
+  drag("end", 60, 60);
+  companion.setDodgeFallback(true);
+  companion.setDodgeFallback(false);
+
+  assert.deepEqual(f.mouseSwitches(w), [], "Linux keeps catching the whole window");
+  assert.deepEqual(f.opacityWrites(w), [FADE_OPACITY, 1], "the fallback itself still fades");
+});
+
+test("PR #1434 follow-up: a page reloaded in the middle of a drag ends that drag, so a fallback switched on afterwards lets clicks through at once", t => {
+  const f = fixture(t);
+  f.runtime.sync(f.catalog);
+  const w = f.wins[0];
+  w.webContents.emit("did-finish-load");
+  const event = { sender: w.webContents, senderFrame: w.webContents.mainFrame };
+  const hit = inside => f.ipcMain.emit("companion:hit", event, inside);
+  const drag = (phase, x, y) => f.ipcMain.emit("companion:drag", event, phase, { x, y });
+  hit(true);
+  drag("start", 10, 10);
+  drag("move", 60, 60);
+
+  // The new page never sends the end of the old drag, but reports the body once the pointer moves.
+  w.webContents.emit("did-finish-load");
+  hit(true);
+  assert.deepEqual(f.mouseSwitches(w).at(-1), ["setIgnoreMouseEvents", false, { forward: true }], "the window catches the mouse again");
+
+  f.runtime.windows()[0].setDodgeFallback(true);
+  assert.deepEqual(f.mouseSwitches(w).at(-1), ["setIgnoreMouseEvents", true, { forward: true }],
+    "no drag is held any more, so the clicks go through");
+});
+
+test("PR #1434 follow-up: a reloaded page is reported as shown again and starts with the pointer off the body, whatever came before", t => {
+  const f = fixture(t);
+  f.runtime.sync(f.catalog);
+  const w = f.wins[0];
+  const hit = inside => f.ipcMain.emit("companion:hit", { sender: w.webContents, senderFrame: w.webContents.mainFrame }, inside);
+  w.webContents.emit("did-finish-load");
+  hit(true);
+  const companion = f.runtime.windows()[0];
+  companion.setDodgeFallback(true);
+  w.webContents.emit("did-finish-load");
+
+  assert.deepEqual(f.shown, [w, w]);
+  companion.setDodgeFallback(false);
+  assert.deepEqual(f.mouseSwitches(w).at(-1), ["setIgnoreMouseEvents", true, { forward: true }],
+    "the new page has not reported the body, so the window keeps letting clicks through");
 });
 
 test("the sandboxed companion page freezes idle images and loads trusted animated SVG documents", { timeout: 30000 }, t => {
