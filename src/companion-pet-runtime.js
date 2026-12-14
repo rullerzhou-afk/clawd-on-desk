@@ -9,6 +9,7 @@ const { getAssetRectScreen, fitViewBoxIntoRect, resolveViewBox } = require("./hi
 const { createHitboxRuntime, resolveHitBoxForSvg } = require("./state-hitbox-resolver");
 const { getProportionalPixelSize } = require("./size-utils");
 const { computeStableVisibleContentMargins, getRestClampMargins } = require("./visible-margins");
+const { IME_EDIT_PET_FADE_OPACITY } = require("./topmost-runtime");
 
 const PAGE = path.join(__dirname, "companion-pet.html");
 const DRAG = "companion:drag";
@@ -134,6 +135,7 @@ function visualFor(themeData, state, lowPower, size) {
 function createCompanionPetRuntime({
   BrowserWindow, ipcMain, screen, Menu, popupMenu, sizes, getMainBounds, savePosition, hidePet, openManagement, t,
   loader = themeLoader, platform = process.platform, timers = globalThis,
+  onShown = () => {}, onGeometryChanged = () => {},
 }) {
   const entries = new Map();
   let last = null;
@@ -185,13 +187,26 @@ function createCompanionPetRuntime({
       refreshVisualIfResized(entry);
       sendPointer(entry);
     }
+    onGeometryChanged();
   }
 
   function setIgnoringMouse(entry, ignore, force = false) {
     if (!force && entry.ignoringMouse === ignore) return;
-    entry.ignoringMouse = ignore;
     if (!entry.win.isDestroyed()) entry.win.setIgnoreMouseEvents(ignore, { forward: true });
+    // Written after the native call: a failed one must not be short-circuited next time.
+    entry.ignoringMouse = ignore;
     updateLeaveWatch(entry);
+  }
+
+  // The page reports whether the pointer is on the body only when that changes,
+  // so a fallback switched on by the main process has to be combined with the
+  // last report here rather than wait for another one.
+  function updateMouse(entry) {
+    if (!forwardsMouse) return;
+    const ignore = !!entry.dodgeFallback || !entry.wantsMouse;
+    // Dropping the mouse mid-drag would strand the pointer capture and lose the release.
+    if (entry.drag && ignore) return;
+    setIgnoringMouse(entry, ignore);
   }
 
   function updateLeaveWatch(entry) {
@@ -212,9 +227,39 @@ function createCompanionPetRuntime({
   function hit(event, inside) {
     const entry = [...entries.values()].find(item => item.win.webContents === event.sender);
     if (!entry || event.senderFrame !== event.sender.mainFrame || !forwardsMouse) return;
-    // Dropping the mouse mid-drag would strand the pointer capture and lose the release.
-    if (entry.drag && !inside) return;
-    setIgnoringMouse(entry, !inside);
+    entry.wantsMouse = !!inside;
+    updateMouse(entry);
+  }
+
+  // While the native step back behind a text bubble is unavailable, the pet
+  // fades out and lets clicks through until the overlap ends.
+  function setDodgeFallback(entry, on) {
+    entry.dodgeFallback = !!on;
+    if (!entry.win.isDestroyed()) entry.win.setOpacity(on ? IME_EDIT_PET_FADE_OPACITY : 1);
+    updateMouse(entry);
+  }
+
+  // The body in screen coordinates, or null before the first visual; without
+  // a body rectangle the whole window takes the mouse, so it is the body.
+  function bodyRectOnScreen(entry) {
+    if (!entry.visual) return null;
+    const b = entry.win.getBounds();
+    const body = entry.visual.body;
+    if (!body) return { x: b.x, y: b.y, width: b.width, height: b.height };
+    return {
+      x: b.x + body.left * b.width, y: b.y + body.top * b.height,
+      width: (body.right - body.left) * b.width, height: (body.bottom - body.top) * b.height,
+    };
+  }
+
+  function windows() {
+    return [...entries.values()]
+      .filter(entry => entry.shown && !entry.win.isDestroyed())
+      .map(entry => ({
+        win: entry.win,
+        getBodyRect: () => bodyRectOnScreen(entry),
+        setDodgeFallback: on => setDodgeFallback(entry, on),
+      }));
   }
 
   function drag(event, phase, point) {
@@ -242,6 +287,7 @@ function createCompanionPetRuntime({
     };
     if (phase === "move") {
       applyBounds(entry, b);
+      onGeometryChanged();
       return;
     }
     entry.drag = null;
@@ -249,7 +295,10 @@ function createCompanionPetRuntime({
     const saved = clamp(b, display.workArea, clampOptions(entry));
     applyBounds(entry, saved);
     refreshVisualIfResized(entry);
+    // A fallback switched on during the drag takes effect now that the mouse is released.
+    updateMouse(entry);
     sendPointer(entry);
+    onGeometryChanged();
     try {
       savePosition(entry.pet.id, { x: saved.x, y: saved.y, positionSaved: true, positionDisplay: buildDisplaySnapshot(display) });
     } catch (err) {
@@ -314,7 +363,7 @@ function createCompanionPetRuntime({
       webPreferences: { sandbox: true, nodeIntegration: false, contextIsolation: true,
         preload: path.join(__dirname, "preload-companion-pet.js") },
     });
-    const entry = { win, pet, ready: false, top: !!options.alwaysOnTop, ignoringMouse: true,
+    const entry = { win, pet, ready: false, shown: false, top: !!options.alwaysOnTop, ignoringMouse: true, wantsMouse: false,
       requestedSize: { width: bounds.width, height: bounds.height } };
     entries.set(pet.id, entry);
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -352,9 +401,15 @@ function createCompanionPetRuntime({
       // The window is mostly transparent: let clicks there reach the apps behind it until
       // the page reports that the pointer is on the body. Linux keeps catching the whole window.
       // A reloaded page starts from "outside", so the native state is forced to match the cache.
+      // It also forgets a drag in progress and never sends its end, so the drag ends here.
+      entry.wantsMouse = false;
+      entry.drag = null;
       if (forwardsMouse) setIgnoringMouse(entry, true, true);
       send(entry);
       win.showInactive();
+      entry.shown = true;
+      // On macOS the window level is set by the main process as soon as the window is up.
+      if (platform === "darwin") onShown(win);
     });
     win.on("closed", () => {
       timers.clearInterval(entry.leaveTimer);
@@ -377,6 +432,9 @@ function createCompanionPetRuntime({
     const allowEdgePinning = !!options.allowEdgePinning;
     const visible = catalog.enabled && !options.hidden ? catalog.pets.filter(pet => pet.visible) : [];
     const ids = new Set(visible.map(pet => pet.id));
+    // A resize, a new theme or a new state can each change the body rectangle, and several
+    // can happen in one round; the geometry is reported once, after the last visual is in.
+    let geometryChanged = false;
     for (const [id, entry] of entries) if (!ids.has(id)) entry.win.destroy();
     for (const pet of visible) {
       const entry = entries.get(pet.id) || open(pet, options);
@@ -387,13 +445,17 @@ function createCompanionPetRuntime({
         applyBounds(entry, clamp({ ...b, ...resolvePixelSize(pet.size, area, sizes) }, area, clampOptions(entry, allowEdgePinning)));
         refreshVisualIfResized(entry);
         sendPointer(entry);
+        geometryChanged = true;
       } else if (prevEdgePinning && !allowEdgePinning) {
         const b = entry.win.getBounds();
         applyBounds(entry, clamp({ ...b, ...entry.requestedSize }, screen.getDisplayMatching(b).workArea, clampOptions(entry, false)));
         refreshVisualIfResized(entry);
         sendPointer(entry);
+        geometryChanged = true;
       }
       entry.pet = pet;
+      // On macOS always-on-top is fixed at launch, so this only runs on Windows and Linux;
+      // a runtime switch there would have to go through the level replay instead.
       if (entry.top !== !!options.alwaysOnTop) {
         entry.top = !!options.alwaysOnTop;
         entry.win.setAlwaysOnTop(entry.top);
@@ -403,6 +465,7 @@ function createCompanionPetRuntime({
         entry.themeData = loadVisualTheme(pet.theme, pet.variant, options.dark, loader);
         entry.key = key;
         entry.state = null;
+        geometryChanged = true;
       }
       const state = options.states instanceof Map ? options.states.get(pet.id) : options.states?.[pet.id];
       const next = state || "idle";
@@ -411,8 +474,10 @@ function createCompanionPetRuntime({
         entry.lowPower = !!options.lowPowerIdleMode;
         refreshVisual(entry);
         send(entry);
+        geometryChanged = true;
       }
     }
+    if (geometryChanged) onGeometryChanged();
     observe(entries.size > 0);
   }
 
@@ -429,7 +494,7 @@ function createCompanionPetRuntime({
     entries.clear();
   }
 
-  return { sync, invalidateThemes, dispose };
+  return { sync, invalidateThemes, dispose, windows };
 }
 
 module.exports = { createCompanionPetRuntime };
