@@ -492,3 +492,653 @@ test("uses native turn-end signals, while child stops and compaction stay out of
     assert.equal(projectCompanionState("snow", config, { sessions }, 101).state, expected, String(event));
   }
 });
+
+// ── PR #1434 follow-up: companion activity keeps the sleeping main pet asleep ──
+
+const STALE_CONFIG = { sessionStaleMs: 600000, workingStaleMs: 600000, codexWorkingStaleMs: 600000 };
+const DELEGATION_TTL_MS = 20 * 60 * 1000;
+const HANDOFF_TRANSCRIPT = path.join(__dirname, "..", "fixtures", "synthetic-handoff.jsonl");
+const nativeSubagent = subagentId => ({
+  agentId: "claude-code", subagentId, subagentLifecycleSource: "native",
+});
+
+function deadUnlessAlive(alive) {
+  return pid => {
+    if (alive.has(pid)) return true;
+    const error = new Error("ESRCH");
+    error.code = "ESRCH";
+    throw error;
+  };
+}
+
+function timedHarness(t, config, overrides = {}, minDisplay = {}) {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const cursor = { x: 10, y: 10 };
+  const harness = stateHarness(t, config, {
+    mouseStillSince: Date.now(), getCursorScreenPoint: () => cursor, ...overrides,
+  }, minDisplay);
+  return { ...harness, cursor };
+}
+
+function sleepingHarness(t, config, overrides = {}) {
+  const harness = timedHarness(t, config, overrides);
+  const sleepTo = level => {
+    harness.api.setState("yawning");
+    t.mock.timers.tick(harness.ctx.theme.timings.yawnDuration);
+    if (level === "dozing") return;
+    if (level === "sleeping") { harness.api.applyState("sleeping"); return; }
+    t.mock.timers.tick(500);
+    t.mock.timers.tick(harness.ctx.theme.timings.deepSleepTimeout);
+  };
+  return { ...harness, sleepTo };
+}
+
+// `deeper` marks the entries that also run from dozing and sleeping.
+const companionEntries = [
+  {
+    name: "a terminal event releases Codex compaction",
+    run: ({ api }) => {
+      api.updateSession("cx", "working", "UserPromptSubmit", { agentId: "codex" });
+      api.updateSession("cx", "sweeping", "PreCompact", { agentId: "codex", turnId: "T1" });
+      assert.equal(api.releaseCodexCompactionOnTerminal("cx", "Stop", { turnId: "T1", occurredAt: Date.now() }), true);
+    },
+  },
+  {
+    name: "the Codex compaction hold timer fires",
+    run: ({ api, t }) => {
+      api.updateSession("cx", "working", "UserPromptSubmit", { agentId: "codex" });
+      api.updateSession("cx", "sweeping", "PreCompact", { agentId: "codex", turnId: "T1" });
+      assert.equal(api.hasCodexCompactionHold("cx"), true);
+      t.mock.timers.tick(10 * 60 * 1000);
+      assert.equal(api.hasCodexCompactionHold("cx"), false);
+    },
+  },
+  {
+    name: "fresh progress restores a Codex row retired by process exit",
+    overrides: ({ alive }) => ({ processKill: deadUnlessAlive(alive), getStaleConfig: () => STALE_CONFIG }),
+    run: ({ api, t, alive }) => {
+      const opts = { agentId: "codex", profileId: "local", hookSource: "codex-official",
+        turnId: "T1", transcriptPath: HANDOFF_TRANSCRIPT, agentPid: 42, sourcePid: 42 };
+      api.updateSession("cx", "thinking", "UserPromptSubmit", opts);
+      alive.delete(42);
+      api.cleanStaleSessions();
+      assert.equal(api.sessions.has("cx"), false);
+      assert.equal(api.acceptCodexLiveProcessProgress("cx", {
+        turnId: "T1", transcriptPath: HANDOFF_TRANSCRIPT, activityState: "working", now: Date.now(),
+      }), true);
+    },
+  },
+  {
+    name: "live progress revives an idle companion session",
+    run: ({ api }) => {
+      api.updateSession("cx", "working", "UserPromptSubmit", { agentId: "codex" });
+      api.sessions.get("cx").state = "idle";
+      assert.equal(api.touchSessionActivity("cx", { agentId: "codex", reviveIdle: true, now: Date.now() }), true);
+      assert.equal(api.sessions.get("cx").state, "working");
+    },
+  },
+  {
+    name: "SubagentStop arrives without a parent row",
+    deeper: true,
+    run: ({ api }) => api.updateSession("ghost", "working", "SubagentStop", nativeSubagent("a")),
+  },
+  {
+    name: "SubagentStop keeps a juggling hold",
+    run: ({ api }) => {
+      api.updateSession("c", "juggling", "SubagentStart", nativeSubagent("a"));
+      api.updateSession("c", "juggling", "SubagentStart", nativeSubagent("b"));
+      api.updateSession("c", "working", "SubagentStop", nativeSubagent("a"));
+      assert.equal(api.sessions.get("c").state, "juggling");
+    },
+  },
+  {
+    name: "SubagentStop restores the parent's working state",
+    run: ({ api }) => {
+      api.updateSession("c", "working", "PreToolUse", { agentId: "claude-code" });
+      api.updateSession("c", "juggling", "SubagentStart", nativeSubagent("a"));
+      api.updateSession("c", "working", "SubagentStop", nativeSubagent("a"));
+      assert.equal(api.sessions.get("c").state, "working");
+    },
+  },
+  {
+    name: "SessionEnd keeps a replyable Codex row with delegated children",
+    run: ({ api, ctx }) => {
+      api.updateSession("cx", "thinking", "UserPromptSubmit", { agentId: "codex" });
+      assert.equal(api.updateCodexSubagentActivity("cx", childActivity("start")), true);
+      ctx.hasReplyableCompletionMapping = () => true;
+      api.updateSession("cx", "sleeping", "SessionEnd", { agentId: "codex", profileId: "local" });
+      assert.equal(api.sessions.has("cx"), true);
+      assert.equal(api.hasActiveCodexSubagents(), false);
+    },
+  },
+  {
+    name: "SessionEnd deletes the row",
+    run: ({ api }) => {
+      api.updateSession("cx", "working", "UserPromptSubmit", { agentId: "codex" });
+      api.updateSession("cx", "idle", "SessionEnd", { agentId: "codex" });
+    },
+  },
+  {
+    name: "dismissSession hides the row",
+    deeper: true,
+    run: ({ api }) => {
+      api.updateSession("cx", "working", "UserPromptSubmit", { agentId: "codex" });
+      assert.equal(api.dismissSession("cx"), true);
+    },
+  },
+  {
+    name: "clearSessionsByAgent removes the tool",
+    run: ({ api }) => {
+      api.updateSession("cx", "working", "UserPromptSubmit", { agentId: "codex" });
+      assert.equal(api.clearSessionsByAgent("codex"), 1);
+    },
+  },
+  {
+    name: "a Codex delegation starts",
+    run: ({ api }) => {
+      api.updateSession("cx", "thinking", "UserPromptSubmit", { agentId: "codex" });
+      assert.equal(api.updateCodexSubagentActivity("cx", childActivity("start")), true);
+    },
+  },
+  {
+    name: "a Codex delegation stops",
+    run: ({ api }) => {
+      api.updateSession("cx", "thinking", "UserPromptSubmit", { agentId: "codex" });
+      api.updateCodexSubagentActivity("cx", childActivity("start"));
+      assert.equal(api.updateCodexSubagentActivity("cx", childActivity("stop")), true);
+    },
+  },
+  {
+    name: "clearCodexSubagentActivities resets the tool",
+    run: ({ api }) => {
+      api.updateSession("cx", "thinking", "UserPromptSubmit", { agentId: "codex" });
+      api.updateCodexSubagentActivity("cx", childActivity("start"));
+      assert.equal(api.clearCodexSubagentActivities(), true);
+    },
+  },
+  {
+    name: "a Qoder delegation starts",
+    assignments: { qoder: "snow" },
+    run: ({ api }) => {
+      api.updateSession("q", "working", "UserPromptSubmit", { agentId: "qoder" });
+      assert.equal(api.updateQoderSubagentActivity("q", { childId: "qoder:child", phase: "start", occurredAt: Date.now() }), true);
+    },
+  },
+  {
+    name: "a stale sweep deletes the only session, which belongs to a companion",
+    overrides: () => ({ getStaleConfig: () => STALE_CONFIG }),
+    run: ({ api }) => {
+      api.sessions.set("cx", { agentId: "codex", state: "idle", updatedAt: 1, profileId: "local" });
+      api.cleanStaleSessions();
+      assert.equal(api.sessions.size, 0);
+    },
+  },
+  {
+    name: "a stale sweep deletes a companion session beside a live main-pet row",
+    overrides: () => ({ getStaleConfig: () => STALE_CONFIG }),
+    run: ({ api }) => {
+      api.sessions.set("cx", { agentId: "codex", state: "idle", updatedAt: 1, profileId: "local" });
+      api.sessions.set("live", { agentId: "qoder", state: "idle", updatedAt: Date.now() });
+      api.cleanStaleSessions();
+      assert.deepEqual([...api.sessions.keys()], ["live"]);
+    },
+  },
+  {
+    name: "a stale sweep expires only a companion's Codex delegation",
+    // The parent row outlives the delegation, so only the delegation can expire.
+    overrides: () => ({ getStaleConfig: () => ({ ...STALE_CONFIG, codexWorkingStaleMs: 2 * DELEGATION_TTL_MS }) }),
+    run: ({ api, t }) => {
+      api.updateSession("cx", "thinking", "UserPromptSubmit", { agentId: "codex" });
+      api.updateCodexSubagentActivity("cx", childActivity("start"));
+      t.mock.timers.tick(DELEGATION_TTL_MS + 1);
+      api.cleanStaleSessions();
+      assert.equal(api.hasActiveCodexSubagents(), false);
+      assert.equal(api.sessions.get("cx").state, "thinking");
+    },
+  },
+];
+
+for (const level of ["collapsing", "dozing", "sleeping"]) {
+  const entries = level === "collapsing" ? companionEntries
+    : companionEntries.filter(entry => entry.deeper === true);
+  for (const entry of entries) {
+    test(`PR #1434 follow-up: ${entry.name} without waking the ${level} main pet`, t => {
+      const config = catalog();
+      Object.assign(config.assignments, entry.assignments || {});
+      const alive = new Set([42]);
+      const { api, ctx, sleepTo } = sleepingHarness(t, config,
+        entry.overrides ? entry.overrides({ alive }) : {});
+      sleepTo(level);
+      assert.equal(api.isMainPetSleeping(), true);
+      entry.run({ api, ctx, t, alive });
+      assert.equal(api.getCurrentState(), level);
+    });
+  }
+}
+
+test("PR #1434 follow-up: a companion SubagentStop that evicts the main pet's only working row clears the stale picture", t => {
+  const { api } = stateHarness(t, catalog());
+  api.updateSession("m", "working", "UserPromptSubmit", { agentId: "gemini-cli" });
+  assert.equal(api.getCurrentState(), "working");
+  for (let i = 0; i < 19; i++) api.updateSession(`cx${i}`, "working", "UserPromptSubmit", { agentId: "codex" });
+  assert.equal(api.sessions.size, 20);
+  api.updateSession("ghost", "working", "SubagentStop", nativeSubagent("a"));
+  assert.equal(api.sessions.has("m"), false);
+  assert.equal(api.getCurrentState(), "idle");
+});
+
+test("PR #1434 follow-up: a sweeping picture is cleared once Codex belongs to a companion and its compaction is released", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const config = catalog();
+  delete config.assignments.codex;
+  const { api } = stateHarness(t, config);
+  api.updateSession("cx", "working", "UserPromptSubmit", { agentId: "codex" });
+  api.updateSession("cx", "sweeping", "PreCompact", { agentId: "codex", turnId: "T1" });
+  assert.equal(api.getCurrentState(), "sweeping");
+  // Deliberately skip the ownership refresh (main.js refreshMain): the main pet
+  // has already lost the source of its picture, so only the compaction release
+  // can clear it.
+  config.assignments.codex = "snow";
+  assert.equal(api.releaseCodexCompactionOnTerminal("cx", "Stop", { turnId: "T1", occurredAt: Date.now() }), true);
+  assert.equal(api.getCurrentState(), "idle");
+});
+
+test("PR #1434 follow-up: one stale sweep expires a main-pet Qoder delegation and deletes a companion session without leaving juggling", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const { api } = stateHarness(t, catalog(), {
+    getStaleConfig: () => ({ sessionStaleMs: 600000, workingStaleMs: 0 }),
+  });
+  api.updateSession("q", "working", "UserPromptSubmit", { agentId: "qoder" });
+  api.updateQoderSubagentActivity("q", { childId: "qoder:child", phase: "start", occurredAt: Date.now() });
+  assert.equal(api.getCurrentState(), "juggling");
+  api.sessions.set("cx", { agentId: "codex", state: "idle", updatedAt: 1, profileId: "local" });
+  t.mock.timers.tick(DELEGATION_TTL_MS + 1);
+  api.cleanStaleSessions();
+  assert.equal(api.sessions.has("cx"), false);
+  assert.equal(api.sessions.get("q").state, "working");
+  assert.equal(api.getCurrentState(), "working");
+});
+
+// Rows are planted directly: a main-pet working event would wake the pet by itself.
+const plantCompanionRow = api => api.sessions.set("cx", {
+  agentId: "codex", state: "working", updatedAt: Date.now(), profileId: "local",
+});
+const reselectingEvents = [
+  ["SubagentStop arrives without a parent row", () => {},
+    api => api.updateSession("ghost", "working", "SubagentStop", nativeSubagent("a"))],
+  ["dismissSession hides the row", plantCompanionRow, api => api.dismissSession("cx")],
+  ["clearSessionsByAgent removes the tool", plantCompanionRow, api => api.clearSessionsByAgent("codex")],
+  ["SessionEnd deletes the row", plantCompanionRow,
+    api => api.updateSession("cx", "idle", "SessionEnd", { agentId: "codex" })],
+];
+for (const [name, prepare, trigger] of reselectingEvents) {
+  test(`PR #1434 follow-up: with companion pets disabled, ${name} still reselects the sleeping main pet`, t => {
+    const config = catalog();
+    config.enabled = false;
+    const { api, sleepTo } = sleepingHarness(t, config);
+    sleepTo("collapsing");
+    prepare(api);
+    assert.equal(api.getCurrentState(), "collapsing");
+    trigger(api);
+    assert.equal(api.getCurrentState(), "idle");
+  });
+}
+
+test("PR #1434 follow-up: with companion pets disabled, a Codex delegation expiring on the main pet returns it from juggling to idle", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const config = catalog();
+  config.enabled = false;
+  // First only the delegation expires; the working parent row itself stays untouched.
+  let stale = { sessionStaleMs: 600000, workingStaleMs: 0, codexWorkingStaleMs: 0 };
+  const { api } = stateHarness(t, config, { getStaleConfig: () => stale });
+  api.updateSession("cx", "thinking", "UserPromptSubmit", { agentId: "codex" });
+  api.updateCodexSubagentActivity("cx", childActivity("start"));
+  assert.equal(api.getCurrentState(), "juggling");
+  t.mock.timers.tick(DELEGATION_TTL_MS + 1);
+  api.cleanStaleSessions();
+  assert.equal(api.sessions.get("cx").state, "thinking");
+  assert.equal(api.hasActiveCodexSubagents(), false);
+  assert.equal(api.getCurrentState(), "thinking");
+
+  stale = { ...stale, codexWorkingStaleMs: DELEGATION_TTL_MS };
+  api.updateCodexSubagentActivity("cx", childActivity("start"));
+  assert.equal(api.getCurrentState(), "juggling");
+  t.mock.timers.tick(DELEGATION_TTL_MS + 1);
+  api.cleanStaleSessions();
+  assert.equal(api.sessions.get("cx").state, "idle");
+  assert.equal(api.getCurrentState(), "idle");
+});
+
+test("PR #1434 follow-up: the main pet still wakes from the mouse after a companion event", t => {
+  const { api, ctx, cursor, sleepTo } = sleepingHarness(t, catalog());
+  sleepTo("collapsing");
+  api.updateSession("c", "juggling", "SubagentStart", nativeSubagent("a"));
+  api.updateSession("c", "juggling", "SubagentStart", nativeSubagent("b"));
+  api.updateSession("c", "working", "SubagentStop", nativeSubagent("a"));
+  assert.equal(api.getCurrentState(), "collapsing");
+  cursor.x = 40;
+  t.mock.timers.tick(200);
+  assert.equal(api.getCurrentState(), "waking");
+  t.mock.timers.tick(ctx.theme.timings.wakeDuration);
+  assert.equal(api.getCurrentState(), "idle");
+});
+
+test("PR #1434 follow-up: companion events still refresh the companion projection and emit a session snapshot", t => {
+  const snapshots = [];
+  const { api, ctx, read, sleepTo } = sleepingHarness(t, catalog(), {
+    broadcastSessionSnapshot: snapshot => snapshots.push(snapshot),
+  });
+  sleepTo("collapsing");
+  api.updateSession("c", "juggling", "SubagentStart", nativeSubagent("a"));
+  api.updateSession("c", "juggling", "SubagentStart", nativeSubagent("b"));
+  const beforeHold = snapshots.length;
+  api.updateSession("c", "working", "SubagentStop", nativeSubagent("a"));
+  assert.equal(api.sessions.get("c").state, "juggling");
+  assert.equal(read("cloud"), "juggling");
+  assert.ok(snapshots.length > beforeHold);
+  assert.equal(api.getCurrentState(), "collapsing");
+
+  api.updateSession("cx", "thinking", "UserPromptSubmit", { agentId: "codex" });
+  const beforeDelegation = snapshots.length;
+  api.updateCodexSubagentActivity("cx", childActivity("start"));
+  assert.equal(read("snow"), "juggling");
+  assert.ok(snapshots.length > beforeDelegation);
+  assert.equal(api.getCurrentState(), "collapsing");
+});
+
+test("PR #1434 follow-up: a companion wait that ends after its row was deleted does not wake the main pet", t => {
+  const config = catalog();
+  delete config.assignments.codex;
+  config.assignments["copilot-cli"] = "snow";
+  const copilotWaits = new Set();
+  const { api, read, sleepTo } = sleepingHarness(t, config, {
+    getCopilotTerminalWaitSessionIds: () => copilotWaits,
+  });
+  sleepTo("collapsing");
+  api.updateSession("cop", "working", "PreToolUse", { agentId: "copilot-cli" });
+  copilotWaits.add("cop");
+  api.refreshPendingAttention();
+  api.refreshPendingAttention();
+  assert.equal(read("snow"), "notification");
+  assert.equal(api.getCurrentState(), "collapsing");
+  api.updateSession("cop", "idle", "sessionEnd", { agentId: "copilot-cli" });
+  copilotWaits.clear();
+  api.refreshPendingAttention();
+  assert.equal(api.sessions.has("cop"), false);
+  assert.equal(api.getCurrentState(), "collapsing");
+});
+
+// ── PR #1434 follow-up, third revision: a companion event only lowers the main pet ──
+
+const kimiPermission = { agentId: "kimi-cli", permissionGateOpen: true, permissionGateId: "t1" };
+const companionSessionEnd = api => api.updateSession("cx", "idle", "SessionEnd", { agentId: "codex" });
+
+// Counts the main pet's Kimi approval animation replays over 16 seconds. With
+// `companionEvent`, a companion event lands every 4 seconds.
+function kimiReplays(t, companionEvent) {
+  const config = catalog();
+  delete config.assignments["kimi-cli"];
+  const pulses = [];
+  const { api, ctx } = timedHarness(t, config, {
+    sendToRenderer: channel => { if (channel === "kimi-permission-pulse") pulses.push(channel); },
+  });
+  api.updateSession("kimi", "notification", "PermissionRequest", kimiPermission);
+  assert.equal(api.getCurrentState(), "notification");
+  api.updateSession("cx", "thinking", "UserPromptSubmit", { agentId: "codex" });
+  for (let i = 0; i < 4; i++) {
+    t.mock.timers.tick(4000);
+    if (companionEvent) companionEvent({ api, ctx });
+  }
+  return pulses.length;
+}
+
+const kimiCompanionEvents = [
+  ["a companion SessionEnd", ({ api }) => companionSessionEnd(api)],
+  ["a companion SessionEnd that keeps a replyable row", ({ api, ctx }) => {
+    ctx.hasReplyableCompletionMapping = () => true;
+    api.updateCodexSubagentActivity("cx", childActivity("start"));
+    api.updateSession("cx", "sleeping", "SessionEnd", { agentId: "codex", profileId: "local" });
+  }],
+  ["the last companion SubagentStop", ({ api }) => {
+    api.updateSession("c", "juggling", "SubagentStart", nativeSubagent("a"));
+    api.updateSession("c", "working", "SubagentStop", nativeSubagent("a"));
+  }],
+];
+
+for (const [name, companionEvent] of kimiCompanionEvents) {
+  test(`PR #1434 follow-up: ${name} every four seconds keeps the main pet's Kimi approval animation on its own rhythm`, async t => {
+    let withoutEvents = -1;
+    let withEvents = -1;
+    await t.test("without companion events", t => { withoutEvents = kimiReplays(t, null); });
+    await t.test(`with ${name}`, t => { withEvents = kimiReplays(t, companionEvent); });
+    assert.ok(withoutEvents >= 2, `the animation replays on its own (${withoutEvents})`);
+    assert.equal(withEvents, withoutEvents);
+  });
+}
+
+test("PR #1434 follow-up: a companion SessionEnd does not reopen a mini reminder that has already collapsed", t => {
+  const config = catalog();
+  delete config.assignments["kimi-cli"];
+  const { api, ctx, cues } = timedHarness(t, config, { miniMode: true });
+  api.updateSession("kimi", "notification", "PermissionRequest", kimiPermission);
+  assert.equal(api.getCurrentState(), "mini-alert");
+  t.mock.timers.tick(ctx.theme.timings.autoReturn["mini-alert"]);
+  assert.equal(api.getCurrentState(), "mini-idle");
+  cues.length = 0;
+  for (let i = 0; i < 2; i++) {
+    companionSessionEnd(api);
+    assert.equal(api.getCurrentState(), "mini-idle");
+    t.mock.timers.tick(11000);
+  }
+  assert.deepEqual(cues, []);
+});
+
+test("PR #1434 follow-up: a companion SessionEnd during the wake-up from Do Not Disturb lets the wake animation finish", t => {
+  const { api, ctx } = timedHarness(t, catalog());
+  api.updateSession("m", "working", "UserPromptSubmit", { agentId: "gemini-cli" });
+  assert.equal(api.getCurrentState(), "working");
+  api.enableDoNotDisturb();
+  api.disableDoNotDisturb();
+  assert.equal(api.getCurrentState(), "waking");
+  companionSessionEnd(api);
+  assert.equal(api.getCurrentState(), "waking");
+  t.mock.timers.tick(ctx.theme.timings.wakeDuration);
+  assert.equal(api.getCurrentState(), "working");
+});
+
+for (const previewed of ["working", "attention"]) {
+  test(`PR #1434 follow-up: a companion SessionEnd leaves the ${previewed} settings preview in place`, t => {
+    const { api } = timedHarness(t, catalog());
+    api.updateSession("m", "working", "UserPromptSubmit", { agentId: "gemini-cli" });
+    api.applyState(previewed, `${previewed}-preview.svg`, { settingsPreview: true });
+    const revision = api.getDisplayRevision();
+    companionSessionEnd(api);
+    assert.equal(api.isSettingsPreviewVisual(), true);
+    assert.equal(api.getCurrentSvg(), `${previewed}-preview.svg`);
+    assert.equal(api.getDisplayRevision(), revision);
+  });
+}
+
+test("PR #1434 follow-up: a companion SessionEnd leaves a roaming main pet roaming", t => {
+  const { api } = timedHarness(t, catalog());
+  api.applyState("roam");
+  companionSessionEnd(api);
+  assert.equal(api.getCurrentState(), "roam");
+});
+
+test("PR #1434 follow-up: a companion event lowers the main pet's own error to a live reminder wait without ringing again", t => {
+  const kiroWaits = new Set();
+  const { api, cues } = timedHarness(t, catalog(), { getKiroDesktopPendingSessionIds: () => kiroWaits });
+  api.updateSession("k", "working", "PreToolUse", { agentId: "kiro-desktop" });
+  kiroWaits.add("k");
+  api.refreshPendingAttention();
+  assert.equal(api.getCurrentState(), "notification");
+  assert.deepEqual(cues, ["confirm"]);
+  api.updateSession("m", "error", "PostToolUseFailure", { agentId: "gemini-cli" });
+  assert.equal(api.getCurrentState(), "error");
+  api.updateSession("ghost", "working", "SubagentStop", nativeSubagent("a"));
+  assert.equal(api.getCurrentState(), "notification");
+  assert.deepEqual(cues, ["confirm"]);
+});
+
+test("PR #1434 follow-up: a companion's Qoder delegation expiring on its own leaves the sleeping main pet asleep", t => {
+  const config = catalog();
+  config.assignments.qoder = "snow";
+  // The parent row outlives the delegation, so only the delegation can expire.
+  const { api, sleepTo } = sleepingHarness(t, config, {
+    getStaleConfig: () => ({ sessionStaleMs: 0, workingStaleMs: 0 }),
+  });
+  sleepTo("collapsing");
+  api.updateSession("q", "working", "UserPromptSubmit", { agentId: "qoder" });
+  api.updateQoderSubagentActivity("q", { childId: "qoder:child", phase: "start", occurredAt: Date.now() });
+  assert.equal(api.hasActiveQoderSubagents(), true);
+  t.mock.timers.tick(DELEGATION_TTL_MS + 1);
+  assert.equal(api.isMainPetSleeping(), true);
+  api.cleanStaleSessions();
+  assert.equal(api.hasActiveQoderSubagents(), false);
+  assert.equal(api.sessions.get("q").state, "working");
+  assert.equal(api.isMainPetSleeping(), true);
+});
+
+test("PR #1434 follow-up: a companion Codex permission request that ends after a refresh does not wake the main pet", t => {
+  const { api, ctx, sleepTo } = sleepingHarness(t, catalog());
+  sleepTo("collapsing");
+  ctx.pendingPermissions.push({ sessionId: "cx", agentId: "codex", isCodex: true, res: {} });
+  api.updateSession("cx", "notification", "PermissionRequest", { agentId: "codex" });
+  api.refreshPendingAttention();
+  assert.equal(api.getCurrentState(), "collapsing");
+  ctx.pendingPermissions.pop();
+  api.refreshPendingAttention();
+  assert.equal(api.getCurrentState(), "collapsing");
+});
+
+// With the switch off every tool counts as the main pet's, so a sweep that
+// deletes the only row must re-select the main pet exactly as on main.
+for (const [shown, show] of [
+  ["collapsing", (api, sleepTo) => sleepTo("collapsing")],
+  ["roam", api => api.applyState("roam")],
+]) {
+  test(`PR #1434 follow-up: with companion pets disabled, a stale sweep that deletes the only row returns a ${shown} main pet to idle`, t => {
+    const config = catalog();
+    config.enabled = false;
+    const { api, sleepTo } = sleepingHarness(t, config, { getStaleConfig: () => STALE_CONFIG });
+    t.mock.timers.tick(STALE_CONFIG.sessionStaleMs + 2);
+    show(api, sleepTo);
+    assert.equal(api.getCurrentState(), shown);
+    api.sessions.set("cx", { agentId: "codex", state: "idle", updatedAt: 1, profileId: "local" });
+    api.cleanStaleSessions();
+    assert.equal(api.sessions.size, 0);
+    assert.equal(api.getCurrentState(), "idle");
+  });
+}
+
+// Moves a main-pet tool to a companion without main.js's ownership refresh. This
+// models the window before that refresh, so "the picture has lost its source"
+// stands on its own and only the event under test can lower the picture.
+function moveToCompanion(config, agentId, companion) {
+  config.assignments[agentId] = companion;
+}
+
+// Each entry moves a main-pet tool to a companion after the main pet shows its
+// picture; only the companion event below can then lower it.
+const stalePictureSites = [
+  {
+    name: "the last SubagentStop",
+    shown: "juggling",
+    owner: "claude-code",
+    prepare: api => api.updateSession("c", "juggling", "SubagentStart", nativeSubagent("a")),
+    trigger: api => api.updateSession("c", "working", "SubagentStop", nativeSubagent("a")),
+  },
+  {
+    name: "a SessionEnd that keeps a replyable row",
+    shown: "juggling",
+    owner: "codex",
+    prepare: api => {
+      api.updateSession("cx", "thinking", "UserPromptSubmit", { agentId: "codex" });
+      api.updateCodexSubagentActivity("cx", childActivity("start"));
+    },
+    trigger: (api, ctx) => {
+      ctx.hasReplyableCompletionMapping = () => true;
+      api.updateSession("cx", "sleeping", "SessionEnd", { agentId: "codex", profileId: "local" });
+    },
+  },
+  {
+    name: "a SessionEnd that deletes the row",
+    shown: "working",
+    owner: "codex",
+    prepare: api => api.updateSession("cx", "working", "UserPromptSubmit", { agentId: "codex" }),
+    trigger: companionSessionEnd,
+  },
+];
+for (const site of stalePictureSites) {
+  test(`PR #1434 follow-up: ${site.name} lowers a main-pet picture whose source moved to a companion`, t => {
+    const config = catalog();
+    const companion = config.assignments[site.owner];
+    delete config.assignments[site.owner];
+    const { api, ctx } = stateHarness(t, config);
+    site.prepare(api);
+    assert.equal(api.getCurrentState(), site.shown);
+    moveToCompanion(config, site.owner, companion);
+    site.trigger(api, ctx);
+    assert.equal(api.getCurrentState(), "idle");
+  });
+}
+
+test("PR #1434 follow-up: a stale sweep that deletes only a companion session leaves a roaming main pet roaming", t => {
+  const { api } = timedHarness(t, catalog(), { getStaleConfig: () => STALE_CONFIG });
+  api.applyState("roam");
+  api.sessions.set("cx", { agentId: "codex", state: "idle", updatedAt: 1, profileId: "local" });
+  t.mock.timers.tick(STALE_CONFIG.sessionStaleMs + 2);
+  api.cleanStaleSessions();
+  assert.equal(api.sessions.size, 0);
+  assert.equal(api.getCurrentState(), "roam");
+});
+
+test("PR #1434 follow-up: a companion event lowers a mini-working picture whose source moved to a companion", t => {
+  const config = catalog();
+  const { api } = timedHarness(t, config, { miniMode: true });
+  api.updateSession("m", "working", "UserPromptSubmit", { agentId: "gemini-cli" });
+  assert.equal(api.getCurrentState(), "mini-working");
+  moveToCompanion(config, "gemini-cli", "snow");
+  companionSessionEnd(api);
+  assert.equal(api.getCurrentState(), "mini-idle");
+});
+
+test("PR #1434 follow-up: a companion event does not redraw a mini-working picture that a thinking session still owns", t => {
+  const { api } = timedHarness(t, catalog(), { miniMode: true });
+  api.updateSession("m", "thinking", "UserPromptSubmit", { agentId: "gemini-cli" });
+  assert.equal(api.getCurrentState(), "mini-working");
+  const revision = api.getDisplayRevision();
+  companionSessionEnd(api);
+  assert.equal(api.getCurrentState(), "mini-working");
+  assert.equal(api.getDisplayRevision(), revision);
+});
+
+// A mini one-shot always carries a 4 s auto-return, and mini mode refuses a
+// new picture while that timer is live. A shorter minimum display lets the
+// queued lowering land before the auto-return would, which is what tells
+// "lowered by the companion event" apart from "returned on its own".
+for (const [shown, shownBy, owner, companion] of [
+  ["mini-alert", (api, kiroWaits) => {
+    api.updateSession("k", "working", "PreToolUse", { agentId: "kiro-desktop" });
+    kiroWaits.add("k");
+    api.refreshPendingAttention();
+  }, "kiro-desktop", "cloud"],
+  ["mini-happy", api => api.updateSession("m", "attention", "Stop", { agentId: "gemini-cli" }),
+    "gemini-cli", "snow"],
+]) {
+  test(`PR #1434 follow-up: a companion event lowers a ${shown} picture whose source moved to a companion`, t => {
+    const config = catalog();
+    const kiroWaits = new Set();
+    const { api } = timedHarness(t, config, { miniMode: true, getKiroDesktopPendingSessionIds: () => kiroWaits },
+      { [shown]: 1000 });
+    shownBy(api, kiroWaits);
+    assert.equal(api.getCurrentState(), shown);
+    moveToCompanion(config, owner, companion);
+    t.mock.timers.tick(200);
+    companionSessionEnd(api);
+    assert.equal(api.getCurrentState(), shown, "the picture keeps its minimum display");
+    t.mock.timers.tick(800);
+    assert.equal(api.getCurrentState(), "mini-idle");
+  });
+}

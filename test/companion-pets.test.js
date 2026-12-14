@@ -177,6 +177,15 @@ test("a failed atomic replacement keeps the previous catalog in memory and on di
   assert.ok(!fs.readdirSync(dir).some(name => name.includes(".tmp-")));
 });
 
+test("PR #1434 follow-up: main.js tells companions when the main pet sleeps and syncs them on every state change", () => {
+  const mainSource = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
+
+  assert.match(mainSource, /mainSleeping: _state\.isMainPetSleeping\(\)/);
+  const sendToRenderer = mainSource.slice(mainSource.indexOf("function sendToRenderer("));
+  const body = sendToRenderer.slice(0, sendToRenderer.indexOf("\n}\n"));
+  assert.match(body, /channel === "state-change"[\s\S]*companionPets\?\.scheduleSync\(\)/);
+});
+
 require("./helpers/companion-pets-state");
 require("./helpers/companion-pets-runtime");
 require("./helpers/companion-pets-ui");
