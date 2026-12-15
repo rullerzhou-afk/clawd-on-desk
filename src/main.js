@@ -1792,8 +1792,12 @@ function requestClickReaction(file, duration) {
 }
 
 // state.js has already recorded the new logical state. Do not supersede a
-// physical drag with a routine state refresh. The normal end signal (after
-// any gravity fall) requests the latest pose through resume-from-reaction.
+// physical drag with a routine state refresh: a two-argument state-change
+// without options. A state-change with options is an explicit request (restart
+// the animation, a settlement callback, or resume-from-reaction carrying
+// { resumeFromReaction: true }) and skips this filter. The resume request
+// must skip it: the drag lock it sees may already belong to the next press,
+// which never ends a drag, so nothing else would deliver the state.
 function keepHeldDragForRefresh(state, file) {
   if (!isWin || !["idle", "working", "thinking"].includes(state)
       || !petWindowRuntime.isDragLocked() || doNotDisturb || pendingPermissions.length
@@ -1813,7 +1817,8 @@ function sendToRenderer(channel, ...args) {
   if (channel === "pet-hidden-change") companionPets?.sync();
   if (channel === "state-change") {
     companionPets?.scheduleSync();
-    if (args.length === 2 && keepHeldDragForRefresh(args[0], args[1])) return;
+    const isRoutineRefresh = args.length === 2;
+    if (isRoutineRefresh && keepHeldDragForRefresh(args[0], args[1])) return;
     return requestDisplayedVisual(args[0], args[1], args[2] || {});
   }
   return sendRawToRenderer(channel, ...args);

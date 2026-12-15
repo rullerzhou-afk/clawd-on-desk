@@ -278,7 +278,7 @@ test("pet interaction IPC delegates menu, drag move, reaction pause, and rendere
     ["moveWindowForDrag"],
     ["setIdlePaused", true],
     ["setIdlePaused", false],
-    ["sendToRenderer", "state-change", "idle", "idle.svg"],
+    ["sendToRenderer", "state-change", "idle", "idle.svg", { resumeFromReaction: true }],
     ["setLowPowerIdlePaused", true],
     ["setLowPowerIdlePaused", false],
     ["setIdlePaused", false],
@@ -286,6 +286,38 @@ test("pet interaction IPC delegates menu, drag move, reaction pause, and rendere
     ["sendToRenderer", "end-drag-reaction"],
     ["sendToRenderer", "play-click-reaction", "click.svg", 900],
   ]);
+});
+
+test("resume-from-reaction flags its state-change so main cannot drop it as a held-drag refresh", () => {
+  let falling = true;
+  let finishGravityFall;
+  const harness = createHarness({
+    isGravityFalling: () => falling,
+    setGravityFallEndHandler: (handler) => { finishGravityFall = handler; },
+  });
+  const { ipcMain, calls, state } = harness;
+  const stateChanges = () => calls.filter(([, channel]) => channel === "state-change");
+  const dragLocked = () => calls.filter(([name]) => name === "setDragLocked").at(-1)[1];
+
+  // Drag released in mid-air: end-drag-reaction is held for the fall.
+  ipcMain.send("drag-end", true);
+  ipcMain.send("end-drag-reaction");
+  assert.deepStrictEqual(stateChanges(), []);
+
+  // The falling pet is caught in place: the press takes the lock, the caught
+  // fall releases the held end-drag-reaction, the renderer asks to resume.
+  ipcMain.send("drag-lock", true);
+  assert.strictEqual(dragLocked(), true);
+  falling = false;
+  finishGravityFall(false, null);
+  state.currentState = "thinking";
+  state.currentSvg = "think.svg";
+  ipcMain.send("resume-from-reaction");
+
+  assert.deepStrictEqual(stateChanges(), [
+    ["sendToRenderer", "state-change", "thinking", "think.svg", { resumeFromReaction: true }],
+  ]);
+  assert.strictEqual(dragLocked(), true, "the resume arrives while the catching press still holds the lock");
 });
 
 test("pet interaction IPC relays only supported drag directions", () => {
