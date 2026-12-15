@@ -2332,13 +2332,18 @@ function applyCodexPetVisualToObject(objectEl, file, options = {}) {
       if (warn) warnCodexPetVisualBridgeOnce("v1 marker missing");
       return false;
     }
-    const unchanged = root.getAttribute("data-clawd-codex-pet-visual") === visual;
+    const previousVisual = root.getAttribute("data-clawd-codex-pet-visual");
+    const unchanged = previousVisual === visual;
     if (!unchanged) root.setAttribute("data-clawd-codex-pet-visual", visual);
     if (visual === "drag-directional") {
       const direction = normalizeDragDirection(options.direction);
       if (direction && root.getAttribute("data-clawd-drag-direction") !== direction) {
         root.setAttribute("data-clawd-drag-direction", direction);
       }
+    } else if (previousVisual === "drag-directional") {
+      // Release can precede the next visual. Clearing left while the drag is
+      // still visible would briefly show the wrapper's default right row.
+      root.removeAttribute("data-clawd-drag-direction");
     }
     if (unchanged && options.restart === true) restartCodexPetVisualAnimation(root);
     return true;
