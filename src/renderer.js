@@ -42,10 +42,14 @@ const displayScaleZoomByDocument = new WeakMap();
 const DISPLAY_SCALE_RELOAD_DEBOUNCE_MS = 400;
 const WAKE_OBJECT_RELOAD_RETRIES = 1;
 const LOW_POWER_PAUSE_STYLE_ID = "clawd-low-power-pause-svg";
-// Deep sleep can sit on screen all night, so those states always pause: the
-// user's low-power switch is about optional idle states, not about burning CPU
-// on a sleeping pose.
+// Deep sleep can sit on screen all night, so those states pause by default:
+// the user's low-power switch is about optional idle states, not about burning
+// CPU on a sleeping pose. The only exception is the opt-in "deep sleep plays on
+// AC" switch, and only while the pet is visible and on external power.
 const DEEP_SLEEP_PAUSE_STATES = new Set(["collapsing", "sleeping"]);
+// navigator.getBattery() normally answers at once; past this the power source
+// counts as unknown (deep sleep stays paused) and the failure is logged.
+const POWER_SOURCE_READ_TIMEOUT_MS = 5000;
 const LOW_POWER_OPTIONAL_PAUSE_STATES = new Set(["idle", "mini-idle", "dozing"]);
 const LOW_POWER_BOUNDARY_EPSILON_MS = 80;
 const CLOUDLING_POINTER_BRIDGE_STATES = new Set(["idle", "mini-idle", "mini-peek"]);
@@ -63,6 +67,15 @@ const CODEX_PET_VISUAL_BY_FILE = Object.freeze({
   "codex-pet-drag-directional-loop.svg": "drag-directional",
 });
 let lowPowerIdleMode = false;
+let deepSleepAnimationOnAc = false;
+// true = on AC (or no battery / backend default), false = on battery,
+// null = no reading yet or the read failed. Only true lets deep sleep play.
+let powerSourceOnAc = null;
+let powerSourceReadStarted = false;
+let powerSourceManager = null;
+let powerSourceReadTimer = null;
+let powerSourceFailureLogged = false;
+let deepSleepPlaybackAllowed = false;
 let lowPowerIdlePauseTimer = null;
 let displayScaleReloadTimer = null;
 let lowPowerSvgPaused = false;
@@ -345,9 +358,13 @@ function setCurrentScriptedSvgLowPowerPaused(paused) {
   } catch {}
 }
 
+function isDeepSleepPlaybackAllowed() {
+  return deepSleepAnimationOnAc && powerSourceOnAc === true && !petHidden;
+}
+
 function shouldPauseAnimationsForState(state) {
-  return DEEP_SLEEP_PAUSE_STATES.has(state)
-    || (lowPowerIdleMode && LOW_POWER_OPTIONAL_PAUSE_STATES.has(state));
+  if (DEEP_SLEEP_PAUSE_STATES.has(state)) return !deepSleepPlaybackAllowed;
+  return lowPowerIdleMode && LOW_POWER_OPTIONAL_PAUSE_STATES.has(state);
 }
 
 function shouldPauseForLowPower() {
@@ -513,6 +530,120 @@ function setLowPowerIdleMode(enabled) {
   // Re-evaluate either way: turning the switch off must still keep deep sleep
   // paused, while optional idle states resume.
   scheduleLowPowerIdlePause();
+}
+
+// A theme's static deep-sleep substitute (Cloudling) is chosen when main's
+// state request is rendered, so a policy flip while the pose is on screen has
+// to ask main to re-send it. Only ask when the shown asset is the wrong one:
+// re-rendering cancels any reaction, and a reaction gets the right asset from
+// the state main re-sends when it ends.
+function requestLowPowerVisualRefreshIfStale() {
+  if (isReacting || isDragReacting) return false;
+  const state = currentState;
+  if (!DEEP_SLEEP_PAUSE_STATES.has(state)) return false;
+  const override = _lowPowerStaticImageOverrides && _lowPowerStaticImageOverrides[state];
+  if (!override || !override.from || !override.to) return false;
+  const shown = pendingNext ? pendingSvgFile : currentDisplayedSvg;
+  const wanted = shouldPauseAnimationsForState(state) ? override.to : override.from;
+  // Anything else on screen (a reaction, another pose) is left alone.
+  const showsThisPose = shown === override.from || shown === override.to;
+  if (!showsThisPose || shown === wanted) return false;
+  if (!window.electronAPI || typeof window.electronAPI.requestLowPowerVisualRefresh !== "function") return false;
+  window.electronAPI.requestLowPowerVisualRefresh({ state, file: override.from });
+  return true;
+}
+
+function applyDeepSleepPlaybackPolicy() {
+  const next = isDeepSleepPlaybackAllowed();
+  if (next === deepSleepPlaybackAllowed) return;
+  deepSleepPlaybackAllowed = next;
+  if (!DEEP_SLEEP_PAUSE_STATES.has(currentState)) return;
+  // Allowed: resume now and drop any pending pause timer. Disallowed: the
+  // current pose starts the normal pause path (grace period, then the next
+  // loop boundary) instead of freezing on an arbitrary frame.
+  scheduleLowPowerIdlePause();
+  requestLowPowerVisualRefreshIfStale();
+}
+
+function logPowerSourceFailureOnce(reason, err) {
+  if (powerSourceFailureLogged) return;
+  powerSourceFailureLogged = true;
+  try {
+    console.warn(`Clawd: power source unavailable (${reason}); deep sleep stays paused.`, err ? String(err) : "");
+  } catch {}
+}
+
+function readPowerSourceFromManager(manager) {
+  // Chromium reports charging=true for "on AC", "no battery" and "the
+  // platform query failed" alike, so all of them count as on AC.
+  return manager && typeof manager.charging === "boolean" ? manager.charging : null;
+}
+
+function setPowerSourceOnAc(value) {
+  powerSourceOnAc = value === true ? true : (value === false ? false : null);
+  applyDeepSleepPlaybackPolicy();
+}
+
+function handleChargingChange() {
+  setPowerSourceOnAc(readPowerSourceFromManager(powerSourceManager));
+}
+
+function startPowerSourceWatch() {
+  if (!deepSleepAnimationOnAc || powerSourceReadStarted) return;
+  powerSourceReadStarted = true;
+  const nav = typeof navigator !== "undefined" ? navigator : null;
+  if (!nav || typeof nav.getBattery !== "function") {
+    logPowerSourceFailureOnce("getBattery-missing");
+    return;
+  }
+  powerSourceReadTimer = setTimeout(() => {
+    powerSourceReadTimer = null;
+    // Still null, so deep sleep is already paused; a late answer still counts.
+    if (!powerSourceManager) logPowerSourceFailureOnce("getBattery-timeout");
+  }, POWER_SOURCE_READ_TIMEOUT_MS);
+  let pending;
+  try {
+    pending = Promise.resolve(nav.getBattery());
+  } catch (err) {
+    pending = Promise.reject(err);
+  }
+  pending.then((manager) => {
+    if (powerSourceReadTimer) {
+      clearTimeout(powerSourceReadTimer);
+      powerSourceReadTimer = null;
+    }
+    if (!manager || typeof manager.addEventListener !== "function") {
+      logPowerSourceFailureOnce("getBattery-invalid");
+      return;
+    }
+    powerSourceManager = manager;
+    manager.addEventListener("chargingchange", handleChargingChange);
+    handleChargingChange();
+  }, (err) => {
+    if (powerSourceReadTimer) {
+      clearTimeout(powerSourceReadTimer);
+      powerSourceReadTimer = null;
+    }
+    logPowerSourceFailureOnce("getBattery-rejected", err);
+  });
+}
+
+// Blink hands back one BatteryManager whose `charging` is the last value it
+// received, so right after a wake (or un-hide) this may still be stale. It is
+// only a cheap re-check that never waits; the chargingchange event that
+// follows is what actually corrects a stale value.
+function recheckPowerSource() {
+  if (!deepSleepAnimationOnAc || !powerSourceManager) return;
+  handleChargingChange();
+}
+
+function setDeepSleepAnimationOnAc(enabled) {
+  deepSleepAnimationOnAc = !!enabled;
+  if (deepSleepAnimationOnAc) {
+    startPowerSourceWatch();
+    recheckPowerSource();
+  }
+  applyDeepSleepPlaybackPolicy();
 }
 
 function isSvgFile(file) {
@@ -1689,6 +1820,9 @@ let miniLeftFlip = false;
 if (window.electronAPI && typeof window.electronAPI.onLowPowerIdleModeChange === "function") {
   window.electronAPI.onLowPowerIdleModeChange(setLowPowerIdleMode);
 }
+if (window.electronAPI && typeof window.electronAPI.onDeepSleepAnimationOnAcChange === "function") {
+  window.electronAPI.onDeepSleepAnimationOnAcChange(setDeepSleepAnimationOnAc);
+}
 if (window.electronAPI && typeof window.electronAPI.onPetHiddenChange === "function") {
   window.electronAPI.onPetHiddenChange((hidden) => {
     const next = !!hidden;
@@ -1702,6 +1836,10 @@ if (window.electronAPI && typeof window.electronAPI.onPetHiddenChange === "funct
       refreshAccessoryLayout();
     }
     syncAccessorySvgLowPowerPaused(lowPowerSvgPaused);
+    // Deep sleep only plays while the pet can be seen: hiding sends the pose
+    // down the pause path, showing it again resumes from the latest reading.
+    if (!next) recheckPowerSource();
+    applyDeepSleepPlaybackPolicy();
   });
 }
 
@@ -3536,6 +3674,10 @@ function recoverFromSystemWake(payload) {
   const lowPowerWasPaused = lowPowerSvgPaused || hasLowPowerPauseStyle(rootBefore);
   const eyeTargetWasCurrentDocument = isEyeTrackingReady();
 
+  // The power source may have changed while the system slept. Read the cached
+  // value without waiting so the policy below starts from it; a stale cache is
+  // corrected by the chargingchange event that follows.
+  recheckPowerSource();
   // Do this even when the local mirror says false: the injected pause style or
   // the embedded SVG timeline can outlive that boolean across a system sleep.
   resumeCurrentSvgForLowPower();

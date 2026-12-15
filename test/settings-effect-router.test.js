@@ -277,6 +277,22 @@ describe("settings-effect-router", () => {
     ]);
   });
 
+  it("forwards the deep-sleep-on-AC switch to the renderer only", () => {
+    const { calls, emit } = createHarness();
+    emit({ deepSleepAnimationOnAc: true });
+    assert.deepStrictEqual(calls, [
+      ["updateMirrors", { deepSleepAnimationOnAc: true }],
+      ["sendToRenderer", "deep-sleep-animation-on-ac-change", true],
+    ]);
+
+    calls.length = 0;
+    emit({ deepSleepAnimationOnAc: false });
+    assert.deepStrictEqual(calls, [
+      ["updateMirrors", { deepSleepAnimationOnAc: false }],
+      ["sendToRenderer", "deep-sleep-animation-on-ac-change", false],
+    ]);
+  });
+
   it("routes language, session alias, and session HUD effects", () => {
     const { calls, emit } = createHarness();
 

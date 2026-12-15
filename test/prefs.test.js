@@ -98,6 +98,7 @@ describe("prefs.getDefaults", () => {
     assert.deepStrictEqual(d.petMouthAccessory, {});
     assert.strictEqual(d.testReactionsEnabled, false);
     assert.strictEqual(d.lowPowerIdleMode, false);
+    assert.strictEqual(d.deepSleepAnimationOnAc, false);
     assert.strictEqual(d.allowEdgePinning, false);
     assert.strictEqual(d.disableMiniMode, false);
     assert.strictEqual(d.keepSizeAcrossDisplays, false);
@@ -331,6 +332,7 @@ describe("prefs.validate", () => {
       petAccessory: "wizard-hat",
       petMouthAccessory: "cigarette",
       lowPowerIdleMode: "yes",
+      deepSleepAnimationOnAc: "yes",
       x: NaN,                // not finite
       bubbleFollowPet: true, // ok
       sessionHudEnabled: "yes",
@@ -362,6 +364,7 @@ describe("prefs.validate", () => {
     assert.deepStrictEqual(v.petAccessory, {});
     assert.deepStrictEqual(v.petMouthAccessory, {});
     assert.strictEqual(v.lowPowerIdleMode, false);
+    assert.strictEqual(v.deepSleepAnimationOnAc, false);
     assert.strictEqual(v.x, 0);
     assert.strictEqual(v.bubbleFollowPet, true);
     assert.strictEqual(v.sessionHudEnabled, true);
@@ -511,6 +514,7 @@ describe("prefs.validate", () => {
       soundMuted: true,
       soundVolume: 0.4,
       lowPowerIdleMode: true,
+      deepSleepAnimationOnAc: true,
       bubbleFollowPet: true,
       sessionHudEnabled: false,
       sessionHudShowStateLabels: false,
@@ -541,6 +545,7 @@ describe("prefs.validate", () => {
     assert.strictEqual(v.soundMuted, true);
     assert.strictEqual(v.soundVolume, 0.4);
     assert.strictEqual(v.lowPowerIdleMode, true);
+    assert.strictEqual(v.deepSleepAnimationOnAc, true);
     assert.strictEqual(v.bubbleFollowPet, true);
     assert.strictEqual(v.sessionHudEnabled, false);
     assert.strictEqual(v.sessionHudShowStateLabels, false);
