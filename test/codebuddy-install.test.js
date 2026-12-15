@@ -478,8 +478,8 @@ describe("CodeBuddy hook installer", () => {
     hook = readJson(settingsPath).hooks.PermissionRequest[0].hooks[0];
     assert.strictEqual(hook.url, "https://new.example/permission");
     assert.strictEqual(hook.timeout, 30);
-    // Switching to a custom URL leaves the headers as they are.
-    assert.deepStrictEqual(hook.headers, { "x-keep": "yes", "X-Clawd-Agent-Id": "codebuddy" });
+    // A custom URL should not inherit the managed endpoint's routing header.
+    assert.deepStrictEqual(hook.headers, { "x-keep": "yes" });
   });
 
   it("names CodeBuddy in a header on the local permission hook, including an upgraded one", () => {

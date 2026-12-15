@@ -14,11 +14,11 @@ const path = require("path");
 const os = require("os");
 const {
   resolveNodeBin,
+  CLAWD_AGENT_ID_HEADER,
   buildPermissionUrl,
   isManagedPermissionUrl,
   resolveInstallServerPort,
   readRemoteIdentity,
-  CLAWD_AGENT_ID_HEADER,
   PERMISSION_PATH,
 } = require("./server-config");
 const {
@@ -35,7 +35,6 @@ const DEFAULT_PARENT_DIR = path.join(os.homedir(), ".codebuddy");
 const DEFAULT_CONFIG_PATH = path.join(DEFAULT_PARENT_DIR, "settings.json");
 const CLAWD_PERMISSION_HOOK_NAME = "clawd-on-desk.permission.v1";
 const REMOTE_HOOK_FLAG = "--clawd-ssh-remote";
-const CODEBUDDY_AGENT_ID = "codebuddy";
 // The exact command forms a Clawd installer writes: the local form
 // "<node>" "<dir>/codebuddy-hook.js" and the Remote SSH form with the flag.
 const CLAWD_HOOK_COMMAND_RE = new RegExp(`^"([^"]+)" "([^"]+)"( ${REMOTE_HOOK_FLAG})?$`);
@@ -98,6 +97,28 @@ function isManagedPermissionHook(hook) {
   return hook.name === CLAWD_PERMISSION_HOOK_NAME || isManagedPermissionUrl(hook.url);
 }
 
+// CodeBuddy omits agent_id from HTTP PermissionRequest. Add the routing
+// header only for Clawd endpoints; remove our own header when switching
+// away, without touching headers configured for a custom endpoint.
+function syncAgentHeader(hook, permissionUrl) {
+  const managed = isManagedPermissionUrl(permissionUrl);
+  if (!managed && !isManagedPermissionUrl(hook.url)) return false;
+  const headers = hook.headers && typeof hook.headers === "object" && !Array.isArray(hook.headers)
+    ? hook.headers : {};
+  const lower = CLAWD_AGENT_ID_HEADER.toLowerCase();
+  const keys = Object.keys(headers).filter(key => key.toLowerCase() === lower);
+  if (managed && keys.length === 1 && headers[CLAWD_AGENT_ID_HEADER] === "codebuddy") return false;
+  if (!managed && !keys.some(key => headers[key] === "codebuddy")) return false;
+  const next = { ...headers };
+  for (const key of keys) {
+    if (managed || headers[key] === "codebuddy") delete next[key];
+  }
+  if (managed) next[CLAWD_AGENT_ID_HEADER] = "codebuddy";
+  if (Object.keys(next).length) hook.headers = next;
+  else delete hook.headers;
+  return true;
+}
+
 function findManagedPermissionHook(entries) {
   if (!Array.isArray(entries)) return null;
   for (const entry of entries) {
@@ -109,32 +130,6 @@ function findManagedPermissionHook(entries) {
     if (isManagedPermissionHook(entry)) return entry;
   }
   return null;
-}
-
-// CodeBuddy's HTTP PermissionRequest body carries no agent_id, so the server
-// would attribute it to its default agent. A hook that points at a Clawd
-// endpoint names its sender in a header instead; the server reads it only
-// when the body has no agent_id. Other headers on the hook are kept, and a
-// user's custom approval endpoint is left exactly as configured.
-function ensureAgentHeader(hook) {
-  const lower = CLAWD_AGENT_ID_HEADER.toLowerCase();
-  const headers = hook.headers && typeof hook.headers === "object" && !Array.isArray(hook.headers)
-    ? hook.headers
-    : null;
-  if (headers
-    && headers[CLAWD_AGENT_ID_HEADER] === CODEBUDDY_AGENT_ID
-    && Object.keys(headers).filter((key) => key.toLowerCase() === lower).length === 1) {
-    return false;
-  }
-  const next = {};
-  if (headers) {
-    for (const [key, value] of Object.entries(headers)) {
-      if (key.toLowerCase() !== lower) next[key] = value;
-    }
-  }
-  next[CLAWD_AGENT_ID_HEADER] = CODEBUDDY_AGENT_ID;
-  hook.headers = next;
-  return true;
 }
 
 function parseClawdHookCommand(command) {
@@ -441,23 +436,34 @@ function registerCodeBuddyHooks(options = {}) {
     return finishRegistration();
   }
   const hookPort = remote ? remoteIdentity.remotePort : resolveInstallServerPort(options.port);
-  const permissionTarget = remote ? null : normalizePermissionTarget(options.permissionTarget);
+  const permissionTarget = remote
+    ? { mode: "custom", url: buildPermissionUrl(hookPort, remoteIdentity.routingNonce, remotePermissionTransport) }
+    : normalizePermissionTarget(options.permissionTarget);
   if (!Array.isArray(settings.hooks[permEvent])) {
     settings.hooks[permEvent] = [];
     changed = true;
   }
   const existingPermissionHook = findManagedPermissionHook(settings.hooks[permEvent]);
-  const permissionUrl = remote
-    ? buildPermissionUrl(hookPort, remoteIdentity.routingNonce, remotePermissionTransport)
-    : resolvePermissionUrl(permissionTarget, existingPermissionHook, hookPort);
-  const wantsAgentHeader = isManagedPermissionUrl(permissionUrl);
+  const permissionUrl = resolvePermissionUrl(permissionTarget, existingPermissionHook, hookPort);
   if (existingPermissionHook) {
     if (existingPermissionHook.name !== CLAWD_PERMISSION_HOOK_NAME) {
       existingPermissionHook.name = CLAWD_PERMISSION_HOOK_NAME;
       changed = true;
     }
-    refreshPermissionHook(existingPermissionHook);
+    const headerChanged = syncAgentHeader(existingPermissionHook, permissionUrl);
+    if (existingPermissionHook.url !== permissionUrl || headerChanged) {
+      existingPermissionHook.url = permissionUrl;
+      updated++;
+      changed = true;
+    }
+  } else {
+    const hook = { name: CLAWD_PERMISSION_HOOK_NAME, type: "http", url: permissionUrl, timeout: 600 };
+    syncAgentHeader(hook, permissionUrl);
+    settings.hooks[permEvent].push({ matcher: "", hooks: [hook] });
+    added++;
+    changed = true;
   }
+
   if (remote && existingPermissionHook) {
     // A stale second managed URL would carry an old nonce. Keep only the
     // entry that now points at this deployment.
@@ -469,26 +475,8 @@ function registerCodeBuddyHooks(options = {}) {
       changed = true;
     }
   }
-  if (!existingPermissionHook) {
-    const hook = { name: CLAWD_PERMISSION_HOOK_NAME, type: "http", url: permissionUrl, timeout: 600 };
-    if (wantsAgentHeader) ensureAgentHeader(hook);
-    settings.hooks[permEvent].push({
-      matcher: "",
-      hooks: [hook],
-    });
-    added++;
-    changed = true;
-  }
 
   return finishRegistration();
-
-  // A new URL or a missing agent header both count as one update.
-  function refreshPermissionHook(hook) {
-    let hookUpdated = false;
-    if (hook.url !== permissionUrl) { hook.url = permissionUrl; hookUpdated = true; }
-    if (wantsAgentHeader && ensureAgentHeader(hook)) hookUpdated = true;
-    if (hookUpdated) { updated++; changed = true; }
-  }
 
   function finishRegistration() {
     if (added > 0 || changed) {
@@ -589,7 +577,6 @@ module.exports = {
   CODEBUDDY_HOOK_EVENTS,
   __test: {
     buildRemoteHookCommand,
-    ensureAgentHeader,
     findManagedPermissionHook,
     isManagedPermissionHook,
     isManagedPermissionUrl,

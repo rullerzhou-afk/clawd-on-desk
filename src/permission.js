@@ -3920,9 +3920,8 @@ function hidePermissionBubbleSafely(permEntry) {
 
 // A remote-only entry (bubbles disabled, decided over Feishu/Telegram) has no
 // desktop bubble to drop — route it through the shared no-decision path.
-function dismissPermissionForTerminal(perm, preparedFocusOptions = null) {
+function dismissPermissionForTerminal(perm, focusOptions = preparePermissionTerminalFocus(perm)) {
   if (!perm) return;
-  const focusOptions = preparedFocusOptions || preparePermissionTerminalFocus(perm);
   if (perm.remoteOnly) {
     resolvePermissionEntry(
       perm,
@@ -3965,6 +3964,7 @@ function dismissPermissionForTerminal(perm, preparedFocusOptions = null) {
 }
 
 function preparePermissionTerminalFocus(perm) {
+  if (!perm) return null;
   const fallbackEntry = buildPermissionFocusEntry(perm);
   const focusHandoff = typeof ctx.capturePermissionFocus === "function"
     ? ctx.capturePermissionFocus(perm, fallbackEntry) : null;

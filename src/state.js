@@ -3536,15 +3536,6 @@ function updateSession(sessionId, state, event, opts = {}) {
       ? existing.opencodeAttachUrl : opencodeAttachUrl
   ) : null;
   const base = { opencodeAttachUrl: attachUrl, opencodeAttachSource: attachSource, sourcePid: srcPid, wtHwnd: srcWtHwnd, cwd: srcCwd, editor: srcEditor, pidChain: srcPidChain, tmuxSocket: srcTmuxSocket, tmuxClient: srcTmuxClient, orcaPaneKey: srcOrcaPaneKey, herdrPaneId: srcHerdr.herdrPaneId, herdrSocket: srcHerdr.herdrSocket, agentPid: srcAgentPid, agentId: srcAgentId, profileId: (existing && existing.profileId) || profileId || "local", rawSessionId: (existing && existing.rawSessionId) || rawSessionId || sessionId, sessionAutomationIdentity: srcSessionAutomationIdentity, host: srcHost, wslDistro: srcWslDistro, claudeConfigDir: srcClaudeConfigDir, claudeEntrypoint: srcClaudeEntrypoint, headless: srcHeadless, platform: srcPlatform, model: srcModel, provider: srcProvider, codexOriginator: srcCodexOriginator, codexSource: srcCodexSource, ...srcCodexProfile, codexClientEphemeral: mergeCodexClientEphemeral(existing, opts), codebuddyClient: srcCodebuddyClient, dshCarrier: srcDshCarrier, ghosttyTerminalId: srcGhosttyTerminalId, sessionTitle: srcSessionTitle, sessionTitleFromPrompt: srcSessionTitleFromPrompt, contextUsage: srcContextUsage, contextUsageOrigin: srcContextUsageOrigin, planProgress: srcPlanProgress, planProgressSource: srcPlanProgressSource, metadataUpdatedAt: srcMetadataUpdatedAt, assistantLastOutput: srcAssistantLastOutput, assistantLastOutputTruncated: srcAssistantLastOutputTruncated, lastToolName: srcToolName, transcriptPath: srcTranscriptPath, recentEvents, pidReachable, lastToolBoundaryAt: srcLastToolBoundaryAt, lastStopAt: srcLastStopAt, awaitingInputSinceStop: resolveAwaitingInputSinceStop(existing, event), muteNotificationSound: state === "notification" && muteNotificationSound === true, claudeBackgroundSubagentHoldAt };
-  // CodeBuddy cards keep their first-observed ordering across subsequent
-  // prompt/tool/Stop/Notification updates. This timestamp is server-owned;
-  // the hook cannot supply it and it does not affect activity/expiry clocks.
-  if (srcAgentId === "codebuddy") {
-    base.firstSeenAt = existing && Number.isFinite(existing.firstSeenAt) && existing.firstSeenAt > 0
-      ? existing.firstSeenAt
-      : existing && Number.isFinite(existing.updatedAt) && existing.updatedAt > 0
-        ? existing.updatedAt : Date.now();
-  }
   // Desktop apps can reopen a previous conversation on launch, so a start event
   // (see SESSION_START_EVENTS — "SessionStart", Copilot's raw "sessionStart",
   // Kiro's "agentSpawn") only means "opened" — not "used". A repeated start does
@@ -3556,6 +3547,15 @@ function updateSession(sessionId, state, event, opts = {}) {
   if (AWAITING_ACTIVITY_AGENTS.has(srcAgentId)) {
     base.awaitingActivity = SESSION_START_EVENTS.has(event)
       && !hasLivePendingPermissionForSession(sessionId, srcAgentId);
+  }
+  // CodeBuddy cards keep their first-observed ordering across subsequent
+  // prompt/tool/Stop/Notification updates. This timestamp is server-owned;
+  // the hook cannot supply it and it does not affect activity/expiry clocks.
+  if (srcAgentId === "codebuddy") {
+    base.firstSeenAt = existing && Number.isFinite(existing.firstSeenAt) && existing.firstSeenAt > 0
+      ? existing.firstSeenAt
+      : existing && Number.isFinite(existing.updatedAt) && existing.updatedAt > 0
+        ? existing.updatedAt : Date.now();
   }
   if (preserveCompletionAck) base.requiresCompletionAck = true;
   // #862: every branch below rebuilds the session object from `base`; carry the
