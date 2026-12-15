@@ -98,7 +98,10 @@ function resolveHookAgentId(data, options = {}) {
   }
 
   const headerAgentId = normalizeHookText(options.headerAgentId);
-  if (headerAgentId && HEADER_HOOK_AGENT_IDS.has(headerAgentId)) {
+  // The managed HTTP header only fills in a missing identity. An unfamiliar
+  // source or an explicit child marker must retain its existing body routing.
+  if (headerAgentId && HEADER_HOOK_AGENT_IDS.has(headerAgentId) && !hookSource
+    && !normalizeHookText(data && data.subagent_id) && !normalizeHookText(data && data.subagent_type)) {
     return { agentId: headerAgentId, source: "header", defaulted: false };
   }
   return { agentId: DEFAULT_HOOK_AGENT_ID, source: "default", defaulted: true };
