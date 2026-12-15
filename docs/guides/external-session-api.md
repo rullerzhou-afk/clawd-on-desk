@@ -41,7 +41,10 @@ closes only the corresponding client's old sockets, with code 1008.
 token there; it stays in memory, never URLs or browser storage. Arrow keys select
 a session and Enter opens it. Question/feedback drafts, input focus and cursor
 selection survive unrelated updates but are discarded when the request or
-corresponding access ends.
+corresponding access ends. While a decision is in flight, the board disables
+all competing actions for that request, even as other sessions update. A
+validation error lets you correct the submission. If the outcome is unknown,
+check the original request before reconnecting. The board never resends it.
 
 ## Authentication and ordering
 

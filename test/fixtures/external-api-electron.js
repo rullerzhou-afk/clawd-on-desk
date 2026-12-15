@@ -160,10 +160,51 @@ async function main() {
   }
   async function capture(win, name, width, height) {
     if (width) win.setContentSize(width, height);
-    await run(win, "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
     const file = path.join(runDir, name + ".png");
-    fs.writeFileSync(file, (await win.webContents.capturePage()).toPNG());
+    // Resizing an offscreen window can leave its previous GPU surface stale.
+    // Only the screenshot may retry, never the click or its command.
+    for (let attempt = 0; ; attempt++) {
+      await run(win, "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+      try {
+        fs.writeFileSync(file, (await win.webContents.capturePage()).toPNG());
+        break;
+      } catch (error) {
+        if (error.message !== "UnknownVizError" || attempt >= 2) throw error;
+        win.webContents.invalidate();
+      }
+    }
     return file;
+  }
+  // Hold a command before send while an unrelated, real WS update rebuilds the
+  // card. Release it through the real client, or simulate a validation failure.
+  let actionNumber = 0;
+  async function clickDuringUpdate(expression, group = "#permissions", reject = false) {
+    await run(board, `(() => {
+      const proto = ClawdExternalSessionClient.ExternalSessionClient.prototype;
+      const send = proto.command;
+      window.actionCalls = 0;
+      proto.command = function(...args) {
+        if (++window.actionCalls > 1) return Promise.resolve({ status: 'busy' });
+        return new Promise(resolve => {
+          window.releaseAction = reject => {
+            proto.command = send;
+            delete window.releaseAction;
+            resolve(reject ? { status: 'invalid' } : send.apply(this, args));
+          };
+        });
+      };
+    })()`);
+    await click(board, expression);
+    assert.equal(await run(board, "window.actionCalls"), 1, expression);
+    const model = "while-submitting-" + ++actionNumber;
+    state.updateSessionMetadata("qa-codex", { expectedAgentId: "codex", model });
+    await waitPage(board, "document.querySelector('[data-session-id=qa-codex]')?.textContent.includes('" + model + "')", "unrelated update missing");
+    const controls = await run(board, "Array.from(document.querySelectorAll('" + group + " button'), b => b.disabled)");
+    assert.ok(controls.length && controls.every(Boolean), expression + " unlocked during an unrelated update");
+    await run(board, "(" + expression + ").click(); void 0;");
+    assert.equal(await run(board, "window.actionCalls"), 1, "duplicate command before receipt");
+    await run(board, "window.releaseAction(" + reject + "); void 0;");
+    if (reject) await waitPage(board, "!(" + expression + ").disabled", "explicit rejection did not restore the action");
   }
   async function switchSetting(key, value) {
     await click(settingsWindow, "ClawdSettingsCore.state.mountedControls.generalSwitches.get(" + JSON.stringify(key) + ").element");
@@ -261,9 +302,12 @@ async function main() {
     await capture(board, "board-320", 320, 844);
     await capture(board, "board-900", 900, 920);
     await capture(readonlyBoard, "board-readonly", 390, 844);
-    await click(board, "document.querySelector('#permissions button')");
+    await clickDuringUpdate("document.querySelector('#permissions button')", "#permissions", true);
+    assert.equal(pending.settled, false);
+    await clickDuringUpdate("document.querySelector('#permissions button')");
     const response = await pending.response;
     assert.equal(JSON.parse(response.body).hookSpecificOutput.decision.behavior, "allow");
+    await waitPage(board, "!document.querySelector('#permissions button') && document.getElementById('feedback').textContent === 'Decision sent.'", "receipt missing after card withdrawal");
     await editClient(readonlyClient.client, "Scoped display", true, false);
     await waitPage(readonlyBoard, "document.getElementById('client-info').textContent.includes('Scoped display') && document.getElementById('client-info').textContent.includes('Open sessions')", "live grants not updated");
     assert.equal(store.authenticate(readonlyClient.token).client.name, "Scoped display");
@@ -348,7 +392,7 @@ async function main() {
     assert.equal(await run(readonlyBoard, "document.querySelector('.answer-form') === null"), true);
     await run(board, "document.querySelector('.answer-form').scrollIntoView({block:'start'});void 0;");
     await capture(board, "question-form", 900, 1200);
-    await click(board, "document.querySelector('.answer-form button[type=submit]')");
+    await clickDuringUpdate("document.querySelector('.answer-form button[type=submit]')");
     const answered = JSON.parse((await pending.response).body).hookSpecificOutput.decision;
     assert.equal(answered.updatedInput.answers[input.questions[0].question], "中文");
     assert.equal(answered.updatedInput.answers[input.questions[1].question], "Unit, UI, Smoke");
@@ -358,12 +402,12 @@ async function main() {
     assert.equal(await run(readonlyBoard, "document.querySelector('.plan-text') === null"), true);
     await run(board, "document.querySelector('.plan-text').scrollIntoView({block:'start'});void 0;");
     await capture(board, "plan-review", 900, 1200);
-    await click(board, "Array.from(document.querySelectorAll('#permissions button')).find(button => button.textContent === 'Approve plan')");
+    await clickDuringUpdate("Array.from(document.querySelectorAll('#permissions button')).find(button => button.textContent === 'Approve plan')");
     assert.deepEqual(JSON.parse((await plan.response).body).hookSpecificOutput.decision.updatedInput, planInput);
     const revision = postPermission(harness.port, { agent_id: "claude-code", session_id: "qa-plan-revision", tool_name: "ExitPlanMode", tool_input: planInput });
     await waitPage(board, "document.querySelector('.plan-feedback-form')", "revision form missing");
     await run(board, "(() => { const field=document.querySelector('.plan-feedback-form textarea');field.value='Add rollback verification.';field.dispatchEvent(new Event('input',{bubbles:true})); })();");
-    await click(board, "document.querySelector('.plan-feedback-form button[type=submit]')");
+    await clickDuringUpdate("document.querySelector('.plan-feedback-form button[type=submit]')");
     assert.equal(JSON.parse((await revision.response).body).hookSpecificOutput.decision.message, "Add rollback verification.");
     desktopPermissionsEnabled = true;
     const trustedSid = "codex:019e115a-4df2-7ed0-b90e-8e6345aca777";
@@ -372,7 +416,7 @@ async function main() {
       tool_input: { command: "echo typed fixture", description: "Run the isolated trust check" } };
     const trust = postPermission(harness.port, toolPayload);
     await waitPage(board, "Array.from(document.querySelectorAll('#permissions button')).some(button => button.textContent === 'Trust this session…')", "trust action missing");
-    await click(board, "Array.from(document.querySelectorAll('#permissions button')).find(button => button.textContent === 'Trust this session…')");
+    await clickDuringUpdate("Array.from(document.querySelectorAll('#permissions button')).find(button => button.textContent === 'Trust this session…')");
     await waitPage(board, "document.querySelector('#trust-confirmation')?.open", "trust confirmation missing");
     assert.equal(trust.settled, false); assert.equal(automationStore.list().length, 0);
     await capture(board, "session-trust-confirmation", 900, 1000);
@@ -380,14 +424,14 @@ async function main() {
     assert.equal(trust.settled, false); assert.equal(automationStore.list().length, 0);
     await click(board, "Array.from(document.querySelectorAll('#permissions button')).find(button => button.textContent === 'Trust this session…')");
     await waitPage(board, "document.querySelector('#trust-confirmation')?.open", "second trust confirmation missing");
-    await click(board, "Array.from(document.querySelectorAll('#trust-confirmation button')).find(button => button.textContent === 'Allow and trust this session')");
+    await clickDuringUpdate("Array.from(document.querySelectorAll('#trust-confirmation button')).find(button => button.textContent === 'Allow and trust this session')");
     assert.equal(JSON.parse((await trust.response).body).hookSpecificOutput.decision.behavior, "allow");
     await waitPage(board, "document.querySelector('#session-grants button')", "owned grant not visible");
     const automatic = postPermission(harness.port, toolPayload);
     assert.equal(JSON.parse((await automatic.response).body).hookSpecificOutput.decision.behavior, "allow");
     await run(board, "document.querySelector('#session-grants').scrollIntoView({block:'start'});void 0;");
     await capture(board, "session-trust-active", 900, 1200);
-    await click(board, "document.querySelector('#session-grants button')");
+    await clickDuringUpdate("document.querySelector('#session-grants button')", "#session-grants");
     await waitPage(board, "document.querySelector('#session-grants button') === null", "grant still visible after revoke");
     assert.equal(automationStore.list()[0].mode, "off");
     await settings.applyUpdate("lang", "zh");
@@ -396,6 +440,7 @@ async function main() {
     const result = { questionAnswers: true, answerDraftSurvivesUpdate: true, answerFocusSurvivesUpdate: true, planAcceptanceUsesOriginal: true, planFeedback: true,
       readonlyCannotReadInteractionContent: true, explicitNewScopes: true, trustRequiresConfirmation: true, trustCancelDoesNotGrant: true,
       sessionTrustGrant: true, subsequentToolAutoAllowed: true, sessionTrustRevoked: true,
+      pendingActionsSurviveUpdates: true, rejectedActionCanBeCorrected: true,
       trustSource: "synthetic official Codex payload through production route/coordinator",
       screenshots: ["question-form.png", "plan-review.png", "session-trust-confirmation.png", "session-trust-active.png", "settings-interactions-zh.png"] };
     fs.writeFileSync(path.join(runDir, "electron-interactions-smoke.json"), JSON.stringify(result, null, 2));
