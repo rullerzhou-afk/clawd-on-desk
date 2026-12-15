@@ -9,4 +9,10 @@ contextBridge.exposeInMainWorld("companionPet", {
   drag(phase, x, y) {
     ipcRenderer.send("companion:drag", phase, { x, y });
   },
+  setHit(onBody) {
+    ipcRenderer.send("companion:hit", !!onBody);
+  },
+  onPointer(callback) {
+    ipcRenderer.on("companion:pointer", (_event, pointer) => callback(pointer));
+  },
 });

@@ -200,6 +200,7 @@ const createAgentRuntimeMain = require("./agent-runtime-main");
 const { loadCodexProfiles } = require("./codex-profiles");
 const createFloatingWindowRuntime = require("./floating-window-runtime");
 const createPetWindowRuntime = require("./pet-window-runtime");
+const { createWinDragWatchdog } = require("./win-drag-watchdog");
 const { createRendererConfigChannel } = require("./renderer-config-channel");
 const { collectRequiredAssetFiles } = require("./theme-schema");
 const { describeGeometrySync } = require("./pet-accessory-state");
@@ -233,6 +234,7 @@ const LINUX_WINDOW_TYPE = "toolbar";
 const THEME_SWITCH_FADE_OUT_MS = 140;
 const THEME_SWITCH_FADE_IN_MS = 180;
 const THEME_SWITCH_FADE_FALLBACK_MS = 4000;
+const FOCUS_HELPER_START_FALLBACK_MS = 5000;
 
 applyWindowsAppUserModelId(app, process.platform);
 
@@ -1210,7 +1212,8 @@ const petWindowRuntime = createPetWindowRuntime({
   // display, manual hide) funnels through releaseStrandedDragLock and hence
   // through this hook: one full cross-process cleanup instead of each caller
   // reimplementing it.
-  onStrandedDragLockReleased: () => {
+  onStrandedDragLockReleased: (dragId) => {
+    dragWatchdog.disarm();
     idlePaused = false;
     mouseOverPet = false;
     // A stalled input window may never acknowledge its forced release.
@@ -1218,7 +1221,7 @@ const petWindowRuntime = createPetWindowRuntime({
     // An alive renderer with a phantom capture (its isDragging still true
     // because the closing event was swallowed) drops it through the normal
     // stop path, so gesture state, drag reaction and the input gate unwind.
-    sendToHitWin("force-drag-release");
+    sendToHitWin("force-drag-release", dragId);
   },
   screen,
   isWin,
@@ -1292,6 +1295,13 @@ const petWindowRuntime = createPetWindowRuntime({
   // whichever of its own three transition-end points comes next.
   notifyMiniTopologyChangedDuringTransition: () => _mini.notifyTopologyChangedDuringTransition(),
   exitMiniMode: () => exitMiniMode(),
+});
+
+const dragWatchdog = createWinDragWatchdog({
+  isWin,
+  onStrandedRelease: (dragId) => {
+    if (petWindowRuntime.releaseStrandedDragLock(dragId)) petWindowRuntime.syncHitWin();
+  },
 });
 
 function getObjRect(bounds) {
@@ -1905,6 +1915,9 @@ function syncRendererStateAfterLoad({ includeStartupRecovery = true } = {}) {
   sendToRenderer("pet-tint-change", resolvePetTintPayload(tintId, activeTheme));
   deliverAccessorySlotsSnapshot(activeTheme);
   sendToRenderer("low-power-idle-mode-change", lowPowerIdleMode);
+  // A reloaded renderer starts with the switch off and no power reading; this
+  // makes it subscribe to the battery again when the switch is on.
+  sendToRenderer("deep-sleep-animation-on-ac-change", _settingsController.get("deepSleepAnimationOnAc") === true);
   sendToRenderer("pet-hidden-change", petWindowRuntime.isPetEffectivelyHidden());
   if (_mini.getMiniMode()) {
     sendToRenderer("mini-mode-change", true, _mini.getMiniEdge());
@@ -2223,6 +2236,8 @@ const topmostRuntime = createTopmostRuntime({
   // pet-window-runtime's single ignore-mouse writer instead of this module
   // calling hitWin.setIgnoreMouseEvents() directly.
   setImeEditingPetDodge: (value) => petWindowRuntime.setImeEditingPetDodge(value),
+  // companionPets is only set once the companion pets start, so it is read when a replay runs.
+  getCompanionPetWindows: () => companionPets?.windows() || [],
 });
 const {
   reassertWinTopmost,
@@ -3008,6 +3023,7 @@ const _tickCtx = {
   getObjRect,
   getHitRectScreen,
   getAssetPointerPayload,
+  tickDragWatchdog: () => dragWatchdog.tick(),
   // Never drag, menus or hover; null → use the regular cursor query.
   getVisualCursorPoint: _kwinCursor ? () => _kwinCursor.getPoint() : null,
   get roam() { return _roam; },
@@ -3030,6 +3046,8 @@ const {
   captureGhosttyTerminalId,
   clearMacFocusCooldownTimer,
 } = _focus;
+const { startAfterPendingLoads } = require("./start-after-pending-loads");
+const { webContents: electronWebContents } = require("electron");
 
 function getFocusableLocalHudSessionIds() {
   if (!_state || typeof _state.buildSessionSnapshot !== "function") return [];
@@ -4962,6 +4980,12 @@ function startCompanionPets() {
       BrowserWindow, ipcMain, screen, Menu: require("electron").Menu, sizes: SIZES, getMainBounds: getPetWindowBounds,
       savePosition, hidePet: id => companionPets.action({ op: "visibility", id, visible: false }),
       openManagement: () => settingsWindowRuntime.open({ tab: "companions" }), t,
+      // _menu is created further down at module level, so it is read when a menu is opened.
+      popupMenu: (menu, onClose) => _menu.popupMenuFromOwner(menu, onClose),
+      // macOS only: a shown companion gets its window level, and a moved or resized one is
+      // checked against the text-input bubbles. Read when called, like the menu above.
+      onShown: win => topmostRuntime.refreshCompanionPet(win),
+      onGeometryChanged: () => topmostRuntime.syncCompanionDodges(),
     }),
     getFacts: () => ({ sessions: _state.getCompanionPresentationSessions(), pendingPermissions,
       isNotificationEnabled: id => _runtimeAgentGate.isAgentNotificationHookEnabled(id),
@@ -5827,12 +5851,34 @@ function createWindow() {
       syncHitStateAfterLoad();
     },
     onRenderProcessGone: (details, ownedHitWin) => {
+      if (isQuitting || ownedHitWin !== hitWin) return;
       safeConsoleError("hitWin renderer crashed:", details.reason);
+      const interrupted = isWin && petWindowRuntime.isDragLocked();
+      dragWatchdog.disarm();
       petWindowRuntime.setDragLocked(false);
       petWindowRuntime.clearDragSnapshot();
       idlePaused = false;
       mouseOverPet = false;
-      petWindowRuntime.reloadWindowWebContents(ownedHitWin, { crashKey: "hitWin", details });
+      try {
+        // The input renderer cannot send drag-end after a crash. Loose drag
+        // bounds can put the whole hit area in a gap between offset displays.
+        if (interrupted && !_mini.getMiniMode() && !_mini.getMiniTransitioning()) {
+          sendToRenderer("end-drag-reaction");
+          const bounds = getPetWindowBounds();
+          const target = bounds && computeFinalDragBounds(bounds, getEffectiveCurrentPixelSize());
+          if (target && (target.x !== bounds.x || target.y !== bounds.y)) {
+            applyPetWindowBounds(target);
+            flushRuntimeStateToPrefs();
+          }
+          syncHitWin();
+          syncDisplayedVisualGeometry();
+          repositionAnchoredFloatingSurfaces();
+        }
+      } catch (err) {
+        safeConsoleError("Could not restore pet position after input renderer loss:", err.message);
+      } finally {
+        petWindowRuntime.reloadWindowWebContents(ownedHitWin, { crashKey: "hitWin", details });
+      }
     },
   });
 
@@ -5863,6 +5909,13 @@ function createWindow() {
     getCurrentState: () => _state.getCurrentState(),
     getCurrentSvg: () => _state.getCurrentSvg(),
     sendToRenderer,
+    refreshLowPowerVisual: refreshDisplayedVisualForLowPowerMode,
+    isReactionVisualActive: () => {
+      if (!displayedVisualProjection) return false;
+      const snapshot = displayedVisualProjection.getSnapshot();
+      const visual = snapshot.requested || snapshot.committed;
+      return !!(visual && visual.source === "reaction");
+    },
     requestDragReaction,
     requestClickReaction,
     refreshIdleVisualAfterDrag,
@@ -5880,12 +5933,20 @@ function createWindow() {
       if (themeRuntime.isReloadInProgress()) return;
       petWindowRuntime.recoverVisiblePetAfterRendererLoad();
     },
-    setDragLocked: (value) => {
+    setDragLocked: (value, releaseDelta) => {
       if (value) {
         _mini.cancelPendingMiniPeek(true);
         topmostRuntime.raisePetWindows();
+      } else {
+        dragWatchdog.disarm();
       }
-      petWindowRuntime.setDragLocked(value);
+      petWindowRuntime.setDragLocked(value, releaseDelta);
+    },
+    onDragWatchdogStart: (drag) => dragWatchdog.onDragStart(drag),
+    onDragWatchdogMove: () => dragWatchdog.onDragMove(),
+    onDragWatchdogEnd: () => dragWatchdog.disarm(),
+    onDragLockAcquired: () => {
+      if (_tick && typeof _tick.scheduleSoon === "function") _tick.scheduleSoon(50);
     },
     setMouseOverPet: (value) => { mouseOverPet = !!value; },
     cancelRoam: () => _roam.cancelRoam(),
@@ -5940,7 +6001,6 @@ function createWindow() {
     updateBubble: _updateBubble,
   });
 
-  initFocusHelper();
   startMainTick();
   // Silently connect any remote SSH profile flagged "connect on launch" once
   // the hook server is ACTUALLY listening and its real port is known.
@@ -6704,6 +6764,13 @@ if (!gotTheLock) {
     } catch (err) {
       console.warn("Clawd: failed to open first-run tutorial:", err && err.message);
     }
+    // Start the focus helper once the startup windows have launched their
+    // renderers; see start-after-pending-loads.js.
+    startAfterPendingLoads(electronWebContents.getAllWebContents(), initFocusHelper, {
+      fallbackMs: FOCUS_HELPER_START_FALLBACK_MS,
+      isQuitting: () => isQuitting,
+      onError: (err) => focusLog(`focus helper start failed error=${err && err.message}`),
+    });
     codexPetMain.enqueueImportUrlsFromArgv(process.argv);
     codexPetMain.flushPendingImportUrls().catch((err) => {
       console.warn("Clawd: Codex Pet import queue failed:", err && err.message);

@@ -56,7 +56,7 @@ function createHarness({ isMac = false, sendState = {} } = {}) {
       } },
       hitAPI: {
         onThemeConfig: (cb) => { apiHandlers.themeConfig = cb; },
-        dragLock: (v) => apiCalls.push(["dragLock", v]),
+        dragLock: (...args) => apiCalls.push(["dragLock", ...args]),
         dragMove: () => apiCalls.push(["dragMove"]),
         dragEnd: (intentional) => apiCalls.push(["dragEnd", intentional]),
         showContextMenu: () => apiCalls.push(["showContextMenu"]),
@@ -100,17 +100,33 @@ function createHarness({ isMac = false, sendState = {} } = {}) {
     apiHandlers.stateSync({ currentState: "idle", miniMode: false, dndEnabled: false });
   }
 
-  function pointerup({ button = 0, ctrlKey = false, metaKey = false, clientX = 100 } = {}) {
-    fakeDocument._dispatch("pointerup", { button, ctrlKey, metaKey, clientX });
+  function pointerup(options = {}) {
+    fakeDocument._dispatch("pointerup", {
+      button: 0,
+      pointerId: 1,
+      pointerType: "mouse",
+      ctrlKey: false,
+      metaKey: false,
+      clientX: 100,
+      clientY: 100,
+      ...options,
+    });
   }
 
-  function pointerdown({ button = 0, pointerId = 1, clientX = 100, clientY = 100 } = {}) {
+  function pointerdown(options = {}) {
     const cb = area.listeners.get("pointerdown");
-    if (cb) cb({ button, pointerId, clientX, clientY });
+    if (cb) cb({
+      button: 0,
+      pointerId: 1,
+      pointerType: "mouse",
+      clientX: 100,
+      clientY: 100,
+      ...options,
+    });
   }
 
-  function pointermove({ clientX = 100, clientY = 100, buttons = 1 } = {}) {
-    fakeDocument._dispatch("pointermove", { clientX, clientY, buttons });
+  function pointermove({ clientX = 100, clientY = 100, buttons = 1, pointerId } = {}) {
+    fakeDocument._dispatch("pointermove", { clientX, clientY, buttons, pointerId });
   }
 
   function fireTimer(predicate) {
@@ -125,6 +141,77 @@ function createHarness({ isMac = false, sendState = {} } = {}) {
 }
 
 describe("hit-renderer drag-move backpressure", () => {
+  it("uses a matching Windows mouse release when every move was coalesced", () => {
+    for (const [x, y, ctrlKey] of [[70, 0, true], [0, -4, false]]) {
+      const h = createHarness();
+      h.pointerdown({ pointerId: 9 });
+      h.pointerup({ pointerId: 9, clientX: 100 + x, clientY: 100 + y, ctrlKey });
+      const unlock = h.apiCalls.find(([name, locked]) => name === "dragLock" && !locked);
+      assert.deepStrictEqual({ ...unlock[4] }, { x, y });
+      assert.deepStrictEqual(h.apiCalls.filter(([name]) => name === "dragEnd"), [["dragEnd", true]]);
+      assert.ok(!h.apiCalls.some(([name]) => ["showDashboard", "revealSessionHud", "startDragReaction"].includes(name)));
+    }
+  });
+
+  it("PR #1469 reports a quick Windows drop with no pointermove as this drag's dragId plus the displacement", () => {
+    const h = createHarness();
+    // Two earlier gestures make the active drag ID distinguishable from the
+    // pointer ID, so a swapped argument order can't pass by coincidence.
+    h.pointerdown({ pointerId: 1 });
+    h.pointerup({ pointerId: 1 });
+    h.pointerdown({ pointerId: 2, pointerType: "touch" });
+    h.pointerup({ pointerId: 2, pointerType: "touch" });
+    h.pointerdown({ pointerId: 9, clientX: 80, clientY: 45 });
+    h.apiCalls.length = 0;
+    h.pointerup({ pointerId: 9, clientX: 150, clientY: 30 });
+    const unlocks = h.apiCalls.filter(([name]) => name === "dragLock");
+    assert.deepStrictEqual(unlocks.map(([name, locked, pointerType, dragId, delta]) => [name, locked, pointerType, dragId, delta && { ...delta }]), [
+      ["dragLock", false, undefined, 3, { x: 70, y: -15 }],
+    ]);
+    assert.deepStrictEqual(h.apiCalls.filter(([name]) => name === "dragEnd"), [["dragEnd", true]]);
+  });
+
+  it("preserves clicks at the drag threshold and ignores untrusted release deltas", () => {
+    for (const [kind, up] of [
+      ["threshold", { clientX: 103, clientY: 97 }],
+      ["other pointer", { pointerId: 2, clientX: 170 }],
+      ["pen", { pointerType: "pen", clientX: 170 }],
+      ["invalid", { clientX: NaN, clientY: 170 }],
+      ["non-Windows", { clientX: 170 }],
+    ]) {
+      const h = createHarness();
+      if (kind === "non-Windows") h.context.window.hitPlatform.platform = "linux";
+      h.pointerdown();
+      h.pointerup({ ...up, ctrlKey: true });
+      assert.ok(!h.apiCalls.some(([name]) => name === "dragEnd"), kind);
+      if (kind === "threshold") assert.ok(h.apiCalls.some(([name]) => name === "showDashboard"));
+    }
+  });
+
+  it("preserves the Windows mouse displacement when released before the first frame", () => {
+    const h = createHarness();
+    h.pointerdown({ clientX: 80, clientY: 45 });
+    h.pointermove({ clientX: 50, clientY: 52 });
+    h.pointerup({ clientX: 36, clientY: 61 });
+    const unlock = h.apiCalls.find(([name, locked]) => name === "dragLock" && !locked);
+    assert.deepStrictEqual({ ...unlock[4] }, { x: -44, y: 16 });
+    assert.equal(h.fireTimer(t => t.ms === 16), false);
+    assert.equal(h.apiCalls.some(([name]) => name === "revealSessionHud"), false);
+  });
+
+  it("omits release displacement for clicks, interruptions, other pointers and other platforms", () => {
+    for (const kind of ["click", "cancel", "pen", "touch", "mismatch", "mac", "linux"]) {
+      const h = createHarness({ isMac: kind === "mac" });
+      if (kind === "linux") h.context.window.hitPlatform.platform = "linux";
+      h.pointerdown({ pointerType: ["touch", "pen"].includes(kind) ? kind : "mouse" });
+      if (kind !== "click") h.pointermove({ clientX: 150 });
+      if (kind === "cancel") h.apiHandlers.forceDragRelease();
+      h.pointerup({ clientX: kind === "click" ? 103 : 150, pointerId: kind === "mismatch" ? 2 : 1 });
+      const unlock = h.apiCalls.find(([name, locked]) => name === "dragLock" && !locked);
+      assert.equal(unlock?.[4], undefined, kind);
+    }
+  });
+
   it("holds the next drag-move until main replies, then sends one catch-up; release drops it", async () => {
     const h = createHarness();
     const replies = [];
@@ -493,6 +580,246 @@ describe("hit-renderer stranded drag release", () => {
       h.apiCalls.filter((c) => c[0] === "dragLock").map((c) => c[1]),
       [true, false],
     );
+  });
+
+  it("force-drag-release only releases the matching per-drag ID", () => {
+    const h = createHarness();
+    h.pointerdown({});
+    h.apiHandlers.forceDragRelease(1);
+
+    assert.deepStrictEqual(
+      h.apiCalls.filter((c) => c[0] === "dragLock").map((c) => c[1]),
+      [true, false],
+    );
+  });
+
+  it("force-drag-release ignores a stale mismatched drag ID", () => {
+    const h = createHarness();
+    h.pointerdown({});
+    h.apiHandlers.forceDragRelease(999);
+
+    assert.deepStrictEqual(
+      h.apiCalls.filter((c) => c[0] === "dragLock").map((c) => c[1]),
+      [true],
+    );
+  });
+
+  it("force-drag-release without an ID preserves legacy user-invoked recovery", () => {
+    const h = createHarness();
+    h.pointerdown({});
+    h.apiHandlers.forceDragRelease(undefined);
+
+    assert.deepStrictEqual(
+      h.apiCalls.filter((c) => c[0] === "dragLock").map((c) => c[1]),
+      [true, false],
+    );
+  });
+
+  for (const { label, downPointerId, latePointerId, ctrlKey } of [
+    { label: "plain click", downPointerId: 7, latePointerId: 7, ctrlKey: false },
+    { label: "Ctrl+click with a missing late pointer ID", downPointerId: 7, latePointerId: undefined, ctrlKey: true },
+    { label: "Ctrl+click with missing pointer IDs", downPointerId: undefined, latePointerId: undefined, ctrlKey: true },
+  ]) {
+    it(`swallows a forced sub-threshold press's late ${label}, then allows the next real click`, () => {
+      const h = createHarness();
+      h.pointerdown({ pointerId: downPointerId });
+      h.apiHandlers.forceDragRelease(1);
+      h.apiCalls.length = 0;
+
+      h.pointerup({ pointerId: latePointerId, ctrlKey });
+      assert.deepStrictEqual(h.apiCalls, [], "the late pointerup must not click or open Dashboard");
+
+      h.pointerdown({ pointerId: 99 });
+      h.pointerup({ pointerId: 99 });
+      assert.strictEqual(h.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+      assert.strictEqual(h.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+    });
+  }
+
+  for (const [interruption, interrupt] of [
+    ["force-drag-release", (h) => h.apiHandlers.forceDragRelease(1)],
+    ["buttons=0", (h) => h.pointermove({ pointerId: 1, buttons: 0 })],
+  ]) {
+    it(`swallows cancelled mouse A's late Ctrl+pointerup after touch B finishes first (${interruption})`, () => {
+      const h = createHarness();
+      h.pointerdown({ pointerId: 1, pointerType: "mouse", isPrimary: true });
+      interrupt(h);
+      h.pointerdown({ pointerId: 2, pointerType: "touch", isPrimary: true, clientX: 200, clientY: 200 });
+      h.pointerup({ pointerId: 2, isPrimary: true, clientX: 200 });
+      assert.strictEqual(h.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+      assert.strictEqual(h.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+      h.fireTimer((t) => t.ms === 400);
+      h.apiCalls.length = 0;
+
+      h.pointerup({ pointerId: 1, isPrimary: true, ctrlKey: true });
+      assert.deepStrictEqual(h.apiCalls, []);
+
+      h.pointerdown({ pointerId: 1, pointerType: "mouse", isPrimary: true });
+      h.pointerup({ pointerId: 1, isPrimary: true });
+      assert.strictEqual(h.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+      assert.strictEqual(h.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+    });
+  }
+
+  it("swallows cancelled moved mouse A's late Ctrl+pointerup after force-drag-release and touch B finishes first", () => {
+    const h = createHarness();
+    h.pointerdown({ pointerId: 1, pointerType: "mouse", isPrimary: true });
+    h.pointermove({ pointerId: 1, clientX: 130, clientY: 100, buttons: 1 });
+    h.apiHandlers.forceDragRelease(1);
+    h.pointerdown({ pointerId: 2, pointerType: "touch", isPrimary: true, clientX: 200, clientY: 200 });
+    h.pointerup({ pointerId: 2, isPrimary: true, clientX: 200 });
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+    h.fireTimer((t) => t.ms === 400);
+    h.apiCalls.length = 0;
+
+    h.pointerup({ pointerId: 1, isPrimary: true, ctrlKey: true });
+    assert.deepStrictEqual(h.apiCalls, []);
+
+    h.pointerdown({ pointerId: 1, pointerType: "mouse", isPrimary: true });
+    h.pointerup({ pointerId: 1, isPrimary: true });
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+  });
+
+  it("swallows cancelled moved mouse A's late Ctrl+pointerup after buttons=0 and touch B finishes first", () => {
+    const h = createHarness();
+    h.pointerdown({ pointerId: 1, pointerType: "mouse", isPrimary: true });
+    h.pointermove({ pointerId: 1, clientX: 130, clientY: 100, buttons: 1 });
+    h.pointermove({ pointerId: 1, clientX: 130, clientY: 100, buttons: 0 });
+    h.pointerdown({ pointerId: 2, pointerType: "touch", isPrimary: true, clientX: 200, clientY: 200 });
+    h.pointerup({ pointerId: 2, isPrimary: true, clientX: 200 });
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+    h.fireTimer((t) => t.ms === 400);
+    h.apiCalls.length = 0;
+
+    h.pointerup({ pointerId: 1, isPrimary: true, ctrlKey: true });
+    assert.deepStrictEqual(h.apiCalls, []);
+
+    h.pointerdown({ pointerId: 1, pointerType: "mouse", isPrimary: true });
+    h.pointerup({ pointerId: 1, isPrimary: true });
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+  });
+
+  it("swallows moved mouse A's late Ctrl+pointerup after touch B takes over and finishes first", () => {
+    const h = createHarness();
+    h.pointerdown({ pointerId: 1, pointerType: "mouse", isPrimary: true });
+    h.pointermove({ pointerId: 1, clientX: 130, clientY: 100, buttons: 1 });
+    h.pointerdown({ pointerId: 2, pointerType: "touch", isPrimary: true, clientX: 200, clientY: 200 });
+    h.pointerup({ pointerId: 2, isPrimary: true, clientX: 200 });
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+    h.fireTimer((t) => t.ms === 400);
+    h.apiCalls.length = 0;
+
+    h.pointerup({ pointerId: 1, isPrimary: true, ctrlKey: true });
+    assert.deepStrictEqual(h.apiCalls, []);
+
+    h.pointerdown({ pointerId: 1, pointerType: "mouse", isPrimary: true });
+    h.pointerup({ pointerId: 1, isPrimary: true });
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+  });
+
+  it("ignores secondary touch pointers without interrupting the primary drag", () => {
+    const h = createHarness();
+    h.pointerdown({ pointerId: 2, pointerType: "touch", isPrimary: true });
+    h.pointermove({ pointerId: 2, clientX: 120, clientY: 100, buttons: 1 });
+    h.apiCalls.length = 0;
+
+    for (const ctrlKey of [false, true]) {
+      h.pointerdown({ pointerId: 3, pointerType: "touch", isPrimary: false, clientX: 140 });
+      h.pointerup({ pointerId: 3, isPrimary: false, ctrlKey, clientX: 140 });
+    }
+
+    assert.deepStrictEqual(h.apiCalls, []);
+
+    h.pointerup({ pointerId: 2, isPrimary: true, clientX: 120 });
+    assert.deepStrictEqual(h.apiCalls, [
+      ["dragLock", false, undefined, 1, undefined],
+      ["dragEnd", true],
+      ["endDragReaction"],
+    ]);
+  });
+
+  it("finishes drag A before press B when force-drag-release(A) is delayed", () => {
+    const h = createHarness();
+    h.pointerdown({ pointerId: 1 });
+    h.pointermove({ pointerId: 1, clientX: 130, clientY: 120, buttons: 1 });
+    h.apiCalls.length = 0;
+
+    h.pointerdown({ pointerId: 2, clientX: 200, clientY: 200 });
+
+    assert.deepStrictEqual(h.apiCalls, [
+      ["dragLock", false, undefined, 1, undefined],
+      ["dragEnd", false],
+      ["endDragReaction"],
+      ["dragLock", true, "mouse", 2],
+    ]);
+
+    h.apiHandlers.forceDragRelease(1);
+    h.pointerup({ pointerId: 2, clientX: 200, clientY: 200 });
+
+    assert.deepStrictEqual(
+      h.apiCalls.filter((c) => c[0] === "dragLock"),
+      [
+        ["dragLock", false, undefined, 1, undefined],
+        ["dragLock", true, "mouse", 2],
+        ["dragLock", false, undefined, 2, undefined],
+      ],
+    );
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+  });
+
+  it("swallows a late Ctrl+pointerup after buttons=0 precedes delayed force-drag-release", () => {
+    const h = createHarness();
+    h.pointerdown({ pointerId: 7 });
+    h.pointermove({ pointerId: 7, buttons: 0 });
+    h.apiHandlers.forceDragRelease(1);
+    h.apiCalls.length = 0;
+
+    h.pointerup({ pointerId: 7, ctrlKey: true });
+    assert.deepStrictEqual(h.apiCalls, []);
+
+    h.pointerdown({ pointerId: 99 });
+    h.pointerup({ pointerId: 99 });
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 1);
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+  });
+
+  it("ignores stale mouse events while a touch pointer owns the active drag", () => {
+    const h = createHarness();
+    h.pointerdown({ pointerId: 1, pointerType: "mouse" });
+    h.apiHandlers.forceDragRelease(1);
+    h.pointerdown({ pointerId: 2, pointerType: "touch", clientX: 200, clientY: 200 });
+    h.pointermove({ pointerId: 2, clientX: 220, clientY: 200, buttons: 1 });
+
+    h.pointerup({ pointerId: 1, clientX: 100, ctrlKey: true });
+    h.pointermove({ pointerId: 1, clientX: 100, clientY: 100, buttons: 0 });
+    h.area.listeners.get("pointercancel")({ pointerId: 1 });
+    h.area.listeners.get("lostpointercapture")({ pointerId: 1 });
+
+    assert.deepStrictEqual(
+      h.apiCalls.filter((c) => c[0] === "dragLock"),
+      [
+        ["dragLock", true, "mouse", 1],
+        ["dragLock", false, undefined, 1, undefined],
+        ["dragLock", true, "touch", 2],
+      ],
+    );
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "dragEnd").length, 0);
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "showDashboard").length, 0);
+    assert.strictEqual(h.apiCalls.filter((c) => c[0] === "revealSessionHud").length, 0);
+
+    h.pointerup({ pointerId: 2, clientX: 220 });
+    assert.deepStrictEqual(
+      h.apiCalls.filter((c) => c[0] === "dragLock").at(-1),
+      ["dragLock", false, undefined, 2, undefined],
+    );
+    assert.deepStrictEqual(h.apiCalls.filter((c) => c[0] === "dragEnd"), [["dragEnd", true]]);
   });
 
   it("does not start a drag in mini mode, so buttons=0 has nothing to release", () => {

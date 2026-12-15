@@ -1584,6 +1584,566 @@ describe("IME editing pet dodge (#640)", () => {
   });
 });
 
+// PR #1434 follow-up: companion pets on macOS share the main pet's private
+// Space one level below it and step back behind text-input bubbles, with their
+// own state so the main pet's dodge stays paired.
+describe("companion pets on macOS (PR #1434 follow-up)", () => {
+  const { COMPANION_STATIONARY_LEVEL } = require("../src/mac-window");
+  const MAC_LEVEL = createTopmostRuntime.MAC_TOPMOST_LEVEL;
+
+  function makeCompanion(tag, body = { x: 150, y: 150, width: 100, height: 100 }) {
+    const win = new FakeWindow();
+    win.tag = tag;
+    const companion = {
+      win,
+      bodyReads: 0,
+      getBodyRect() {
+        companion.bodyReads += 1;
+        return typeof body === "function" ? body() : body;
+      },
+      setDodgeFallback(on) {
+        win.calls.push(["setDodgeFallback", on]);
+      },
+    };
+    return companion;
+  }
+
+  // A companion away from the text bubble of the setup, for tests about the level only.
+  const asideBody = { x: 900, y: 900, width: 100, height: 100 };
+
+  function makeCompanionSetup({ companions = [], deDelegateResult = true, ...overrides } = {}) {
+    const order = [];
+    const pet = new FakeWindow();
+    const hit = new FakeWindow();
+    const bubble = new FakeWindow({ bounds: { x: 100, y: 100, width: 300, height: 200 } });
+    bubble.__clawdMacTextInputBubble = true;
+    pet.tag = "pet";
+    hit.tag = "hit";
+    bubble.tag = "bubble";
+    const perms = [{ bubble }];
+    let lastAppliedDodge = false;
+    const record = (window, call) => {
+      window.calls.push(call);
+      order.push([window.tag || "other", ...call]);
+    };
+    // The first topmost write of every window goes into the same order log, so a test can
+    // compare the whole replay order and not only the native calls.
+    const trackTopmost = (window) => {
+      const setAlwaysOnTop = window.setAlwaysOnTop.bind(window);
+      window.setAlwaysOnTop = (...args) => {
+        order.push([window.tag || "other", "setAlwaysOnTop", ...args]);
+        setAlwaysOnTop(...args);
+      };
+    };
+    for (const window of [pet, hit, bubble, ...companions.map((companion) => companion.win)]) trackTopmost(window);
+    const runtime = createTopmostRuntime({
+      isMac: true,
+      getWin: () => pet,
+      getHitWin: () => hit,
+      getPendingPermissions: () => perms,
+      getCompanionPetWindows: () => companions,
+      imeEditingFadeMs: 0,
+      applyStationaryCollectionBehavior: (window, level) => {
+        record(window, ["applyStationary", level === undefined ? 1500 : level]);
+        return true;
+      },
+      deDelegateWindowFromStationarySpace: (window, level) => {
+        record(window, ["deDelegate", level]);
+        return typeof deDelegateResult === "function" ? deDelegateResult(window) : deDelegateResult;
+      },
+      // The main pet's click-through write, deduped like pet-window-runtime does it.
+      setImeEditingPetDodge: (value) => {
+        const next = !!value;
+        if (next === lastAppliedDodge) return;
+        lastAppliedDodge = next;
+        hit.setIgnoreMouseEvents(next);
+      },
+      ...overrides,
+    });
+    return { pet, hit, bubble, perms, order, runtime };
+  }
+
+  describe("window level", () => {
+    it("PR #1434 follow-up: with topmost on, a companion joins the private Space one level below the main pet", () => {
+      const companion = makeCompanion("companion", asideBody);
+      const { pet, runtime } = makeCompanionSetup({ companions: [companion] });
+
+      runtime.reapplyMacVisibility();
+
+      assert.deepStrictEqual(companion.win.calls, [["setAlwaysOnTop", true, MAC_LEVEL], ["applyStationary", 1499]]);
+      assert.strictEqual(COMPANION_STATIONARY_LEVEL, 1499);
+      assert.deepStrictEqual(pet.calls, [["setAlwaysOnTop", true, MAC_LEVEL], ["applyStationary", 1500]],
+        "the main pet keeps its own level");
+    });
+
+    it("PR #1434 follow-up: a companion falls back to Electron's cross-Space visibility when the native path fails", () => {
+      const companion = makeCompanion("companion", asideBody);
+      const stationaryCalls = [];
+      const { runtime } = makeCompanionSetup({
+        companions: [companion],
+        applyStationaryCollectionBehavior: (window, level) => {
+          window.calls.push(["applyStationary", level]);
+          stationaryCalls.push([window, level]);
+          return false;
+        },
+      });
+
+      runtime.reapplyMacVisibility();
+
+      assert.deepStrictEqual(companion.win.calls, [
+        ["setAlwaysOnTop", true, MAC_LEVEL],
+        ["applyStationary", 1499],
+        ["setVisibleOnAllWorkspaces", true, { visibleOnFullScreen: true }],
+        ["applyStationary", 1499],
+      ], "the retry after Electron's fallback keeps the companion level too");
+      assert.deepStrictEqual(stationaryCalls.filter(([window]) => window === companion.win).map(([, level]) => level), [1499, 1499]);
+    });
+
+    it("PR #1434 follow-up: a companion that was just shown gets its level on its own, without a full replay", () => {
+      const companion = makeCompanion("companion", asideBody);
+      const { pet, runtime } = makeCompanionSetup({ companions: [companion] });
+
+      runtime.refreshCompanionPet(companion.win);
+
+      assert.deepStrictEqual(companion.win.calls, [["setAlwaysOnTop", true, MAC_LEVEL], ["applyStationary", 1499]]);
+      assert.deepStrictEqual(pet.calls, [], "the main pet is left to the replay");
+      runtime.refreshCompanionPet(new FakeWindow());
+      assert.strictEqual(companion.win.calls.length, 2, "an unknown window changes nothing");
+    });
+
+    it("PR #1434 follow-up: the replay handles the companions before the main pet, its hit window and the bubbles", () => {
+      const companion = makeCompanion("companion", asideBody);
+      const { bubble, order, runtime } = makeCompanionSetup({ companions: [companion] });
+
+      runtime.reapplyMacVisibility();
+
+      assert.deepStrictEqual(order, [
+        ["companion", "setAlwaysOnTop", true, MAC_LEVEL], ["companion", "applyStationary", 1499],
+        ["pet", "setAlwaysOnTop", true, MAC_LEVEL], ["pet", "applyStationary", 1500],
+        ["hit", "setAlwaysOnTop", true, MAC_LEVEL], ["hit", "applyStationary", 1500],
+        ["bubble", "setAlwaysOnTop", true, MAC_LEVEL],
+      ], "the companions, then the main pet, its hit window and the bubbles, each in one go");
+    });
+
+    it("PR #1434 follow-up: a destroyed companion is skipped, and one whose native call throws does not stop the others or the main pet", () => {
+      const gone = makeCompanion("gone");
+      gone.win.destroyed = true;
+      const broken = makeCompanion("broken");
+      const fine = makeCompanion("fine");
+      const warnings = [];
+      const originalWarn = console.warn;
+      console.warn = (...args) => warnings.push(args.join(" "));
+      try {
+        const { pet, runtime } = makeCompanionSetup({
+          companions: [gone, broken, fine],
+          deDelegateResult: (window) => {
+            if (window.tag === "broken") throw new Error("native call failed");
+            return true;
+          },
+        });
+
+        runtime.reapplyMacVisibility();
+
+        assert.deepStrictEqual(gone.win.calls, []);
+        assert.deepStrictEqual(broken.win.calls, [["deDelegate", 0], ["deDelegate", 0]],
+          "tried once in the replay and once more in the sync that ends it, since nothing was recorded");
+        assert.deepStrictEqual(fine.win.calls, [["deDelegate", 0]]);
+        assert.deepStrictEqual(pet.calls, [["setAlwaysOnTop", true, MAC_LEVEL], ["applyStationary", 1500]]);
+        assert.strictEqual(warnings.length, 2);
+        assert.match(warnings[0], /companion/);
+      } finally {
+        console.warn = originalWarn;
+      }
+    });
+
+    it("PR #1434 follow-up: with topmost off, a companion is not topmost, is shown on every Space and skips the process type change", () => {
+      const companion = makeCompanion("companion");
+      const { pet, runtime } = makeCompanionSetup({ companions: [companion], getAlwaysOnTop: () => false });
+
+      runtime.reapplyMacVisibility();
+
+      assert.deepStrictEqual(companion.win.calls, [
+        ["setAlwaysOnTop", false],
+        ["setVisibleOnAllWorkspaces", true, { skipTransformProcessType: true }],
+      ]);
+      assert.deepStrictEqual(pet.calls, [
+        ["setAlwaysOnTop", false],
+        ["setVisibleOnAllWorkspaces", true, { skipTransformProcessType: true }],
+      ], "the same as the main pet");
+    });
+
+    it("PR #1434 follow-up: nothing happens off macOS", () => {
+      const companion = makeCompanion("companion");
+      const { pet, hit, runtime } = makeCompanionSetup({ companions: [companion], isMac: false });
+
+      runtime.reapplyMacVisibility();
+      runtime.syncImeEditingPetDodge();
+      runtime.syncCompanionDodges();
+      runtime.refreshCompanionPet(companion.win);
+
+      assert.deepStrictEqual(companion.win.calls, []);
+      assert.deepStrictEqual(pet.calls, []);
+      assert.deepStrictEqual(hit.calls, []);
+    });
+  });
+
+  describe("stepping back for a text-input bubble", () => {
+    const behind = [["deDelegate", 0]];
+    const privateSpace = [["setAlwaysOnTop", true, MAC_LEVEL], ["applyStationary", 1499]];
+
+    it("PR #1434 follow-up: a companion whose body covers a visible text bubble steps behind it and returns to the private Space once it no longer does", () => {
+      let body = { x: 150, y: 150, width: 100, height: 100 };
+      const companion = makeCompanion("companion", () => body);
+      const { pet, runtime } = makeCompanionSetup({ companions: [companion] });
+
+      runtime.syncCompanionDodges();
+      assert.deepStrictEqual(companion.win.calls, behind);
+
+      body = { x: 900, y: 900, width: 100, height: 100 };
+      runtime.syncCompanionDodges();
+      assert.deepStrictEqual(companion.win.calls, [...behind, ...privateSpace]);
+      assert.deepStrictEqual(pet.calls, [], "the main pet is not part of this");
+    });
+
+    it("PR #1434 follow-up: a replay during a dodge keeps the companion behind, and writes a companion that just started or stopped covering straight to its new state", () => {
+      let body = { x: 150, y: 150, width: 100, height: 100 };
+      const companion = makeCompanion("companion", () => body);
+      const { runtime } = makeCompanionSetup({ companions: [companion] });
+
+      runtime.syncCompanionDodges();
+      companion.win.calls.length = 0;
+      runtime.reapplyMacVisibility();
+      assert.deepStrictEqual(companion.win.calls, behind, "still behind, not lifted first");
+
+      body = { x: 900, y: 900, width: 100, height: 100 };
+      companion.win.calls.length = 0;
+      runtime.reapplyMacVisibility();
+      assert.deepStrictEqual(companion.win.calls, privateSpace, "leaving: straight back up");
+
+      body = { x: 150, y: 150, width: 100, height: 100 };
+      companion.win.calls.length = 0;
+      runtime.reapplyMacVisibility();
+      assert.deepStrictEqual(companion.win.calls, behind, "covering: straight back down");
+    });
+
+    it("PR #1434 follow-up: when the native step back fails, the companion fades and lets clicks through instead, until it no longer covers the bubble", () => {
+      const companion = makeCompanion("companion");
+      const { bubble, runtime } = makeCompanionSetup({ companions: [companion], deDelegateResult: false });
+
+      runtime.syncCompanionDodges();
+      assert.deepStrictEqual(companion.win.calls, [["deDelegate", 0], ["setDodgeFallback", true], ...privateSpace]);
+
+      companion.win.calls.length = 0;
+      runtime.reapplyMacVisibility();
+      assert.deepStrictEqual(companion.win.calls, privateSpace, "a replay keeps the fallback and writes its level again");
+
+      delete bubble.__clawdMacTextInputBubble;
+      companion.win.calls.length = 0;
+      runtime.syncCompanionDodges();
+      assert.deepStrictEqual(companion.win.calls, [["setDodgeFallback", false], ...privateSpace],
+        "the fallback is switched off before the companion goes back up");
+    });
+
+    it("PR #1434 follow-up: a failed step back that restored the main pet's level pins the companion back to its own level in the same round and on every later replay", () => {
+      const companion = makeCompanion("companion");
+      let stepBacks = 0;
+      // Like the native transaction's rollback: the window is left at level 1500, level with the main pet.
+      const { runtime } = makeCompanionSetup({
+        companions: [companion],
+        deDelegateResult: (window) => {
+          stepBacks += 1;
+          window.calls.push(["rollback", 1500]);
+          return false;
+        },
+      });
+
+      runtime.syncCompanionDodges();
+      assert.deepStrictEqual(companion.win.calls, [["deDelegate", 0], ["rollback", 1500], ["setDodgeFallback", true], ...privateSpace],
+        "the last level write of the round is the companion's own");
+
+      companion.win.calls.length = 0;
+      runtime.reapplyMacVisibility();
+      runtime.reapplyMacVisibility();
+      assert.deepStrictEqual(companion.win.calls, [...privateSpace, ...privateSpace], "every replay writes 1499 again");
+      assert.strictEqual(stepBacks, 1, "a replay during the fallback does not try to step back again");
+    });
+
+    it("PR #1434 follow-up: a fallback that cannot be switched off is retried on the next sync or replay, and the dodge is forgotten only once it is off", () => {
+      const companion = makeCompanion("companion");
+      let failures = 1;
+      const switchFallback = companion.setDodgeFallback;
+      companion.setDodgeFallback = (on) => {
+        switchFallback(on);
+        if (!on && failures-- > 0) throw new Error("the fade is stuck");
+      };
+      const { bubble, runtime } = makeCompanionSetup({ companions: [companion], deDelegateResult: false });
+      const warnings = [];
+      const originalWarn = console.warn;
+      console.warn = (...args) => warnings.push(args.join(" "));
+      try {
+        runtime.syncCompanionDodges();
+        delete bubble.__clawdMacTextInputBubble;
+
+        runtime.syncCompanionDodges();
+        assert.deepStrictEqual(companion.win.calls.slice(-1), [["setDodgeFallback", false]], "the first attempt fails, nothing else is written");
+        assert.strictEqual(warnings.length, 1);
+
+        companion.win.calls.length = 0;
+        runtime.syncCompanionDodges();
+        assert.deepStrictEqual(companion.win.calls, [["setDodgeFallback", false], ...privateSpace], "the next sync tries again");
+        assert.strictEqual(warnings.length, 1, "the second attempt works");
+
+        companion.win.calls.length = 0;
+        runtime.reapplyMacVisibility();
+        assert.deepStrictEqual(companion.win.calls, privateSpace, "the dodge is forgotten, nothing is switched off again");
+      } finally {
+        console.warn = originalWarn;
+      }
+    });
+
+    it("PR #1434 follow-up: a fallback whose level cannot be pinned is still switched off once the companion no longer covers the bubble", () => {
+      const companion = makeCompanion("companion");
+      let pinFailures = 1;
+      const { bubble, runtime } = makeCompanionSetup({
+        companions: [companion],
+        deDelegateResult: false,
+        applyStationaryCollectionBehavior: (window, level) => {
+          window.calls.push(["applyStationary", level]);
+          if (window === companion.win && pinFailures-- > 0) throw new Error("the level write failed");
+          return true;
+        },
+      });
+      const warnings = [];
+      const originalWarn = console.warn;
+      console.warn = (...args) => warnings.push(args.join(" "));
+      try {
+        runtime.syncCompanionDodges();
+        assert.deepStrictEqual(companion.win.calls.filter(([name]) => name === "setDodgeFallback"), [["setDodgeFallback", true]]);
+        assert.strictEqual(warnings.length, 1, "the failed pin is reported");
+
+        delete bubble.__clawdMacTextInputBubble;
+        companion.win.calls.length = 0;
+        runtime.syncCompanionDodges();
+        assert.deepStrictEqual(companion.win.calls, [["setDodgeFallback", false], ...privateSpace],
+          "the dodge was recorded before the pin, so leaving the bubble switches the fade off");
+      } finally {
+        console.warn = originalWarn;
+      }
+    });
+
+    it("PR #1434 follow-up: a replay during a dodge whose step back fails this time turns the companion into the fallback", () => {
+      const companion = makeCompanion("companion");
+      const results = [true, false];
+      const { runtime } = makeCompanionSetup({
+        companions: [companion],
+        deDelegateResult: () => results.shift(),
+      });
+
+      runtime.syncCompanionDodges();
+      companion.win.calls.length = 0;
+      runtime.reapplyMacVisibility();
+
+      assert.deepStrictEqual(companion.win.calls, [["deDelegate", 0], ["setDodgeFallback", true], ...privateSpace]);
+    });
+
+    it("PR #1434 follow-up: a text bubble whose state cannot be read is skipped, and the replay still writes the main pet, its hit window and the companions", () => {
+      const companion = makeCompanion("companion");
+      const unreadable = new FakeWindow({ bounds: { x: 500, y: 500, width: 200, height: 200 } });
+      unreadable.__clawdMacTextInputBubble = true;
+      unreadable.isVisible = () => { throw new Error("the window is gone"); };
+      const { pet, hit, bubble, perms, order, runtime } = makeCompanionSetup({ companions: [companion] });
+
+      perms.push({ bubble: unreadable });
+      runtime.reapplyMacVisibility();
+
+      assert.deepStrictEqual(order, [
+        ["companion", "deDelegate", 0],
+        ["pet", "setAlwaysOnTop", true, MAC_LEVEL], ["pet", "applyStationary", 1500],
+        ["hit", "setAlwaysOnTop", true, MAC_LEVEL], ["hit", "applyStationary", 1500],
+        ["bubble", "setAlwaysOnTop", true, MAC_LEVEL],
+      ], "the replay goes on after the unreadable bubble");
+      assert.deepStrictEqual(companion.win.calls, behind, "the companion still steps back for the first bubble");
+      assert.deepStrictEqual(pet.calls, [["setAlwaysOnTop", true, MAC_LEVEL], ["applyStationary", 1500]]);
+      assert.deepStrictEqual(hit.calls, [["setAlwaysOnTop", true, MAC_LEVEL], ["applyStationary", 1500]]);
+      assert.deepStrictEqual(bubble.calls[0], ["setAlwaysOnTop", true, MAC_LEVEL]);
+    });
+
+    it("PR #1434 follow-up: the main pet's drag lock holds back neither stepping back nor returning", () => {
+      let body = { x: 150, y: 150, width: 100, height: 100 };
+      const companion = makeCompanion("companion", () => body);
+      const { hit, runtime } = makeCompanionSetup({ companions: [companion], isDragLocked: () => true });
+
+      runtime.syncImeEditingPetDodge();
+      assert.deepStrictEqual(companion.win.calls, behind, "the companion steps back while the main pet is dragged");
+
+      body = { x: 900, y: 900, width: 100, height: 100 };
+      runtime.syncImeEditingPetDodge();
+      assert.deepStrictEqual(companion.win.calls, [...behind, ...privateSpace]);
+      assert.deepStrictEqual(hit.calls, [], "the main pet's own write still waits for the drag");
+    });
+
+    it("PR #1434 follow-up: with topmost off nothing steps back, and the main pet's sync does not look at the companions at all", () => {
+      const companion = makeCompanion("companion");
+      let listed = 0;
+      const { runtime } = makeCompanionSetup({
+        companions: [companion],
+        getAlwaysOnTop: () => false,
+        getCompanionPetWindows: () => { listed += 1; return [companion]; },
+      });
+
+      runtime.syncImeEditingPetDodge();
+      assert.strictEqual(listed, 0);
+
+      runtime.syncCompanionDodges();
+      assert.deepStrictEqual(companion.win.calls, []);
+      assert.strictEqual(companion.bodyReads, 0);
+    });
+
+    it("PR #1434 follow-up: a companion that was dodging while topmost is switched off has the dodge withdrawn first", () => {
+      let topmost = true;
+      const companion = makeCompanion("companion");
+      const { runtime } = makeCompanionSetup({
+        companions: [companion],
+        deDelegateResult: false,
+        getAlwaysOnTop: () => topmost,
+      });
+
+      runtime.syncCompanionDodges();
+      companion.win.calls.length = 0;
+      topmost = false;
+      runtime.reapplyMacVisibility();
+
+      assert.deepStrictEqual(companion.win.calls, [
+        ["setDodgeFallback", false],
+        ["setAlwaysOnTop", false],
+        ["setVisibleOnAllWorkspaces", true, { skipTransformProcessType: true }],
+      ]);
+    });
+
+    it("PR #1434 follow-up: a dodging companion that is destroyed and replaced is judged by the new window's own overlap", () => {
+      const old = makeCompanion("old");
+      const young = makeCompanion("young");
+      let body = { x: 150, y: 150, width: 100, height: 100 };
+      young.getBodyRect = () => body;
+      const companions = [old];
+      const { runtime } = makeCompanionSetup({ companions });
+
+      runtime.syncCompanionDodges();
+      old.win.destroyed = true;
+      companions.length = 0;
+      companions.push(young);
+
+      runtime.syncCompanionDodges();
+      assert.deepStrictEqual(young.win.calls, behind, "the new window covers the bubble and steps back on its own");
+      assert.deepStrictEqual(old.win.calls, behind, "the destroyed window is left alone");
+
+      body = { x: 900, y: 900, width: 100, height: 100 };
+      runtime.syncCompanionDodges();
+      assert.deepStrictEqual(young.win.calls, [...behind, ...privateSpace]);
+    });
+  });
+
+  describe("what triggers a change", () => {
+    const behind = [["deDelegate", 0]];
+    const privateSpace = [["setAlwaysOnTop", true, MAC_LEVEL], ["applyStationary", 1499]];
+
+    it("PR #1434 follow-up: only companions whose overlap changed are written, the main pet is never touched, and nothing is written without a text bubble or a dodge", () => {
+      const covering = makeCompanion("covering");
+      const aside = makeCompanion("aside", { x: 900, y: 900, width: 100, height: 100 });
+      const { pet, hit, bubble, runtime } = makeCompanionSetup({ companions: [covering, aside] });
+
+      runtime.syncCompanionDodges();
+      assert.deepStrictEqual(covering.win.calls, behind);
+      assert.deepStrictEqual(aside.win.calls, []);
+      assert.deepStrictEqual(pet.calls, []);
+      assert.deepStrictEqual(hit.calls, []);
+
+      runtime.syncCompanionDodges();
+      assert.deepStrictEqual(covering.win.calls, behind, "nothing changes, nothing is written");
+
+      delete bubble.__clawdMacTextInputBubble;
+      covering.win.calls.length = 0;
+      covering.bodyReads = 0;
+      aside.bodyReads = 0;
+      runtime.syncCompanionDodges();
+      assert.strictEqual(covering.bodyReads, 0, "with no bubble left the dodge is withdrawn without reading the body");
+      assert.deepStrictEqual(covering.win.calls, privateSpace);
+      aside.bodyReads = 0;
+      runtime.syncCompanionDodges();
+      assert.strictEqual(covering.bodyReads, 0, "no bubble and no dodge: nothing is read or written");
+      assert.strictEqual(aside.bodyReads, 0);
+      assert.deepStrictEqual(covering.win.calls, privateSpace);
+    });
+
+    it("PR #1434 follow-up: the main pet and a companion covering the same bubble both step back, and both return when the bubble closes", () => {
+      const companion = makeCompanion("companion");
+      const { pet, hit, bubble, runtime } = makeCompanionSetup({
+        companions: [companion],
+        getHitRectScreen: () => ({ left: 320, top: 240, right: 440, bottom: 360 }),
+      });
+
+      runtime.syncImeEditingPetDodge();
+      assert.deepStrictEqual(pet.calls.map((c) => c[0]), ["deDelegate", "setOpacity"]);
+      assert.deepStrictEqual(hit.calls, [["deDelegate", 0], ["setIgnoreMouseEvents", true]]);
+      assert.deepStrictEqual(companion.win.calls, behind);
+
+      delete bubble.__clawdMacTextInputBubble;
+      runtime.syncImeEditingPetDodge();
+      assert.deepStrictEqual(pet.calls.map((c) => c[0]), ["deDelegate", "setOpacity", "applyStationary", "setOpacity"]);
+      assert.deepStrictEqual(hit.calls.at(-1), ["setIgnoreMouseEvents", false]);
+      assert.deepStrictEqual(companion.win.calls, [...behind, ...privateSpace]);
+    });
+
+    it("PR #1434 follow-up: two companions and two bubbles coming and going one after another are each judged on their own", () => {
+      const first = makeCompanion("first");
+      const second = makeCompanion("second", { x: 150, y: 150, width: 100, height: 100 });
+      const { perms, runtime } = makeCompanionSetup({ companions: [first, second] });
+      const otherBubble = new FakeWindow({ bounds: { x: 600, y: 100, width: 200, height: 200 } });
+      otherBubble.__clawdMacTextInputBubble = true;
+      second.getBodyRect = () => ({ x: 650, y: 150, width: 100, height: 100 });
+
+      runtime.syncCompanionDodges();
+      assert.deepStrictEqual(first.win.calls, behind);
+      assert.deepStrictEqual(second.win.calls, []);
+
+      perms.push({ bubble: otherBubble });
+      runtime.syncCompanionDodges();
+      assert.deepStrictEqual(second.win.calls, behind);
+
+      perms.splice(0, 1);
+      runtime.syncCompanionDodges();
+      assert.deepStrictEqual(first.win.calls, [...behind, ...privateSpace], "the first bubble is gone");
+      assert.deepStrictEqual(second.win.calls, behind, "the second bubble is still there");
+
+      perms.length = 0;
+      runtime.syncCompanionDodges();
+      assert.deepStrictEqual(second.win.calls, [...behind, ...privateSpace]);
+    });
+
+    it("PR #1434 follow-up: an option-approval bubble, a hidden bubble or a companion without a visual do not make it step back", () => {
+      const optionBubble = new FakeWindow({ bounds: { x: 100, y: 100, width: 300, height: 200 } });
+      const companion = makeCompanion("companion");
+      const { bubble, perms, runtime } = makeCompanionSetup({ companions: [companion] });
+
+      perms.splice(0, 1, { bubble: optionBubble });
+      runtime.syncCompanionDodges();
+      assert.deepStrictEqual(companion.win.calls, [], "a bubble without a text field is left alone");
+
+      perms.splice(0, 1, { bubble });
+      bubble.visible = false;
+      runtime.syncCompanionDodges();
+      assert.deepStrictEqual(companion.win.calls, [], "a hidden bubble is left alone");
+
+      bubble.visible = true;
+      const unseen = makeCompanion("unseen", null);
+      const listed = [unseen];
+      const second = makeCompanionSetup({ companions: listed });
+      second.runtime.syncCompanionDodges();
+      assert.deepStrictEqual(unseen.win.calls, [], "no visual yet counts as not covering");
+    });
+  });
+});
+
 // ── #935: fullscreen auto-hide sync on the focusable poll ──
 //
 // The 1s focusable poll already tracks the fullscreen state (#562); the
