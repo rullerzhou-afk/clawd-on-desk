@@ -307,7 +307,9 @@ describe("theme reload mid-drag, through the real reload, tick and lock (#1486)"
       assert.equal(runtime.isDragLocked(), true, "the reload itself leaves the lock held");
       assert.equal(dragWatchdog.isArmed(), true, "the watchdog keeps the stranded drag");
       assert.equal(renderer.locks().length, 0, "the reloaded document is not dragging");
-      assert.ok(watchdogTicks > tickBeforeReload, "the restarted tick must reach the watchdog");
+      // The restarted tick runs on its own timer; a slow machine may not have
+      // run it yet when the restart is seen.
+      await until(() => watchdogTicks > tickBeforeReload, "the restarted tick must reach the watchdog");
 
       clock += 150;
       await until(() => !runtime.isDragLocked(), "the watchdog must release the lock through the restarted tick");
