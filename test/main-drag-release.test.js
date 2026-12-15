@@ -218,7 +218,8 @@ test("the fallback does nothing once the app is quitting or the pet window is go
 });
 
 test("quitting cancels a pending fallback timer", () => {
-  const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
+  // The anchor spans two lines; a Windows checkout has CRLF line endings.
+  const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8").replace(/\r\n/g, "\n");
   const from = main.indexOf('app.on("before-quit", (event) => {\n    quotaNotificationIpc.dispose();');
   const to = main.indexOf("    if (quitCleanupStarted) return;", from);
   assert.ok(from >= 0 && to > from);
