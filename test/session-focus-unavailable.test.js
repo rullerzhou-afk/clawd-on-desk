@@ -2,6 +2,7 @@
 
 const assert = require("node:assert");
 const test = require("node:test");
+const { i18n, SUPPORTED_LANGS } = require("../src/i18n");
 
 const {
   canOfferLocalFolder,
@@ -25,6 +26,26 @@ test("focusUnavailableReasonKey distinguishes webui, remote, and missing termina
     focusUnavailableReasonKey({ host: null, platform: null }),
     "sessionFocusUnavailableMissingTerminalInfo"
   );
+});
+
+test("a live local window check explains blocked jumps, even for a remote CodeBuddy IDE", () => {
+  const remote = { sourceType: "ssh", host: "server", agentId: "codebuddy", codebuddyClient: "CodeBuddyIDE" };
+  const local = { sourceType: "local", agentId: "codebuddy", codebuddyClient: "CLI" };
+  for (const [entry, reason, expected] of [
+    [remote, "codebuddy-ambiguous", "sessionFocusCodeBuddyAmbiguous"],
+    [remote, "codebuddy-not-found", "sessionFocusCodeBuddyNotFound"],
+    [remote, "unconfirmed", "sessionFocusCheckingWindow"],
+    [remote, "query-failed", "sessionFocusWindowCheckFailed"],
+    [local, "unconfirmed", "sessionFocusCheckingWindow"],
+    [local, "query-failed", "sessionFocusWindowCheckFailed"],
+    [local, "not-found", "sessionFocusTerminalNotFound"],
+    [local, "tmux-client-not-found", "sessionFocusTmuxNotAttached"],
+  ]) {
+    const key = focusUnavailableReasonKey({ ...entry, focusUnavailableReason: "local-frontend-" + reason });
+    assert.strictEqual(key, expected);
+    for (const lang of SUPPORTED_LANGS) assert.ok(i18n[lang][key]?.trim(), lang + "." + key);
+  }
+  assert.strictEqual(focusUnavailableReasonKey({ ...remote, focusUnavailableReason: "unknown" }), "sessionFocusUnavailableRemote");
 });
 
 test("additional Codex profiles explain why focus is unavailable", () => {
