@@ -1118,7 +1118,8 @@ opencode、MiMo Code、OpenClaw、Hermes 和 DeepSeek Harness 是 plugin 形式�
   `codebuddy-install.js --remote` 写入带 `--clawd-ssh-remote` 的 command hook 和带部署
   nonce 的 `PermissionRequest` URL，同一条 fenced 命令里再用上传的安装器回读：每个事件恰好
   一条运行部署目录 `codebuddy-hook.js` 的远端形态命令，其 Node 与部署 Node 的 realpath 相同；
-  path/query 传输恰好一个 nonce、端口、URL 形态和 `X-Clawd-Agent-Id` 头都正确的权限 hook，
+  path/query 传输默认保留一条全局审批规则；仅配置了限定工具的规则时，按 matcher 分别保留一条，
+  不扩大匹配范围。每一条都要核对 nonce、端口、URL 形态和 `X-Clawd-Agent-Id` 头；
   native 传输则一个都不能有。CodeBuddy Code 和 CodeBuddy IDE Remote SSH 窗口在远端启动的 agent 读同一个
   `~/.codebuddy/settings.json`，所以一次部署同时覆盖两者。它不增加身份事务步骤，失败只让
   事务保持未提交；成功后像 Hermes 一样只打开本机 `enabled`，不设 `integrationInstalled`。

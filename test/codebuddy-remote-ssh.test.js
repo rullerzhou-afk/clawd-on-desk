@@ -520,6 +520,37 @@ describe("CodeBuddy deploy read-back", () => {
     assert.equal(commandsFor(settings, "Stop")[0], "longmemory write");
   });
 
+  it("verifies each tool scope and prefers global coverage over a scoped current URL", {
+    skip: process.platform === "win32" ? "requires POSIX filesystem semantics" : false,
+  }, (t) => {
+    const { install, verify, settingsPath } = setup(t);
+    assert.equal(install().status, 0);
+    const config = readJson(settingsPath);
+    const current = config.hooks.PermissionRequest[0].hooks[0];
+    const stale = { ...current, url: "http://127.0.0.1:23333/permission" };
+    const save = entries => {
+      config.hooks.PermissionRequest = entries;
+      fs.writeFileSync(settingsPath, JSON.stringify(config));
+    };
+    const read = { matcher: "Read", hooks: [current] };
+    const bash = { matcher: "Bash", hooks: [current] };
+    save([read, { matcher: "Bash", hooks: [stale, current] }]);
+    assert.notEqual(verify().status, 0, "duplicate entries");
+    assert.equal(install().status, 0);
+    assert.deepEqual(readJson(settingsPath).hooks.PermissionRequest, [read, bash]);
+    assert.equal(verify().status, 0);
+    save([read, { matcher: "Bash", hooks: [stale] }]);
+    assert.notEqual(verify().status, 0, "second scope has an old URL");
+    save([read, { matcher: "Bash", hooks: [{ ...current, headers: {} }] }]);
+    assert.notEqual(verify().status, 0, "second scope has no agent header");
+    save([{ matcher: "", hooks: [stale] }, read]);
+    assert.equal(install().status, 0);
+    assert.deepEqual(readJson(settingsPath).hooks.PermissionRequest, [{ matcher: "", hooks: [current] }]);
+    assert.equal(verify().status, 0);
+    save([{ matcher: "", hooks: [current] }, read]);
+    assert.notEqual(verify().status, 0, "scoped entry duplicates the global route");
+  });
+
   it("accepts an unchanged CodeBuddy settings file with a UTF-8 BOM", {
     skip: process.platform === "win32" ? "requires POSIX filesystem semantics" : false,
   }, (t) => {

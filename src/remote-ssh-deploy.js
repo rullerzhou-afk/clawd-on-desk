@@ -1035,8 +1035,8 @@ function resolveRemoteCodeBuddyHome(layout) {
 // exactly one command that runs the deployed hook under the verified remote
 // Node (compared after resolving symlinks, since a home directory is often a
 // link). The permission hook must match the profile's transport: none for
-// native, otherwise exactly one URL for this deployment that also names
-// CodeBuddy in the agent header. Prints "managed" or "native".
+// native, otherwise one verified route per tool scope, or a single global
+// route. Each must name CodeBuddy in the agent header.
 function buildCodeBuddyVerifyScript(layout, options = {}) {
   assertPosixRemoteLayout(layout);
   const codebuddyHome = resolveRemoteCodeBuddyHome(layout);
@@ -1059,7 +1059,7 @@ function buildCodeBuddyVerifyScript(layout, options = {}) {
     "const c=require(p.join(hooksDir,'server-config.js'));",
     "const j=require(p.join(hooksDir,'json-utils.js'));",
     "if(!Array.isArray(installer.CODEBUDDY_HOOK_EVENTS)||!installer.CODEBUDDY_HOOK_EVENTS.length"
-      + "||['isManagedPermissionHook','isDeploymentPermissionHook','parseClawdHookCommand','runsHookScript'].some(k=>typeof installer[k]!=='function')"
+      + "||['managedPermissionGroups','isDeploymentPermissionHook','parseClawdHookCommand','runsHookScript'].some(k=>typeof installer[k]!=='function')"
       + "||typeof c.buildPermissionUrl!=='function'||typeof c.readRemoteIdentity!=='function'||typeof c.CLAWD_AGENT_ID_HEADER!=='string'||typeof j.readJsonFile!=='function')process.exit(1);",
     "const real=x=>{try{return fs.realpathSync(x)}catch{return null}};",
     "const script=p.join(hooksDir,'codebuddy-hook.js');const node=real(nodeBin);if(!real(script)||!node)process.exit(2);",
@@ -1071,13 +1071,16 @@ function buildCodeBuddyVerifyScript(layout, options = {}) {
     "const mine=flat(hooks[ev]).filter(h=>h&&typeof h.command==='string'&&installer.runsHookScript(h.command,script));",
     "const cmd=mine.length===1&&mine[0].type==='command'?installer.parseClawdHookCommand(mine[0].command):null;",
     "if(!cmd||!cmd.remote||real(cmd.nodeBin)!==node)process.exit(3)}",
-    "const perms=flat(hooks.PermissionRequest).filter(h=>h&&h.type==='http'&&installer.isManagedPermissionHook(h));",
-    "if(transport==='native'){if(perms.length)process.exit(4);console.log('native');process.exit(0)}",
+    "const groups=installer.managedPermissionGroups(hooks.PermissionRequest);",
+    "if(transport==='native'){if(groups.size)process.exit(4);console.log('native');process.exit(0)}",
+    "if(!groups.size||(groups.has('')&&groups.size!==1))process.exit(5);",
+    "for(const perms of groups.values()){",
     "if(perms.length!==1||!installer.isDeploymentPermissionHook(perms[0],i)",
     "||perms[0].url!==c.buildPermissionUrl(i.remotePort,i.routingNonce,transport))process.exit(5);",
     "const hd=perms[0].headers&&typeof perms[0].headers==='object'?perms[0].headers:{};",
     "const hk=Object.keys(hd).filter(k=>k.toLowerCase()===c.CLAWD_AGENT_ID_HEADER.toLowerCase());",
     "if(hk.length!==1||hd[hk[0]]!=='codebuddy')process.exit(6);",
+    "}",
     "console.log('managed');",
   ].join("");
 }
