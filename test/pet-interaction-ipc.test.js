@@ -2,6 +2,9 @@
 
 const test = require("node:test");
 const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
 
 const {
   isTrustedMainFrameEvent,
@@ -64,6 +67,8 @@ function createHarness(overrides = {}) {
     settleVisual: (event, payload) => calls.push(["settleVisual", event.sender, payload]),
     recoverVisiblePetAfterRendererLoad: (event) => calls.push(["recoverVisiblePetAfterRendererLoad", event.sender]),
     setDragLocked: (value, delta) => calls.push(["setDragLocked", value, ...(delta ? [delta] : [])]),
+    onDragWatchdogStart: overrides.onDragWatchdogStart,
+    onDragLockAcquired: overrides.onDragLockAcquired,
     setMouseOverPet: (value) => calls.push(["setMouseOverPet", value]),
     cancelRoam: Object.prototype.hasOwnProperty.call(overrides, "cancelRoam")
       ? overrides.cancelRoam
@@ -352,6 +357,76 @@ test("PR #1469 drag-lock forwards its fourth argument untouched as setDragLocked
   ipcMain.send("drag-lock", false, "mouse", 7, delta);
   const unlock = calls.find((c) => c[0] === "setDragLocked" && c[1] === false);
   assert.strictEqual(unlock[2], delta);
+});
+
+test("the preload bridge carries the release delta into the drag-lock IPC (#1469)", () => {
+  const sent = [];
+  const exposed = {};
+  const preload = fs.readFileSync(path.join(__dirname, "../src/preload-hit.js"), "utf8");
+  vm.runInNewContext(preload, {
+    // preload-hit.js only talks to Electron's preload API.
+    require: (id) => (id === "electron" ? {
+      contextBridge: { exposeInMainWorld: (name, value) => { exposed[name] = value; } },
+      ipcRenderer: { send: (channel, ...args) => sent.push([channel, ...args]), sendSync: () => null },
+      webUtils: {},
+    } : require(id)),
+    process: { argv: [], platform: "win32" },
+  });
+  const { ipcMain, calls } = createHarness();
+  exposed.hitAPI.dragLock(false, "mouse", 7, { x: 70, y: -15 });
+  assert.deepStrictEqual(sent.map(([channel]) => channel), ["drag-lock"]);
+  ipcMain.send(...sent[0]);
+  const unlock = calls.find((c) => c[0] === "setDragLocked" && c[1] === false);
+  assert.deepStrictEqual({ ...unlock[2] }, { x: 70, y: -15 });
+});
+
+test("the preload bridge forwards the drag id on both sides of the forced release", () => {
+  const sent = [];
+  const listeners = new Map();
+  const exposed = {};
+  const preload = fs.readFileSync(path.join(__dirname, "../src/preload-hit.js"), "utf8");
+  vm.runInNewContext(preload, {
+    require: (id) => (id === "electron" ? {
+      contextBridge: { exposeInMainWorld: (name, value) => { exposed[name] = value; } },
+      ipcRenderer: {
+        send: (channel, ...args) => sent.push([channel, ...args]),
+        on: (channel, listener) => listeners.set(channel, listener),
+        sendSync: () => null,
+      },
+      webUtils: {},
+    } : require(id)),
+    process: { argv: [], platform: "win32" },
+  });
+  exposed.hitAPI.dragLock(true, "mouse", 41);
+  assert.deepStrictEqual(sent, [["drag-lock", true, "mouse", 41, undefined]]);
+  const received = [];
+  exposed.hitAPI.onForceDragRelease((dragId) => received.push(dragId));
+  listeners.get("force-drag-release")({}, 41);
+  assert.deepStrictEqual(received, [41]);
+});
+
+test("a drag id that is not a number reaches the watchdog as no id", () => {
+  const started = [];
+  const { ipcMain } = createHarness({ onDragWatchdogStart: (drag) => started.push(drag) });
+  for (const dragId of [7, undefined, "7", NaN, Infinity]) {
+    ipcMain.send("drag-lock", true, "mouse", dragId);
+  }
+  assert.deepStrictEqual(started, [
+    { dragId: 7, pointerType: "mouse" },
+    { dragId: null, pointerType: "mouse" },
+    { dragId: null, pointerType: "mouse" },
+    { dragId: null, pointerType: "mouse" },
+    { dragId: null, pointerType: "mouse" },
+  ]);
+});
+
+test("only a drag-lock acquisition asks main for a prompt tick", () => {
+  const acquired = [];
+  const { ipcMain } = createHarness({ onDragLockAcquired: () => acquired.push("acquired") });
+  ipcMain.send("drag-lock", true);
+  ipcMain.send("drag-lock", false);
+  ipcMain.send("drag-end", true);
+  assert.deepStrictEqual(acquired, ["acquired"]);
 });
 
 test("pet interaction IPC preserves drag lock lifecycle", () => {
