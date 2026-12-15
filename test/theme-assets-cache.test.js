@@ -203,6 +203,11 @@ describe("theme-assets-cache SVG and raster sync", () => {
       "<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"b.webp\"/></svg>",
       "utf8"
     );
+    // The rewrite keeps the file size, and the cache keys SVGs on mtime + size.
+    // Two writes this close can share an mtime on filesystems with coarse
+    // timestamps, so move it forward to make the change visible every time.
+    const rewrittenAt = new Date(Date.now() + 60_000);
+    fs.utimesSync(path.join(fixture.assetsDir, "idle.svg"), rewrittenAt, rewrittenAt);
     resolveExternalAssetsDir(fixture.themeId, fixture.themeDir, {
       themeCacheDir: fixture.themeCacheDir,
       strict: true,

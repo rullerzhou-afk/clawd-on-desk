@@ -2570,11 +2570,11 @@ function createPetWindowRuntime(options = {}) {
   // before moving or resyncing. Collateral for a genuinely live drag is
   // bounded: dragMove() no-ops until the gesture's own pointerup completes the
   // handshake (drag-lock(false) is idempotent).
-  function releaseStrandedDragLock() {
+  function releaseStrandedDragLock(dragId) {
     if (!dragLocked) return false;
     setDragLocked(false);
     clearDragSnapshot();
-    if (typeof onStrandedDragLockReleased === "function") onStrandedDragLockReleased();
+    if (typeof onStrandedDragLockReleased === "function") onStrandedDragLockReleased(dragId);
     return true;
   }
 

@@ -119,7 +119,20 @@ if (globalThis.ClawdSettingsTabRemoteSsh) globalThis.ClawdSettingsTabRemoteSsh.i
 if (globalThis.ClawdSettingsTabMobile) globalThis.ClawdSettingsTabMobile.init(core);
 
 core.ops.restoreNavigationState();
+if (window.settingsAPI?.companions) {
+  const refresh = () => globalThis.ClawdSettingsCompanions.refresh(core);
+  window.settingsAPI.onCompanionsChanged(refresh);
+  void refresh();
+}
 function selectRequestedTab(tab) {
+  if (tab === "companions") {
+    core.ops.selectTab("pet", { persist: false });
+    requestAnimationFrame(() => {
+      const field = document.getElementById("companion-name-input");
+      (field || document.querySelector(".companion-master .switch"))?.focus();
+    });
+    return;
+  }
   if (tab === "recap" || tab === "sessions") {
     core.ops.selectTab(tab, { persist: false });
   }

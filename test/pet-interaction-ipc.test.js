@@ -107,6 +107,8 @@ function createHarness(overrides = {}) {
     showDashboard: () => calls.push(["showDashboard"]),
     focusSession: (sessionId, options) => calls.push(["focusSession", sessionId, options]),
     setLowPowerIdlePaused: (value) => calls.push(["setLowPowerIdlePaused", value]),
+    refreshLowPowerVisual: () => calls.push(["refreshLowPowerVisual"]),
+    isReactionVisualActive: () => state.reactionVisualActive === true,
     revealSessionHud: () => calls.push(["revealSessionHud"]),
     statPath: async (p) => {
       calls.push(["statPath", p]);
@@ -161,6 +163,7 @@ test("pet interaction IPC registers owned channels and disposes them", () => {
     "exit-mini-mode",
     "focus-terminal",
     "low-power-idle-paused",
+    "low-power-visual-refresh",
     "pause-cursor-polling",
     "pet-drop-paths",
     "pet-interaction:reveal-session-hud",
@@ -229,6 +232,32 @@ test("pet interaction IPC delegates pet-interaction:reveal-session-hud to reveal
   ]);
 });
 
+test("low-power-visual-refresh re-sends the current deep-sleep state (#1449)", () => {
+  const { ipcMain, calls } = createHarness({
+    state: { currentState: "sleeping", currentSvg: "cloudling-sleeping.svg" },
+  });
+  ipcMain.send("low-power-visual-refresh", { state: "sleeping", file: "cloudling-sleeping.svg" });
+  assert.deepStrictEqual(calls, [["refreshLowPowerVisual"]]);
+});
+
+test("low-power-visual-refresh drops late or malformed requests and spares reactions (#1449)", () => {
+  const { ipcMain, calls, state } = createHarness({
+    state: { currentState: "sleeping", currentSvg: "cloudling-sleeping.svg" },
+  });
+  // The pet woke up (or the theme changed) before main saw the request.
+  ipcMain.send("low-power-visual-refresh", { state: "collapsing", file: "cloudling-sleeping.svg" });
+  ipcMain.send("low-power-visual-refresh", { state: "sleeping", file: "other-sleeping.svg" });
+  ipcMain.send("low-power-visual-refresh", null);
+  ipcMain.send("low-power-visual-refresh", { state: 1, file: "cloudling-sleeping.svg" });
+  // Re-rendering would cancel a click/drag reaction in progress.
+  state.reactionVisualActive = true;
+  ipcMain.send("low-power-visual-refresh", { state: "sleeping", file: "cloudling-sleeping.svg" });
+  state.reactionVisualActive = false;
+  state.miniTransitioning = true;
+  ipcMain.send("low-power-visual-refresh", { state: "sleeping", file: "cloudling-sleeping.svg" });
+  assert.deepStrictEqual(calls, []);
+});
+
 test("pet interaction IPC delegates menu, drag move, reaction pause, and renderer relays", () => {
   const { ipcMain, calls, state } = createHarness();
 
@@ -277,12 +306,20 @@ test("a quick drop reaches the lock owner before the snapshot is cleared, withou
   const h = createHarness({ recordGravityDragSample: () => assert.fail("unexpected sample") });
   h.ipcMain.send("drag-lock", true);
   h.calls.length = 0;
-  h.ipcMain.send("drag-lock", false, { x: -60, y: 14 });
+  h.ipcMain.send("drag-lock", false, undefined, undefined, { x: -60, y: 14 });
   assert.deepStrictEqual(h.calls.slice(0, 3), [
     ["setDragLocked", false, { x: -60, y: 14 }],
     ["clearDragSnapshot"],
     ["syncHitWin"],
   ]);
+});
+
+test("PR #1469 drag-lock forwards its fourth argument untouched as setDragLocked's release delta", () => {
+  const { ipcMain, calls } = createHarness();
+  const delta = { x: 70, y: -15 };
+  ipcMain.send("drag-lock", false, "mouse", 7, delta);
+  const unlock = calls.find((c) => c[0] === "setDragLocked" && c[1] === false);
+  assert.strictEqual(unlock[2], delta);
 });
 
 test("pet interaction IPC preserves drag lock lifecycle", () => {

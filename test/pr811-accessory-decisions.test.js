@@ -192,13 +192,14 @@ test("head pose policy keeps headphones hatless and limits western-hat-only over
     "hiding hats on the headphones sprite must not hide its cigarette slot"
   );
 
-  for (const file of [
-    "clawd-collapse-sleep.svg",
-    "clawd-working-carrying.svg",
-    "clawd-sleeping.svg",
-    "clawd-working-building.svg",
-  ]) {
+  for (const file of ["clawd-collapse-sleep.svg", "clawd-sleeping.svg"]) {
     assert.deepStrictEqual(western[file], { visibility: "hidden" }, file);
+  }
+  // The building and carrying sprites hide every hat through the base rule,
+  // so the western hat needs no override of its own for them.
+  for (const file of ["clawd-working-carrying.svg", "clawd-working-building.svg"]) {
+    assert.strictEqual(western[file], undefined, file);
+    assert.deepStrictEqual(base[file], { visibility: "hidden" }, file);
   }
 });
 

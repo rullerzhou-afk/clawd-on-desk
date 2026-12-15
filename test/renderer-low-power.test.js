@@ -172,6 +172,10 @@ class FakeElement {
     return this.attributes.get(name) || "";
   }
 
+  removeAttribute(name) {
+    this.attributes.delete(name);
+  }
+
   hasAttribute(name) {
     return this.attributes.has(name);
   }
@@ -425,6 +429,9 @@ function createRendererHarness(options = {}) {
       audioInstances.push(this);
     },
   };
+  // The VM has no navigator unless a test supplies one (a fake BatteryManager
+  // source for the deep-sleep-on-AC switch, #1449).
+  if (options.navigator) context.navigator = options.navigator;
   context.globalThis = context;
 
 const source = `${readNormalized(ACCESSORY_LAYOUT)}
@@ -458,6 +465,7 @@ globalThis.__rendererTest = {
   attachEyeTracking,
   isEyeTrackingReady,
   setLowPowerIdleMode,
+  setDeepSleepAnimationOnAc,
   setCurrentState(value) { currentState = value; },
   setLayeredTrackingForTest(document) {
     _trackingLayers = { test: { wrappers: [], maxOffset: 1, ease: 1, x: 0, y: 0 } };
@@ -495,6 +503,8 @@ globalThis.__rendererTest = {
   get jugglingFrontCallbacks() { return [jugglingFront.timer, jugglingFront.raf]; },
   get lastAccessoryGeneration() { return _lastAccessoryGeneration; },
   get lowPowerSvgPaused() { return lowPowerSvgPaused; },
+  get powerSourceOnAc() { return powerSourceOnAc; },
+  get deepSleepPlaybackAllowed() { return deepSleepPlaybackAllowed; },
   get eyeTarget() { return eyeTarget; },
 };`;
   vm.runInNewContext(source, context);
@@ -688,7 +698,44 @@ describe("renderer directional drag reactions (#620)", () => {
     assert.strictEqual(harness.api.activeSwapToken, token);
     assert.strictEqual(harness.api.currentDisplayedSvg, "codex-pet-idle-loop.svg");
     assert.strictEqual(attached.root.getAttribute("data-clawd-codex-pet-visual"), "idle-loop");
+    assert.strictEqual(attached.root.hasAttribute("data-clawd-drag-direction"), false);
     assert.strictEqual(harness.mediaLayer.querySelectorAll("object.clawd-object, img.clawd-img").length, 1);
+  });
+
+  it("keeps the last facing until the drag visual changes, even across a quick redrag (#1433)", () => {
+    const harness = makeUniversalCodexPetHarness();
+    const { root, objectEl } = commitUniversalCodexPet(harness, "codex-pet-idle-loop.svg", "idle-loop");
+    const { onStartDragReaction, onEndDragReaction, onStateChange } = harness.electronHandlers;
+
+    onStartDragReaction("left");
+    onEndDragReaction();
+    // Main has not sent the next visual yet. Removing left here shows the right row.
+    assert.strictEqual(harness.api.isDragReacting, false);
+    assert.strictEqual(harness.api.currentDragDirection, null);
+    assert.strictEqual(root.getAttribute("data-clawd-codex-pet-visual"), "drag-directional");
+    assert.strictEqual(root.getAttribute("data-clawd-drag-direction"), "left");
+
+    onStartDragReaction("right");
+    onEndDragReaction();
+    assert.strictEqual(root.getAttribute("data-clawd-drag-direction"), "right");
+    onStateChange("working", "codex-pet-running-loop.svg");
+    assert.strictEqual(harness.api.clawdEl, objectEl);
+    assert.strictEqual(root.getAttribute("data-clawd-codex-pet-visual"), "running-loop");
+    assert.strictEqual(root.hasAttribute("data-clawd-drag-direction"), false);
+    assert.strictEqual(root.getAttribute("data-clawd-drag-directional"), "v1");
+  });
+
+  it("does not reuse a left drag for a directionless Codex Pet preview after idle (#1433)", () => {
+    const harness = makeUniversalCodexPetHarness();
+    const { root, objectEl } = commitUniversalCodexPet(harness, "codex-pet-idle-loop.svg", "idle-loop");
+    harness.electronHandlers.onStartDragReaction("left");
+    harness.electronHandlers.onEndDragReaction();
+    harness.electronHandlers.onStateChange("idle", "codex-pet-idle-loop.svg");
+    harness.electronHandlers.onPlayClickReaction("codex-pet-drag-directional-loop.svg", 1000, { settingsPreview: true });
+
+    assert.strictEqual(harness.api.clawdEl, objectEl);
+    assert.strictEqual(root.getAttribute("data-clawd-codex-pet-visual"), "drag-directional");
+    assert.notStrictEqual(root.getAttribute("data-clawd-drag-direction"), "left");
   });
 
   it("restarts an already selected universal one-shot without replacing its object", () => {
@@ -3208,6 +3255,540 @@ describe("renderer low-power idle mode", () => {
     const preload = readNormalized(PRELOAD);
     assert.ok(preload.includes('onSystemWake: (cb) => ipcRenderer.on("system-wake"'));
     assert.ok(preload.includes('reportSystemWakeStatus: (payload) => ipcRenderer.send("system-wake-status", payload)'));
+  });
+});
+
+describe("renderer deep sleep on AC (#1449)", () => {
+  const CLOUDLING_SVG = "cloudling-sleeping.svg";
+  const CLOUDLING_STATIC = "cloudling-sleeping-static.png";
+
+  // A stand-in for Blink's BatteryManager: one object whose `charging` is the
+  // last value it received, with chargingchange fired after it updates.
+  function createFakeBattery(charging) {
+    const listeners = [];
+    return {
+      charging,
+      listeners,
+      addEventListener(type, callback) {
+        if (type === "chargingchange") listeners.push(callback);
+      },
+      setCharging(value) {
+        this.charging = value;
+        for (const callback of [...listeners]) callback();
+      },
+    };
+  }
+
+  // With `firstRead`, the first call returns firstRead(); later calls follow `mode`.
+  function createBatteryNavigator(battery, mode = "resolve", { firstRead = null } = {}) {
+    const nav = {
+      calls: 0,
+      resolve: null,
+      getBattery() {
+        nav.calls += 1;
+        if (nav.calls === 1 && firstRead) return firstRead();
+        if (mode === "reject") return Promise.reject(new Error("NotAllowedError"));
+        if (mode === "throw") throw new Error("SecurityError");
+        if (mode === "pending") {
+          return new Promise((resolve) => { nav.resolve = () => resolve(battery); });
+        }
+        return Promise.resolve(battery);
+      },
+    };
+    return nav;
+  }
+
+  const flushMicrotasks = () => new Promise((resolve) => setImmediate(resolve));
+
+  function graceTimers(harness) {
+    return harness.activeTimers().filter((timer) => timer.ms === 5000);
+  }
+
+  function fireGrace(harness) {
+    const timers = graceTimers(harness);
+    assert.strictEqual(timers.length, 1, "exactly one pause grace timer should be pending");
+    timers[0].cleared = true;
+    timers[0].callback();
+  }
+
+  function powerWarnings(harness) {
+    return harness.warnings.filter((warning) => warning.includes("power source unavailable"));
+  }
+
+  async function createSleepingClawd({ charging = true, mode = "resolve", enable = true } = {}) {
+    const battery = createFakeBattery(charging);
+    const nav = createBatteryNavigator(battery, mode);
+    const harness = createRendererHarness({ navigator: nav });
+    const svg = attachFakeSvgDocument(harness.clawd);
+    harness.api.setCurrentState("sleeping");
+    harness.api.scheduleLowPowerIdlePause();
+    if (enable) {
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+      await flushMicrotasks();
+    }
+    return { battery, nav, harness, svg };
+  }
+
+  function cloudlingRequest(generation) {
+    return {
+      themeId: "cloudling",
+      logicalState: "sleeping",
+      displayState: "sleeping",
+      file: CLOUDLING_SVG,
+      source: "state",
+      visualGeneration: generation,
+    };
+  }
+
+  // `dragSvg` is the shape main sends after the user swaps the drag animation
+  // in Settings: the new file only, no left/right files.
+  async function createSleepingCloudling({ charging = false, dragSvg = null } = {}) {
+    const battery = createFakeBattery(charging);
+    const nav = createBatteryNavigator(battery);
+    const harness = createRendererHarness({
+      navigator: nav,
+      themeConfig: {
+        ...(dragSvg ? { dragSvg, dragSvgs: { left: null, right: null } } : {}),
+        rendering: {
+          objectChannelFiles: [CLOUDLING_SVG],
+          lowPowerStaticImageOverrides: {
+            sleeping: { from: CLOUDLING_SVG, to: CLOUDLING_STATIC },
+          },
+        },
+      },
+    });
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    await flushMicrotasks();
+    harness.electronHandlers.onStateChange(cloudlingRequest(1));
+    harness.api.pendingNext.listeners.get("load")();
+    return { battery, nav, harness };
+  }
+
+  function refreshRequests(harness) {
+    return harness.electronCalls
+      .filter((call) => call.name === "requestLowPowerVisualRefresh")
+      // Built inside the VM realm; compare as plain data.
+      .map((call) => JSON.parse(JSON.stringify(call.args[0])));
+  }
+
+  function lastSettlement(harness) {
+    const settled = harness.electronCalls.filter((call) => call.name === "notifyPetVisualSettled");
+    return settled.length ? settled[settled.length - 1].args[0] : null;
+  }
+
+  it("does not read the power source while the switch is off", async () => {
+    const { nav, harness } = await createSleepingClawd({ enable: false });
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+    harness.electronHandlers.onPetHiddenChange(true);
+    harness.electronHandlers.onPetHiddenChange(false);
+    harness.electronHandlers.onSystemWake({ id: "wake-off", trigger: "resume", attempt: 0 });
+    await flushMicrotasks();
+
+    assert.strictEqual(nav.calls, 0);
+    assert.strictEqual(harness.api.shouldPauseForLowPower(), true);
+  });
+
+  it("keeps deep sleep paused until the first power reading arrives", async () => {
+    const { nav, harness, svg } = await createSleepingClawd({ mode: "pending", enable: false });
+    fireGrace(harness);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    await flushMicrotasks();
+    assert.strictEqual(nav.calls, 1);
+    assert.strictEqual(harness.api.powerSourceOnAc, null);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, true, "no reading yet counts as paused");
+    assert.ok(svg.svgDoc.getElementById("clawd-low-power-pause-svg"));
+
+    nav.resolve();
+    await flushMicrotasks();
+    assert.strictEqual(harness.api.powerSourceOnAc, true);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+    assert.strictEqual(svg.svgDoc.getElementById("clawd-low-power-pause-svg"), null);
+    assert.strictEqual(graceTimers(harness).length, 0);
+  });
+
+  for (const [label, navigatorFor] of [
+    ["navigator is missing", () => undefined],
+    ["getBattery is missing", () => ({})],
+    ["getBattery rejects", (battery) => createBatteryNavigator(battery, "reject")],
+    ["getBattery throws", (battery) => createBatteryNavigator(battery, "throw")],
+  ]) {
+    it(`stays paused and logs once when ${label}`, async () => {
+      const battery = createFakeBattery(true);
+      const harness = createRendererHarness({ navigator: navigatorFor(battery) });
+      attachFakeSvgDocument(harness.clawd);
+      harness.api.setCurrentState("sleeping");
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+      await flushMicrotasks();
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+      // This reads again and fails the same way; the log still holds one line.
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+      await flushMicrotasks();
+
+      assert.strictEqual(harness.api.powerSourceOnAc, null);
+      harness.api.scheduleLowPowerIdlePause();
+      fireGrace(harness);
+      assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+      assert.strictEqual(powerWarnings(harness).length, 1);
+    });
+  }
+
+  for (const [label, firstRead] of [
+    ["rejects", () => Promise.reject(new Error("NotAllowedError"))],
+    ["resolves an object without addEventListener", () => Promise.resolve({})],
+  ]) {
+    it(`reads again when the switch is turned back on after the first read ${label}`, async () => {
+      const battery = createFakeBattery(true);
+      const nav = createBatteryNavigator(battery, "resolve", { firstRead });
+      const harness = createRendererHarness({ navigator: nav });
+      attachFakeSvgDocument(harness.clawd);
+      harness.api.setCurrentState("sleeping");
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+      await flushMicrotasks();
+      assert.strictEqual(harness.api.powerSourceOnAc, null);
+
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+      await flushMicrotasks();
+
+      assert.strictEqual(nav.calls, 2);
+      assert.strictEqual(harness.api.powerSourceOnAc, true);
+      assert.strictEqual(harness.api.shouldPauseForLowPower(), false);
+      assert.strictEqual(powerWarnings(harness).length, 1);
+    });
+  }
+
+  it("reads again when getBattery appears after the first read found none", async () => {
+    const battery = createFakeBattery(true);
+    const nav = {};
+    const harness = createRendererHarness({ navigator: nav });
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+    nav.getBattery = () => Promise.resolve(battery);
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    await flushMicrotasks();
+
+    assert.strictEqual(harness.api.powerSourceOnAc, true);
+    assert.strictEqual(powerWarnings(harness).length, 1);
+  });
+
+  it("logs a read that never answers, and still takes a late answer", async () => {
+    const battery = createFakeBattery(true);
+    const nav = createBatteryNavigator(battery, "pending");
+    const harness = createRendererHarness({ navigator: nav });
+    attachFakeSvgDocument(harness.clawd);
+    harness.api.setCurrentState("sleeping");
+    const before = harness.timers.length;
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    const readTimeout = harness.timers.slice(before).find((timer) => !timer.cleared);
+    assert.ok(readTimeout, "the read should arm a timeout");
+    readTimeout.cleared = true;
+    readTimeout.callback();
+    assert.strictEqual(powerWarnings(harness).length, 1);
+    assert.strictEqual(harness.api.shouldPauseForLowPower(), true);
+
+    // A timeout is not a failure: that read is still pending, so a second
+    // switch-on must not start another one.
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    assert.strictEqual(nav.calls, 1);
+
+    nav.resolve();
+    await flushMicrotasks();
+    assert.strictEqual(harness.api.powerSourceOnAc, true);
+    assert.strictEqual(harness.api.shouldPauseForLowPower(), false);
+    assert.strictEqual(powerWarnings(harness).length, 1);
+  });
+
+  it("counts charging=true as on AC and anything else as not", async () => {
+    const { battery, harness } = await createSleepingClawd({ charging: true });
+    assert.strictEqual(harness.api.powerSourceOnAc, true);
+    battery.setCharging(false);
+    assert.strictEqual(harness.api.powerSourceOnAc, false);
+    battery.setCharging(undefined);
+    assert.strictEqual(harness.api.powerSourceOnAc, null);
+    assert.strictEqual(harness.api.shouldPauseForLowPower(), true);
+  });
+
+  it("plugging in resumes at once and cancels the pending pause", async () => {
+    const { battery, harness, svg } = await createSleepingClawd({ charging: false });
+    const grace = graceTimers(harness)[0];
+    assert.ok(grace, "on battery, deep sleep waits out the grace period");
+
+    battery.setCharging(true);
+    assert.strictEqual(grace.cleared, true, "the old pause timer must be cancelled");
+    assert.strictEqual(graceTimers(harness).length, 0);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+
+    // Already paused (grace elapsed) before the charger goes in.
+    battery.setCharging(false);
+    fireGrace(harness);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+    const unpausesBefore = svg.root.unpauseCalls;
+    battery.setCharging(true);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+    assert.strictEqual(svg.svgDoc.getElementById("clawd-low-power-pause-svg"), null);
+    assert.ok(svg.root.unpauseCalls > unpausesBefore);
+    assert.strictEqual(graceTimers(harness).length, 0);
+  });
+
+  it("unplugging sends the current pose down the normal pause path", async () => {
+    const { battery, harness, svg } = await createSleepingClawd({ charging: true });
+    assert.strictEqual(graceTimers(harness).length, 0);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+
+    battery.setCharging(false);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, false, "unplugging waits out the grace period");
+    fireGrace(harness);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+    assert.ok(svg.svgDoc.getElementById("clawd-low-power-pause-svg"));
+    assert.deepStrictEqual(
+      harness.electronCalls.filter((call) => call.name === "setLowPowerIdlePaused").map((call) => call.args[0]),
+      [true]
+    );
+  });
+
+  it("turning the switch off on AC pauses deep sleep again", async () => {
+    const { harness } = await createSleepingClawd({ charging: true });
+    assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+    fireGrace(harness);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+  });
+
+  it("only applies to collapsing and sleeping", async () => {
+    const { harness } = await createSleepingClawd({ charging: true });
+    assert.strictEqual(harness.api.shouldPauseAnimationsForState("collapsing"), false);
+    assert.strictEqual(harness.api.shouldPauseAnimationsForState("sleeping"), false);
+    assert.strictEqual(harness.api.shouldPauseAnimationsForState("mini-sleep"), false);
+    harness.api.setLowPowerIdleMode(true);
+    for (const state of ["idle", "mini-idle", "dozing"]) {
+      assert.strictEqual(harness.api.shouldPauseAnimationsForState(state), true, state);
+    }
+  });
+
+  it("keeps deep sleep paused while the pet is hidden", async () => {
+    const { battery, harness } = await createSleepingClawd({ charging: true });
+    harness.electronHandlers.onPetHiddenChange(true);
+    fireGrace(harness);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+
+    // Power changes while hidden do not let it play.
+    battery.setCharging(false);
+    battery.setCharging(true);
+    assert.strictEqual(harness.api.shouldPauseForLowPower(), true);
+
+    harness.electronHandlers.onPetHiddenChange(false);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+    assert.strictEqual(graceTimers(harness).length, 0);
+  });
+
+  it("showing the pet again uses the latest power reading", async () => {
+    const { battery, harness } = await createSleepingClawd({ charging: true });
+    harness.electronHandlers.onPetHiddenChange(true);
+    fireGrace(harness);
+    // The charger went out while hidden and no event has arrived yet.
+    battery.charging = false;
+    harness.electronHandlers.onPetHiddenChange(false);
+    assert.strictEqual(harness.api.powerSourceOnAc, false);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+  });
+
+  it("swaps Cloudling's static sleep image in both directions through main", async () => {
+    const { battery, harness } = await createSleepingCloudling({ charging: false });
+    assert.strictEqual(harness.api.clawdEl.tagName, "IMG");
+    assert.strictEqual(harness.api.currentDisplayedSvg, CLOUDLING_STATIC);
+    assert.deepStrictEqual(refreshRequests(harness), []);
+
+    battery.setCharging(true);
+    assert.deepStrictEqual(refreshRequests(harness), [{ state: "sleeping", file: CLOUDLING_SVG }]);
+    assert.strictEqual(harness.api.currentDisplayedSvg, CLOUDLING_STATIC, "the renderer waits for main");
+
+    harness.electronHandlers.onStateChange(cloudlingRequest(2));
+    assert.strictEqual(harness.api.pendingNext.tagName, "OBJECT");
+    harness.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(harness.api.clawdEl.tagName, "OBJECT");
+    assert.strictEqual(harness.api.currentDisplayedSvg, CLOUDLING_SVG);
+    assert.strictEqual(lastSettlement(harness).visualGeneration, 2);
+    assert.strictEqual(lastSettlement(harness).actualFile, CLOUDLING_SVG);
+
+    // A repeated event with no change asks for nothing.
+    battery.setCharging(true);
+    assert.strictEqual(refreshRequests(harness).length, 1);
+
+    battery.setCharging(false);
+    assert.deepStrictEqual(refreshRequests(harness)[1], { state: "sleeping", file: CLOUDLING_SVG });
+    harness.electronHandlers.onStateChange(cloudlingRequest(3));
+    assert.strictEqual(harness.api.pendingNext.tagName, "IMG");
+    harness.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(harness.api.currentDisplayedSvg, CLOUDLING_STATIC);
+    assert.strictEqual(lastSettlement(harness).visualGeneration, 3);
+    assert.strictEqual(lastSettlement(harness).actualFile, CLOUDLING_STATIC);
+    assert.strictEqual(lastSettlement(harness).channel, "img");
+  });
+
+  it("does not ask for a swap the pending load already covers", async () => {
+    const { battery, harness } = await createSleepingCloudling({ charging: false });
+    battery.setCharging(true);
+    assert.strictEqual(refreshRequests(harness).length, 1);
+    harness.electronHandlers.onStateChange(cloudlingRequest(2));
+    assert.strictEqual(harness.api.pendingSvgFile, CLOUDLING_SVG);
+
+    // The charger goes out before the SVG loads: the static image is wanted
+    // and nothing pending shows it, so main is asked again.
+    battery.setCharging(false);
+    assert.strictEqual(refreshRequests(harness).length, 2);
+
+    // Back on AC while the SVG is still loading: it is the wanted asset, so
+    // main is not asked a third time.
+    battery.setCharging(true);
+    assert.strictEqual(refreshRequests(harness).length, 2);
+  });
+
+  it("puts Cloudling's static image back while the pet is hidden", async () => {
+    const { harness } = await createSleepingCloudling({ charging: true });
+    assert.strictEqual(harness.api.currentDisplayedSvg, CLOUDLING_SVG);
+
+    harness.electronHandlers.onPetHiddenChange(true);
+    assert.strictEqual(refreshRequests(harness).length, 1);
+    harness.electronHandlers.onStateChange(cloudlingRequest(2));
+    harness.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(harness.api.currentDisplayedSvg, CLOUDLING_STATIC);
+
+    harness.electronHandlers.onPetHiddenChange(false);
+    assert.strictEqual(refreshRequests(harness).length, 2);
+    harness.electronHandlers.onStateChange(cloudlingRequest(3));
+    harness.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(harness.api.currentDisplayedSvg, CLOUDLING_SVG);
+  });
+
+  it("does not interrupt a reaction; the state re-sent after it picks the asset", async () => {
+    const { battery, harness } = await createSleepingCloudling({ charging: false });
+    harness.electronHandlers.onPlayClickReaction("cloudling-poke.svg", 1000);
+    assert.strictEqual(harness.api.isReacting, true);
+
+    battery.setCharging(true);
+    assert.deepStrictEqual(refreshRequests(harness), []);
+    assert.strictEqual(harness.api.isReacting, true);
+
+    const reactionTimer = harness.activeTimers().find((timer) => timer.ms === 1000);
+    reactionTimer.cleared = true;
+    reactionTimer.callback();
+    assert.strictEqual(harness.api.isReacting, false);
+    assert.ok(harness.electronCalls.some((call) => call.name === "resumeFromReaction"));
+
+    // main answers resume-from-reaction with the current state.
+    harness.electronHandlers.onStateChange(cloudlingRequest(2));
+    assert.strictEqual(harness.api.pendingNext.tagName, "OBJECT");
+    assert.strictEqual(harness.api.pendingSvgFile, CLOUDLING_SVG);
+    assert.deepStrictEqual(refreshRequests(harness), []);
+  });
+
+  it("does not interrupt a settings preview of the deep-sleep asset itself", async () => {
+    const { battery, harness } = await createSleepingCloudling({ charging: true });
+    harness.electronHandlers.onPlayClickReaction(CLOUDLING_SVG, 1000, { settingsPreview: true });
+    assert.strictEqual(harness.api.isReacting, true);
+
+    battery.setCharging(false);
+    assert.deepStrictEqual(refreshRequests(harness), []);
+    assert.strictEqual(harness.api.isReacting, true);
+  });
+
+  it("does not interrupt a drag that shows the deep-sleep asset", async () => {
+    const { battery, harness } = await createSleepingCloudling({ charging: true, dragSvg: CLOUDLING_SVG });
+    harness.electronHandlers.onStartDragReaction("left");
+    assert.strictEqual(harness.api.isDragReacting, true);
+
+    battery.setCharging(false);
+    assert.deepStrictEqual(refreshRequests(harness), []);
+    assert.strictEqual(harness.api.isDragReacting, true);
+  });
+
+  it("re-reads on wake when the cache is already fresh", async () => {
+    for (const [before, after] of [[false, true], [true, false]]) {
+      const { battery, harness } = await createSleepingClawd({ charging: before });
+      if (!before) fireGrace(harness);
+      // The charger changed while the system slept; Blink updated its cache
+      // but the event has not been delivered.
+      battery.charging = after;
+      harness.electronHandlers.onSystemWake({ id: `wake-fresh-${after}`, trigger: "resume", attempt: 0 });
+
+      assert.strictEqual(harness.api.powerSourceOnAc, after);
+      assert.strictEqual(harness.api.lowPowerSvgPaused, false, "wake always resumes first");
+      assert.strictEqual(graceTimers(harness).length, after ? 0 : 1);
+    }
+  });
+
+  it("re-reads on wake without waiting, then follows the late event", async () => {
+    for (const [before, after] of [[false, true], [true, false]]) {
+      const { battery, harness } = await createSleepingClawd({ charging: before });
+      if (!before) fireGrace(harness);
+      harness.electronHandlers.onSystemWake({ id: `wake-stale-${after}`, trigger: "resume", attempt: 0 });
+      // Still the pre-sleep value: the wake path used it and did not block.
+      assert.strictEqual(harness.api.powerSourceOnAc, before);
+      assert.strictEqual(graceTimers(harness).length, before ? 0 : 1);
+
+      battery.setCharging(after);
+      assert.strictEqual(harness.api.powerSourceOnAc, after);
+      assert.strictEqual(graceTimers(harness).length, after ? 0 : 1);
+      if (!after) {
+        fireGrace(harness);
+        assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+      } else {
+        assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+      }
+    }
+  });
+
+  it("subscribes again after a renderer reload", async () => {
+    const battery = createFakeBattery(true);
+    const first = createRendererHarness({ navigator: createBatteryNavigator(battery) });
+    first.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    await flushMicrotasks();
+    assert.strictEqual(battery.listeners.length, 1);
+
+    // A reloaded page starts from scratch: no reading, so deep sleep pauses.
+    const nav = createBatteryNavigator(battery);
+    const reloaded = createRendererHarness({ navigator: nav });
+    attachFakeSvgDocument(reloaded.clawd);
+    reloaded.api.setCurrentState("sleeping");
+    reloaded.api.scheduleLowPowerIdlePause();
+    assert.strictEqual(nav.calls, 0);
+    assert.strictEqual(graceTimers(reloaded).length, 1);
+
+    // syncRendererStateAfterLoad re-sends the switch.
+    reloaded.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    await flushMicrotasks();
+    assert.strictEqual(nav.calls, 1);
+    assert.strictEqual(battery.listeners.length, 2);
+    assert.strictEqual(graceTimers(reloaded).length, 0);
+    assert.strictEqual(reloaded.api.lowPowerSvgPaused, false);
+
+    const main = readNormalized(MAIN);
+    const sync = matchSource(main, /function syncRendererStateAfterLoad\([\s\S]*?\n}\n/);
+    assert.match(sync[0], /sendToRenderer\("deep-sleep-animation-on-ac-change", _settingsController\.get\("deepSleepAnimationOnAc"\) === true\)/);
+  });
+
+  it("preload forwards the switch and sends a sanitized refresh request", () => {
+    const harness = loadPreloadWithElectron();
+    try {
+      const seen = [];
+      harness.electronAPI.onDeepSleepAnimationOnAcChange((enabled) => seen.push(enabled));
+      harness.emitFromMain("deep-sleep-animation-on-ac-change", true);
+      harness.emitFromMain("deep-sleep-animation-on-ac-change", false);
+      assert.deepStrictEqual(seen, [true, false]);
+
+      harness.electronAPI.requestLowPowerVisualRefresh({ state: "sleeping", file: CLOUDLING_SVG, extra: 1 });
+      harness.electronAPI.requestLowPowerVisualRefresh(null);
+      assert.deepStrictEqual(
+        harness.sentToMain.filter((entry) => entry.channel === "low-power-visual-refresh").map((entry) => entry.args),
+        [[{ state: "sleeping", file: CLOUDLING_SVG }], [{ state: null, file: null }]]
+      );
+    } finally {
+      harness.restore();
+    }
   });
 });
 
