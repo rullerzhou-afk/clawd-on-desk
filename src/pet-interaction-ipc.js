@@ -177,8 +177,8 @@ function registerPetInteractionIpc(options = {}) {
     setAccessoryMirror(!!mirrored);
   });
 
-  on("drag-lock", (_event, locked, pointerType, dragId) => {
-    setDragLocked(!!locked);
+  on("drag-lock", (_event, locked, pointerType, dragId, releaseDelta) => {
+    setDragLocked(!!locked, releaseDelta);
     if (locked) {
       options.onDragWatchdogStart?.({ dragId, pointerType });
       options.onDragLockAcquired?.();

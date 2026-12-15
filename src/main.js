@@ -5886,14 +5886,14 @@ function createWindow() {
       if (themeRuntime.isReloadInProgress()) return;
       petWindowRuntime.recoverVisiblePetAfterRendererLoad();
     },
-    setDragLocked: (value) => {
+    setDragLocked: (value, releaseDelta) => {
       if (value) {
         _mini.cancelPendingMiniPeek(true);
         topmostRuntime.raisePetWindows();
       } else {
         dragWatchdog.disarm();
       }
-      petWindowRuntime.setDragLocked(value);
+      petWindowRuntime.setDragLocked(value, releaseDelta);
     },
     onDragWatchdogStart: (drag) => dragWatchdog.onDragStart(drag),
     onDragWatchdogMove: () => dragWatchdog.onDragMove(),

@@ -458,7 +458,7 @@ describe("Windows drag watchdog across renderer + main (#1448)", () => {
     const pressBAt = h.renderer.apiCalls.length;
     h.renderer.pointerdown(200, 200);
     assert.deepEqual(h.renderer.apiCalls.slice(pressBAt), [
-      ["dragLock", false, undefined, 1],
+      ["dragLock", false, undefined, 1, undefined],
       ["dragEnd", false],
       ["endDragReaction"],
       ["dragLock", true, "mouse", 2],

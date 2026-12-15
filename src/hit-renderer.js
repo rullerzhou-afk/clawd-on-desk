@@ -42,6 +42,7 @@ let activeDragPointerId = null;
 const suppressedClickPointerIds = new Set();
 let suppressLegacyLateClick = false;
 let mouseDownX, mouseDownY;
+let mouseDragPointerId = null;
 let lastDragClientX;
 let dragReactionDirection = null;
 let dragMoveRAF = null;
@@ -107,6 +108,8 @@ area.addEventListener("pointerdown", (e) => {
     suppressLegacyLateClick = false;
     if (miniMode) { didDrag = false; return; }
     area.setPointerCapture(e.pointerId);
+    mouseDragPointerId = window.hitPlatform?.platform === "win32" && e.pointerType === "mouse"
+      ? e.pointerId : null;
     isDragging = true;
     didDrag = false;
     const dragId = ++nextDragId;
@@ -154,7 +157,7 @@ document.addEventListener("pointermove", (e) => {
 // Only the pointerup is an intentional release, which may throw the pet when
 // gravity is on; the context menu, lost capture or focus and the other paths
 // here interrupt the drag, and the pet just drops.
-function stopDrag(intentional = false) {
+function stopDrag(intentional = false, release) {
   if (!isDragging) return;
   const cancelledPointerId = activeDragPointerId;
   const releasedId = activeDragId;
@@ -172,7 +175,17 @@ function stopDrag(intentional = false) {
       suppressLegacyLateClick = true;
     }
   }
-  window.hitAPI.dragLock(false, undefined, releasedId);
+  // The hit window stays fixed during capture. If the drag ends before main
+  // observes any motion, the release still has the displacement in local DIP.
+  const releaseDelta = intentional && didDrag && mouseDragPointerId != null
+    && release?.pointerType === "mouse" && release.pointerId === mouseDragPointerId
+    ? {
+      x: Math.round(release.clientX - mouseDownX),
+      y: Math.round(release.clientY - mouseDownY),
+    }
+    : undefined;
+  window.hitAPI.dragLock(false, undefined, releasedId, releaseDelta);
+  mouseDragPointerId = null;
   area.classList.remove("dragging");
   if (didDrag) {
     window.hitAPI.dragEnd(intentional === true);
@@ -204,8 +217,17 @@ document.addEventListener("pointerup", (e) => {
       return;
     }
   }
+  // A quick drop can arrive without any intervening pointermove. Use the
+  // same per-axis threshold before stopDrag decides whether to send a delta.
+  if (isDragging && !didDrag && mouseDragPointerId != null
+    && e.pointerType === "mouse" && e.pointerId === mouseDragPointerId
+    && Number.isFinite(e.clientX) && Number.isFinite(e.clientY)
+    && (Math.abs(e.clientX - mouseDownX) > DRAG_THRESHOLD
+      || Math.abs(e.clientY - mouseDownY) > DRAG_THRESHOLD)) {
+    didDrag = true;
+  }
   const wasDrag = didDrag;
-  stopDrag(true);
+  stopDrag(true, e);
   if (wasDrag) return;
 
   // macOS Ctrl-click is the system right-click gesture. Let the OS / our

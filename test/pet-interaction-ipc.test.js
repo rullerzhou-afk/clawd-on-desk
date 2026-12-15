@@ -63,7 +63,7 @@ function createHarness(overrides = {}) {
     refreshIdleVisualAfterDrag: overrides.refreshIdleVisualAfterDrag,
     settleVisual: (event, payload) => calls.push(["settleVisual", event.sender, payload]),
     recoverVisiblePetAfterRendererLoad: (event) => calls.push(["recoverVisiblePetAfterRendererLoad", event.sender]),
-    setDragLocked: (value) => calls.push(["setDragLocked", value]),
+    setDragLocked: (value, delta) => calls.push(["setDragLocked", value, ...(delta ? [delta] : [])]),
     setMouseOverPet: (value) => calls.push(["setMouseOverPet", value]),
     cancelRoam: Object.prototype.hasOwnProperty.call(overrides, "cancelRoam")
       ? overrides.cancelRoam
@@ -300,6 +300,26 @@ test("pet interaction IPC relays only supported drag directions", () => {
     ["sendToRenderer", "start-drag-reaction", "right"],
     ["sendToRenderer", "start-drag-reaction", null],
   ]);
+});
+
+test("a quick drop reaches the lock owner before the snapshot is cleared, without another throw sample", () => {
+  const h = createHarness({ recordGravityDragSample: () => assert.fail("unexpected sample") });
+  h.ipcMain.send("drag-lock", true);
+  h.calls.length = 0;
+  h.ipcMain.send("drag-lock", false, undefined, undefined, { x: -60, y: 14 });
+  assert.deepStrictEqual(h.calls.slice(0, 3), [
+    ["setDragLocked", false, { x: -60, y: 14 }],
+    ["clearDragSnapshot"],
+    ["syncHitWin"],
+  ]);
+});
+
+test("PR #1469 drag-lock forwards its fourth argument untouched as setDragLocked's release delta", () => {
+  const { ipcMain, calls } = createHarness();
+  const delta = { x: 70, y: -15 };
+  ipcMain.send("drag-lock", false, "mouse", 7, delta);
+  const unlock = calls.find((c) => c[0] === "setDragLocked" && c[1] === false);
+  assert.strictEqual(unlock[2], delta);
 });
 
 test("pet interaction IPC preserves drag lock lifecycle", () => {
