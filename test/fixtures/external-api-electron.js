@@ -136,6 +136,7 @@ async function main() {
   ipcMain.handle("settings:getShortcutFailures", () => []);
   ipcMain.handle("doctor:run-checks", () => []);
   const ipc = registerSettingsIpc({ ipcMain, settingsController: settings, app, BrowserWindow, shell, dialog, clipboard,
+    companions: { snapshot: () => ({ enabled: false, pets: [], assignments: {} }) },
     themeLoader, codexPetMain: { decorateThemeMetadata: value => value }, getSettingsWindow: () => settingsWindow,
     getActiveTheme: () => stateCtx.theme, getLang: () => settings.get("lang"),
     getAllAgents: require("../../agents/registry").getAllAgents,
@@ -149,7 +150,10 @@ async function main() {
   await run(settingsWindow, "ClawdSettingsCore.runtime.permissionsSubtab = 'lan'; ClawdSettingsCore.ops.selectTab('permissions', {persist:false}); void 0;");
 
   async function click(win, expression) {
-    const point = await run(win, "(() => { const e = " + expression + "; if (!e) throw new Error('Control missing'); const r = e.getBoundingClientRect(); e.scrollIntoView({block:'center'}); const b = e.getBoundingClientRect(); return {x:Math.round(b.left+b.width/2),y:Math.round(b.top+b.height/2)}; })()");
+    // Offscreen windows can drop input sent before the first compositor frame.
+    // Wait until the scrolled target is hit-testable before dispatching events.
+    const point = await run(win, "(async () => { const e = " + expression + "; if (!e) throw new Error('Control missing'); e.scrollIntoView({block:'center',behavior:'instant'}); await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); const b = e.getBoundingClientRect(); return {x:Math.round(b.left+b.width/2),y:Math.round(b.top+b.height/2)}; })()");
+    win.webContents.sendInputEvent({ type: "mouseMove", ...point });
     win.webContents.sendInputEvent({ type: "mouseDown", button: "left", clickCount: 1, ...point });
     win.webContents.sendInputEvent({ type: "mouseUp", button: "left", clickCount: 1, ...point });
     await run(win, "new Promise(resolve => requestAnimationFrame(resolve))");
