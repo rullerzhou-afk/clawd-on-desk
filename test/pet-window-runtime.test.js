@@ -2933,6 +2933,108 @@ function createPetHitWindowForTest(harness, BrowserWindow, extraOptions = {}) {
   });
 }
 
+describe("Windows input renderer loss during a drag (#997)", () => {
+  function setup({ mini = false, quitting = false, isWin = true } = {}) {
+    const displays = [
+      { id: 1, bounds: { x: 0, y: 0, width: 2294, height: 960 }, workArea: { x: 0, y: 0, width: 2294, height: 912 } },
+      { id: 2, bounds: { x: 484, y: 960, width: 1537, height: 864 }, workArea: { x: 484, y: 960, width: 1537, height: 816 } },
+    ];
+    const { findNearestWorkArea } = require("../src/work-area");
+    const size = { width: 206, height: 206 };
+    let cursor = { x: 1000, y: 310 };
+    const { runtime, hitWin } = createRuntime({
+      isWin, displays, allowEdgePinning: true, effectivePixelSize: size,
+      renderWin: makeWindow({ x: 900, y: 250, ...size }),
+      getNearestWorkArea: (x, y) => findNearestWorkArea(displays, displays[0].workArea, x, y),
+      cursor: () => cursor,
+    });
+    const calls = [];
+    const context = {
+      isWin, isQuitting: quitting, hitWin, petWindowRuntime: runtime,
+      dragWatchdog: { disarms: 0, disarm() { this.disarms += 1; } },
+      idlePaused: true, mouseOverPet: true, safeConsoleError() {},
+      _mini: { getMiniMode: () => mini, getMiniTransitioning: () => false },
+      getPetWindowBounds: runtime.getPetWindowBounds,
+      getEffectiveCurrentPixelSize: () => size,
+      computeFinalDragBounds: runtime.computeFinalDragBounds,
+      applyPetWindowBounds: runtime.applyPetWindowBounds,
+      syncHitWin() { calls.push("hit"); runtime.syncHitWin(); },
+      syncDisplayedVisualGeometry() { calls.push("geometry"); },
+      repositionAnchoredFloatingSurfaces() { calls.push("surfaces"); },
+      sendToRenderer(channel) { calls.push(channel); },
+      flushRuntimeStateToPrefs() { calls.push("save"); },
+    };
+    const source = fs.readFileSync(path.join(SRC_DIR, "main.js"), "utf8");
+    const match = source.match(/onRenderProcessGone: (\(details, ownedHitWin\) => \{[^]*?\n    \}),/);
+    assert.ok(match);
+    const crash = require("node:vm").runInNewContext(match[1], context);
+    return {
+      runtime, calls, hitWin, context,
+      crash: (owner = hitWin) => crash({ reason: "crashed" }, owner),
+      drag() {
+        runtime.setDragLocked(true);
+        runtime.beginDragSnapshot();
+        cursor = { x: 345, y: 906 };
+        runtime.moveWindowForDrag();
+      },
+    };
+  }
+
+  it("applies the normal final clamp when the input renderer cannot send drag-end", () => {
+    const h = setup();
+    h.drag();
+    const loose = h.runtime.getPetWindowBounds();
+    assert.equal(loose.y, 846);
+    const expected = h.runtime.computeFinalDragBounds(loose, { width: 206, height: 206 });
+    assert.ok(expected.y < loose.y);
+    h.crash();
+    assert.deepStrictEqual(h.runtime.getPetWindowBounds(), expected);
+    assert.equal(h.runtime.isDragLocked(), false);
+    assert.equal(h.context.dragWatchdog.disarms, 1);
+    assert.equal(h.context.idlePaused, false);
+    assert.equal(h.context.mouseOverPet, false);
+    assert.deepStrictEqual(h.calls, ["end-drag-reaction", "save", "hit", "geometry", "surfaces"]);
+    assert.ok(h.hitWin.calls.some(([name]) => name === "reload"));
+  });
+
+  it("leaves stale owners and shutdown alone and reloads even if recovery fails", () => {
+    const h = setup();
+    h.drag();
+    h.crash(makeWindow());
+    assert.equal(h.runtime.isDragLocked(), true);
+    assert.equal(h.context.dragWatchdog.disarms, 0);
+    const closing = setup({ quitting: true });
+    closing.crash();
+    assert.deepStrictEqual(closing.hitWin.calls, []);
+    h.context.syncHitWin = () => { throw new Error("unavailable"); };
+    h.crash();
+    assert.equal(h.runtime.isDragLocked(), false);
+    assert.ok(h.hitWin.calls.some(([name]) => name === "reload"));
+  });
+
+  it("does not move or persist a stationary press", () => {
+    const h = setup();
+    const before = h.runtime.getPetWindowBounds();
+    h.runtime.setDragLocked(true);
+    h.runtime.beginDragSnapshot();
+    h.crash();
+    assert.deepStrictEqual(h.runtime.getPetWindowBounds(), before);
+    assert.ok(!h.calls.includes("save"));
+  });
+
+  it("does not re-place the pet on an ordinary crash, in Mini mode or off Windows", () => {
+    for (const options of [{}, { mini: true }, { isWin: false }]) {
+      const h = setup(options);
+      if (options.mini || options.isWin === false) h.drag();
+      const before = h.runtime.getPetWindowBounds();
+      h.crash();
+      assert.deepStrictEqual(h.runtime.getPetWindowBounds(), before);
+      assert.deepStrictEqual(h.calls, []);
+      assert.ok(h.hitWin.calls.some(([name]) => name === "reload"));
+    }
+  });
+});
+
 describe("pet window close requests", () => {
   for (const [windowName, createWindow] of [
     ["render", createPetRenderWindowForTest],
@@ -4660,6 +4762,75 @@ describe("manual show intent hook (#935 override latch)", () => {
 });
 
 describe("stranded drag-lock release (#997 / #998)", () => {
+  it("applies a quick Windows drop once, including when all cursor samples were identical", () => {
+    for (const withFrame of [false, true]) {
+      const { runtime } = createRuntime();
+      const start = runtime.getPetWindowBounds();
+      runtime.setDragLocked(true);
+      runtime.beginDragSnapshot();
+      if (withFrame) runtime.moveWindowForDrag();
+      runtime.setDragLocked(false, { x: 44, y: 16 });
+      runtime.setDragLocked(false, { x: 90, y: 50 });
+      assert.deepEqual(runtime.getPetWindowBounds(), { ...start, x: start.x + 44, y: start.y + 16 });
+    }
+  });
+
+  it("keeps quick Windows drops when fractional scaling rounds the initial bounds", () => {
+    const effectivePixelSize = { width: 206, height: 206 };
+    for (const liveSize of [{ width: 206, height: 207 }, { width: 207, height: 206 }]) {
+      for (const withFrame of [false, true]) {
+        const start = { x: 200, y: 101, ...liveSize };
+        const { runtime } = createRuntime({ renderWin: makeWindow(start), effectivePixelSize });
+        runtime.setDragLocked(true);
+        runtime.beginDragSnapshot();
+        if (withFrame) runtime.moveWindowForDrag();
+        assert.deepEqual(runtime.getPetWindowBounds(), start);
+        runtime.setDragLocked(false, { x: -60, y: 0 });
+        assert.deepEqual(runtime.getPetWindowBounds(), { x: 140, y: 101, ...effectivePixelSize });
+      }
+    }
+  });
+
+  it("preserves a real one-DIP resize even when it restores the configured size", () => {
+    const effectivePixelSize = { width: 206, height: 206 };
+    for (const [from, to] of [[207, 206], [206, 207]]) {
+      for (const withFrame of [false, true]) {
+        const resized = { x: 200, y: 101, width: 206, height: to };
+        const renderWin = makeWindow({ ...resized, height: from });
+        const { runtime } = createRuntime({ renderWin, effectivePixelSize });
+        runtime.setDragLocked(true);
+        runtime.beginDragSnapshot();
+        renderWin.setBounds(resized);
+        if (withFrame) runtime.moveWindowForDrag();
+        runtime.setDragLocked(false, { x: -60, y: 0 });
+        assert.deepEqual(runtime.getPetWindowBounds(), resized);
+      }
+    }
+  });
+
+  it("keeps sampled motion, external placement and invalid drops out of the fallback", () => {
+    for (const kind of ["moved", "returned", "relocated", "resized", "invalid", "non-Windows", "cancel"]) {
+      const cursor = { x: 130, y: 100 };
+      const { runtime } = createRuntime({ cursor: () => ({ ...cursor }), isWin: kind !== "non-Windows" });
+      runtime.setDragLocked(true);
+      runtime.beginDragSnapshot();
+      if (kind === "moved" || kind === "returned") {
+        cursor.x += 10;
+        runtime.moveWindowForDrag();
+        if (kind === "returned") {
+          cursor.x -= 10;
+          runtime.moveWindowForDrag();
+        }
+      }
+      if (kind === "relocated") runtime.applyPetWindowBounds({ ...runtime.getPetWindowBounds(), x: 230 });
+      if (kind === "resized") runtime.applyPetWindowBounds({ ...runtime.getPetWindowBounds(), width: 140 });
+      const expected = runtime.getPetWindowBounds();
+      const delta = kind === "invalid" ? { x: NaN, y: 8 } : { x: 42, y: 32 };
+      runtime.setDragLocked(false, kind === "cancel" ? undefined : delta);
+      assert.deepEqual(runtime.getPetWindowBounds(), expected, kind);
+    }
+  });
+
   it("fires the onStrandedDragLockReleased hook on every real release", () => {
     const released = [];
     const harness = createRuntime({
@@ -4683,6 +4854,50 @@ describe("stranded drag-lock release (#997 / #998)", () => {
     harness.runtime.setDragLocked(true);
     harness.runtime.setDragLocked(false);
     assert.deepStrictEqual(released, ["hook", "hook"], "normal drag end must not fire it");
+  });
+
+  it("releaseStrandedDragLock passes the drag id through to the release hook", () => {
+    const received = [];
+    const harness = createRuntime({
+      onStrandedDragLockReleased: (dragId) => received.push(dragId),
+    });
+    harness.runtime.setDragLocked(true);
+    harness.runtime.releaseStrandedDragLock(41);
+    harness.runtime.setDragLocked(true);
+    harness.runtime.releaseStrandedDragLock();
+    assert.deepStrictEqual(received, [41, undefined]);
+  });
+
+  it("a drag that returns to its start point still followed the cursor and counts as motion (#1469)", () => {
+    const cursor = { x: 130, y: 100 };
+    const { runtime } = createRuntime({ cursor: () => ({ ...cursor }) });
+    runtime.setDragLocked(true);
+    runtime.beginDragSnapshot();
+    const start = runtime.getPetWindowBounds();
+
+    cursor.x += 10;
+    runtime.moveWindowForDrag();
+    assert.deepEqual(runtime.getPetWindowBounds(), { ...start, x: start.x + 10 });
+
+    cursor.x -= 10;
+    runtime.moveWindowForDrag();
+    assert.deepEqual(runtime.getPetWindowBounds(), start, "the pet must follow the cursor back");
+
+    // The live samples already placed the pet, so the release delta is not
+    // applied on top even though the cursor is back where it started.
+    runtime.setDragLocked(false, { x: 42, y: 32 });
+    assert.deepEqual(runtime.getPetWindowBounds(), start);
+  });
+
+  it("a release delta that arrives without the lock does not move the pet (#1469)", () => {
+    const { runtime } = createRuntime();
+    runtime.setDragLocked(true);
+    runtime.beginDragSnapshot();
+    // The lock is gone while its snapshot is still around.
+    runtime.setDragLocked(false);
+    const start = runtime.getPetWindowBounds();
+    runtime.setDragLocked(false, { x: 44, y: 16 });
+    assert.deepEqual(runtime.getPetWindowBounds(), start);
   });
 
   it("bringPetToPrimaryDisplay releases a stranded lock so the input window follows", () => {

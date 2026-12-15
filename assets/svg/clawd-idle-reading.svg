@@ -5,7 +5,7 @@
          在 clawd-idle-reading.svg 基础上加:
          1. 圆框眼镜 (跟书同步 fade in/out + 读书慢下滑 + 推回过冲)
          2. 双手 L 阴影 (clip 到 torso, 跟手 transform 同步, opacity 窗口对齐读书阶段)
-         3. z-order 重排: 手阴影 → 眼睛 → 眼镜 → 书 → 手
+         3. z-order 重排: 手阴影 → 眼睛 → 眼镜 → 书 → 手 → 思考粒子
          所有 wrapper 合并成单一 breathe 以方便理解 (原文件 3 个 breathe 效果等价) */
 
       /* ── Independent loops ── */
@@ -176,14 +176,6 @@
   <!-- Ground shadow -->
   <rect class="shadow" x="3" y="15" width="9" height="1" fill="#000"/>
 
-  <!-- Thought particles -->
-  <g class="reading-fx">
-    <rect class="thought-bit t1" x="2"  y="4" width="2" height="2" fill="#40C4FF"/>
-    <rect class="thought-bit t2" x="8"  y="3" width="1.5" height="1.5" fill="#B388FF"/>
-    <rect class="thought-bit t3" x="12" y="5" width="2" height="2" fill="#40C4FF"/>
-    <rect class="thought-bit t4" x="5"  y="3" width="1.5" height="1.5" fill="#69F0AE"/>
-  </g>
-
   <g class="body-nod">
     <g id="accessory-anchor" class="breathe">
 
@@ -248,5 +240,13 @@
       </g>
 
     </g>
+  </g>
+
+  <!-- 思考方块最后绘制，浮在角色之上。主题对当前头饰启用 behindPet 时，方块也浮在头饰之上。 -->
+  <g class="reading-fx">
+    <rect class="thought-bit t1" x="2"  y="4" width="2" height="2" fill="#40C4FF"/>
+    <rect class="thought-bit t2" x="8"  y="3" width="1.5" height="1.5" fill="#B388FF"/>
+    <rect class="thought-bit t3" x="12" y="5" width="2" height="2" fill="#40C4FF"/>
+    <rect class="thought-bit t4" x="5"  y="3" width="1.5" height="1.5" fill="#69F0AE"/>
   </g>
 </svg>

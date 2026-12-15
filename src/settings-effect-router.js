@@ -192,6 +192,12 @@ function createSettingsEffectRouter(options = {}) {
         syncSessionHudVisibility
       );
     }
+    if ("deepSleepAnimationOnAc" in changes) {
+      // The renderer owns the power reading and the pause policy. When its
+      // decision changes the asset (Cloudling's static sleep image), it asks
+      // main to re-send the current state through low-power-visual-refresh.
+      sendToRenderer("deep-sleep-animation-on-ac-change", changes.deepSleepAnimationOnAc === true);
+    }
     if ("petTint" in changes) {
       const activeTheme = getActiveTheme();
       const tintId = getPetTintIdForTheme(changes.petTint, activeTheme && activeTheme._id);

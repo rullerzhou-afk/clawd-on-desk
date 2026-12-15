@@ -73,6 +73,10 @@ function registerPetInteractionIpc(options = {}) {
     "setLowPowerIdlePaused"
   );
   const setAccessoryMirror = options.setAccessoryMirror || (() => {});
+  // Re-sends the current state so the renderer can swap a theme's static
+  // deep-sleep substitute in or out after its power policy changed.
+  const refreshLowPowerVisual = options.refreshLowPowerVisual || (() => false);
+  const isReactionVisualActive = options.isReactionVisualActive || (() => false);
   const settleVisual = options.settleVisual || (() => false);
   const syncDisplayedVisualGeometry = options.syncDisplayedVisualGeometry || (() => {});
   // #640: the editing-overlap dodge defers its hit-window click-through write
@@ -127,8 +131,15 @@ function registerPetInteractionIpc(options = {}) {
     disposers.push(() => ipcMain.removeListener(channel, listener));
   }
 
+  function handle(channel, handler) {
+    ipcMain.handle(channel, handler);
+    disposers.push(() => ipcMain.removeHandler(channel));
+  }
+
   on("show-context-menu", showContextMenu);
-  on("drag-move", () => {
+  // invoke, not send: the reply is the hit renderer's backpressure signal.
+  handle("drag-move", () => {
+    options.onDragWatchdogMove?.();
     moveWindowForDrag();
     // Positions during the drag measure the throw on release.
     recordGravityDragSample();
@@ -142,10 +153,22 @@ function registerPetInteractionIpc(options = {}) {
   on("resume-from-reaction", () => {
     setIdlePaused(false);
     if (isMiniTransitioning()) return;
-    sendToRenderer("state-change", getCurrentState(), getCurrentSvg());
+    sendToRenderer("state-change", getCurrentState(), getCurrentSvg(), { resumeFromReaction: true });
   });
   on("low-power-idle-paused", (_event, paused) => {
     setLowPowerIdlePaused(!!paused);
+  });
+  on("low-power-visual-refresh", (_event, request) => {
+    const state = request && typeof request.state === "string" ? request.state : null;
+    const file = request && typeof request.file === "string" ? request.file : null;
+    if (!state || !file || isMiniTransitioning()) return;
+    // A late request (the pet moved on, the theme changed) yields to the
+    // current state; that state's own request already resolved the asset.
+    if (state !== getCurrentState() || file !== getCurrentSvg()) return;
+    // Re-rendering would cancel the reaction; the state re-sent when it ends
+    // picks the right asset.
+    if (isReactionVisualActive()) return;
+    refreshLowPowerVisual();
   });
   // The renderer is the only side that knows whether the accessory ended up
   // mirrored (mini edge flip composed with the asset-direction flip). Hit
@@ -154,9 +177,14 @@ function registerPetInteractionIpc(options = {}) {
     setAccessoryMirror(!!mirrored);
   });
 
-  on("drag-lock", (_event, locked) => {
-    setDragLocked(!!locked);
+  on("drag-lock", (_event, locked, pointerType, dragId, releaseDelta) => {
+    // Only a number can match the hit window's own drag id; anything else
+    // takes the legacy no-id recovery path instead of matching no drag at all.
+    const safeDragId = Number.isFinite(dragId) ? dragId : null;
+    setDragLocked(!!locked, releaseDelta);
     if (locked) {
+      options.onDragWatchdogStart?.({ dragId: safeDragId, pointerType });
+      options.onDragLockAcquired?.();
       setMouseOverPet(true);
       cancelRoam();
       beginGravityDrag();
@@ -166,6 +194,7 @@ function registerPetInteractionIpc(options = {}) {
       }
       beginDragSnapshot();
     } else {
+      options.onDragWatchdogEnd?.();
       clearDragSnapshot();
       syncHitWin();
       syncDisplayedVisualGeometry();
@@ -219,6 +248,7 @@ function registerPetInteractionIpc(options = {}) {
         }
       }
     } finally {
+      options.onDragWatchdogEnd?.();
       setDragLocked(false);
       clearDragSnapshot();
       // Normally the preceding drag-lock(false) already re-ran the dodge, but

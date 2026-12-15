@@ -4846,6 +4846,111 @@ describe("settings renderer browser environment", () => {
     assert.strictEqual(harness.content.querySelector(".about-update-error-card"), null);
   });
 
+  function useAboutUpdateStrings(harness) {
+    const strings = {
+      aboutCheckForUpdates: "Check for Updates",
+      aboutCheckingForUpdates: "Checking...",
+      aboutDownloadingUpdate: "Downloading {percent}%",
+    };
+    harness.core.helpers.t = (key) => (key in strings ? strings[key] : key);
+  }
+
+  it("shows the download percentage on the About update button while an update downloads", async () => {
+    const harness = loadAboutTabForTest({
+      aboutInfo: { updateCheckSnapshot: { state: "downloading", version: "1.1.0", percent: 42 } },
+    });
+    useAboutUpdateStrings(harness);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const button = harness.content.querySelector(".about-check-update-btn");
+    assert.equal(button.textContent, "Downloading 42%");
+    assert.equal(button.disabled, true);
+    assert.equal(button.classList.contains("checking"), false, "a download is not a check");
+
+    const apply = harness.core.tabs.about.applyUpdateCheckStatus;
+    assert.equal(apply({ state: "downloading", version: "1.1.0", percent: 0 }), true);
+    assert.equal(button.textContent, "Downloading 0%");
+
+    apply({ state: "downloading", version: "1.1.0", percent: 100 });
+    assert.equal(button.textContent, "Downloading 100%");
+
+    // A download that has not reported a percentage keeps the default label.
+    apply({ state: "downloading", version: "1.1.0" });
+    assert.equal(button.textContent, "Check for Updates");
+    assert.equal(button.disabled, true);
+
+    apply({ state: "downloading", version: "1.1.0", percent: 42 });
+    for (const state of ["ready", "error", "up-to-date", "idle"]) {
+      apply({ state });
+      assert.equal(button.textContent, "Check for Updates", state);
+      assert.equal(button.disabled, false, state);
+    }
+  });
+
+  it("does not restart an update check from the About update hint while busy", async () => {
+    let checkCalls = 0;
+    const harness = loadAboutTabForTest({
+      aboutInfo: {
+        pendingUpdateVersion: "1.1.0",
+        updateCheckSnapshot: { state: "downloading", percent: 42 },
+      },
+      checkForUpdates: async () => {
+        checkCalls += 1;
+        return { state: "up-to-date", version: "1.0.0" };
+      },
+    });
+    useAboutUpdateStrings(harness);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const button = harness.content.querySelector(".about-check-update-btn");
+    const hint = harness.content.querySelector(".about-update-hint");
+    assert.ok(hint);
+    assert.equal(button.textContent, "Downloading 42%");
+
+    hint.dispatchEvent({ type: "click" });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(checkCalls, 0, "a click during a download must not start a check");
+    assert.equal(button.textContent, "Downloading 42%", "the label must not flash the checking text");
+    assert.equal(button.classList.contains("checking"), false);
+
+    harness.core.tabs.about.applyUpdateCheckStatus({ state: "checking" });
+    hint.dispatchEvent({ type: "click" });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(checkCalls, 0, "a click during a check must not start another one");
+    assert.equal(button.textContent, "Checking...");
+
+    harness.core.tabs.about.applyUpdateCheckStatus({ state: "idle" });
+    hint.dispatchEvent({ type: "click" });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(checkCalls, 1, "the hint starts a check once idle");
+  });
+
+  it("restores the About update button when the update check fails to reach the main process", async () => {
+    let checkCalls = 0;
+    const harness = loadAboutTabForTest({
+      aboutInfo: { pendingUpdateVersion: "1.1.0" },
+      checkForUpdates: async () => {
+        checkCalls += 1;
+        throw new Error("fixture update IPC failure");
+      },
+    });
+    useAboutUpdateStrings(harness);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const button = harness.content.querySelector(".about-check-update-btn");
+    button.dispatchEvent({ type: "click" });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(checkCalls, 1);
+    assert.equal(button.textContent, "Check for Updates", "a failed check must not leave the button on checking");
+    assert.equal(button.disabled, false);
+    assert.equal(button.classList.contains("checking"), false);
+
+    harness.content.querySelector(".about-update-hint").dispatchEvent({ type: "click" });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(checkCalls, 2, "the hint can start another check after a failure");
+  });
+
   it("keeps every Telegram retirement gate string in all supported languages", () => {
     const strings = loadSettingsI18nForTest();
     const keys = [

@@ -877,6 +877,46 @@ html, body {
   padding: 0 4px;
 }
 
+.row.companion-row {
+  display: grid;
+  grid-template-columns: 6px minmax(2em, 1fr) minmax(3em, 1.2fr) auto auto auto;
+  gap: 6px;
+}
+.companion-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-tertiary); }
+.companion-dot.visible { background: var(--accent); }
+.companion-name {
+  padding: 2px 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.companion-name:hover { text-decoration: underline; }
+.companion-create input { flex: 1; min-width: 0; }
+.companion-row .companion-edit { width: 100%; min-width: 0; }
+.companion-row .companion-theme { width: 100%; min-width: 0; }
+.companion-size-btn { min-width: 48px; font-variant-numeric: tabular-nums; }
+.companion-size-btn.active { border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--accent); }
+.row.companion-size-row { padding-top: 8px; padding-bottom: 10px; background: rgba(0, 0, 0, 0.018); }
+@media (prefers-color-scheme: dark) {
+  .row.companion-size-row { background: rgba(255, 255, 255, 0.025); }
+}
+.companion-size-label { margin: 0; }
+.companion-theme .language-picker-trigger,
+.pet-assignment .language-picker-trigger { width: 100%; min-width: 0; }
+.companion-theme .language-picker-value,
+.pet-assignment .language-picker-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pet-assignment { display: flex; align-items: center; gap: 5px; font-size: .88em; }
+.pet-assignment .settings-select { min-width: 0; max-width: 10em; }
+.pet-assignment .language-picker.viewport-fixed .language-picker-menu { z-index: 120; }
+.collapsible-group:has(.pet-assignment .menu-mounted) { position: relative; z-index: 5; }
+
 /* ── Setting row ── */
 .row {
   display: flex;
