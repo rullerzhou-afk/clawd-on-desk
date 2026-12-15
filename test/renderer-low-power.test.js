@@ -658,6 +658,78 @@ describe("renderer directional drag reactions (#620)", () => {
     return { objectEl: pending, ...attached };
   }
 
+  function makeGazeHarness(emptyFrame = -1) {
+    const file = "codex-pet-idle-loop.svg";
+    const harness = makeUniversalCodexPetHarness({
+      idleFollowSvg: file,
+      eyeTrackingStates: ["idle"],
+      eyeTracking: { codexPetGaze: true },
+    });
+    const { root } = commitUniversalCodexPet(harness, file, "idle-loop");
+    root.removeAttribute = (name) => root.attributes.delete(name);
+    root.querySelector = () => new FakeElement("image");
+    const createElement = harness.context.document.createElement;
+    const reads = [];
+    harness.context.document.createElement = (tag) => {
+      if (tag !== "canvas") return createElement(tag);
+      return {
+        getContext: () => ({
+          drawImage() {},
+          getImageData(left, top, width, height) {
+            const index = left / width + 8 * top / height;
+            reads.push(index);
+            return { data: new Uint8ClampedArray([255, 0, 0, index === emptyFrame ? 0 : 255]) };
+          },
+        }),
+      };
+    };
+    const look = (sector) => {
+      const angle = sector * Math.PI / 8;
+      harness.electronHandlers.onEyeMove(Math.sin(angle), -Math.cos(angle));
+      return root.getAttribute("data-clawd-gaze");
+    };
+    return { harness, root, reads, look };
+  }
+
+  it("tracks clockwise from north, holds across sector edges and restores idle after the last move", () => {
+    const { harness, root, reads, look } = makeGazeHarness();
+    for (let direction = 0; direction < 16; direction++) {
+      assert.strictEqual(look(direction), `d${direction}`);
+    }
+    assert.strictEqual(look(15.55), "d15");
+    assert.strictEqual(look(15.7), "d0");
+    assert.strictEqual(look(15.45), "d0");
+    const previous = harness.activeTimers().find((timer) => timer.ms === 2000);
+    assert.strictEqual(look(0.1), "d0");
+    assert.ok(previous.cleared);
+    assert.strictEqual(drainActiveTimers(harness, (timer) => timer.ms === 2000), 1);
+    assert.ok(!root.hasAttribute("data-clawd-gaze"));
+    assert.strictEqual(root.getAttribute("data-clawd-codex-pet-visual"), "idle-loop");
+    assert.deepStrictEqual(reads, Array.from({ length: 16 }, (_, index) => index));
+  });
+
+  it("clears gaze on centering, drag and work without restoring a stale frame", () => {
+    const { harness, root, look } = makeGazeHarness();
+    assert.strictEqual(look(4), "d4");
+    harness.electronHandlers.onEyeMove(0, 0);
+    assert.ok(!root.hasAttribute("data-clawd-gaze"));
+    assert.strictEqual(look(8), "d8");
+    harness.electronHandlers.onStartDragReaction("left");
+    assert.strictEqual(look(12), "");
+    harness.electronHandlers.onStateChange("working", "codex-pet-running-loop.svg");
+    assert.strictEqual(look(0), "");
+    harness.electronHandlers.onStateChange("idle", "codex-pet-idle-loop.svg");
+    assert.ok(!root.hasAttribute("data-clawd-gaze"));
+    assert.strictEqual(look(12), "d12");
+  });
+
+  it("keeps idle animation for incomplete V2 atlases without repeatedly reading pixels", () => {
+    const { look, reads } = makeGazeHarness(15);
+    assert.strictEqual(look(0), "");
+    assert.strictEqual(look(15), "");
+    assert.strictEqual(reads.length, 16);
+  });
+
   it("keeps drag, release, and mid-drag state changes in one Codex Pet document", () => {
     const harness = makeUniversalCodexPetHarness();
     const attached = commitUniversalCodexPet(

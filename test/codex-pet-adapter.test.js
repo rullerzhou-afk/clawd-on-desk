@@ -402,7 +402,7 @@ describe("codex-pet-adapter package validation", () => {
     );
     const marker = readJson(path.join(materialized.themeDir, adapter.MARKER_FILENAME));
     assert.strictEqual(themeJson.source.spriteVersionNumber, 2);
-    assert.strictEqual(themeJson.eyeTracking.enabled, false);
+    assert.deepStrictEqual(themeJson.eyeTracking, { enabled: true, states: ["idle"], codexPetGaze: true });
     assert.match(idleWrapper, /<image class="atlas"[^>]+width="1536" height="2288"/);
     assert.strictEqual(marker.sourceSpriteVersionNumber, 2);
     assert.strictEqual(marker.sourceAtlasColumns, 8);
@@ -414,6 +414,13 @@ describe("codex-pet-adapter package validation", () => {
     const loaded = themeLoader.loadTheme(materialized.themeId, { strict: true });
     assert.strictEqual(loaded.source.spriteVersionNumber, 2);
     assert.strictEqual(loaded.states.idle[0], "codex-pet-idle-loop.svg");
+    assert.strictEqual(loaded.eyeTracking.codexPetGaze, true);
+
+    marker.adapterVersion = 7;
+    writeJson(path.join(materialized.themeDir, adapter.MARKER_FILENAME), marker);
+    const upgraded = adapter.materializeCodexPetTheme(result.packageInfo, path.join(userData, "themes"));
+    assert.strictEqual(upgraded.themeId, materialized.themeId);
+    assert.strictEqual(readJson(path.join(upgraded.themeDir, adapter.MARKER_FILENAME)).adapterVersion, 8);
   });
 
   it("allows empty V2 gaze rows while keeping action rows required", () => {
@@ -689,6 +696,16 @@ describe("codex-pet-adapter wrapper generation and materialization", () => {
     });
     assert.match(v2Svg, /viewBox="0 0 192 208" width="192" height="208"/);
     assert.match(v2Svg, /<image class="atlas"[^>]+width="1536" height="2288"/);
+    assert.doesNotMatch(idleSvg, /data-clawd-gaze/);
+    const gazeStyle = decodeXmlText(sanitizeSvg(v2Svg));
+    for (let direction = 0; direction < 16; direction++) {
+      const left = -(direction % 8) * FRAME_WIDTH;
+      const top = -(9 + Math.floor(direction / 8)) * FRAME_HEIGHT;
+      const selector = `[data-clawd-codex-pet-visual=idle-loop][data-clawd-gaze="d${direction}"] .atlas`;
+      const rule = gazeStyle.split(selector)[1].split("}")[0];
+      assert.match(rule, /animation-name: none/);
+      assert.ok(rule.includes(`translate(${left}px, ${top}px)`));
+    }
   });
 
   it("materializes a managed Clawd theme that strict-loads through theme-loader", () => {
@@ -899,7 +916,7 @@ describe("codex-pet-adapter wrapper generation and materialization", () => {
     assert.strictEqual(fs.existsSync(wrapperPath), true);
   });
 
-  it("upgrades a suffixed v5 managed theme to v7 without reallocating its id", () => {
+  it("upgrades a suffixed v5 managed theme without reallocating its id", () => {
     const root = makeTempDir();
     const petsDir = path.join(root, "pets");
     copyFixturePackage(petsDir, "tiny-atlas-png");
@@ -925,7 +942,7 @@ describe("codex-pet-adapter wrapper generation and materialization", () => {
     assert.strictEqual(upgraded.updated, 1);
     assert.strictEqual(upgraded.themes[0].themeId, themeId);
     assert.strictEqual(fs.readFileSync(path.join(unmanagedDir, "theme.json"), "utf8"), "{\"name\":\"User Theme\"}\n");
-    assert.strictEqual(readJson(markerPath).adapterVersion, 7);
+    assert.strictEqual(readJson(markerPath).adapterVersion, adapter.ADAPTER_VERSION);
     assert.strictEqual(fs.existsSync(path.join(assetsDir, adapter.DIRECTIONAL_DRAG_WRAPPER)), true);
     assert.strictEqual(fs.existsSync(path.join(assetsDir, "codex-pet-running-left-loop.svg")), false);
     assert.strictEqual(fs.existsSync(path.join(assetsDir, "codex-pet-running-right-loop.svg")), false);
@@ -953,7 +970,7 @@ describe("codex-pet-adapter wrapper generation and materialization", () => {
 
     const upgraded = adapter.syncCodexPetThemes({ codexPetsDir: petsDir, userDataDir });
     assert.strictEqual(upgraded.updated, 1);
-    assert.strictEqual(readJson(markerPath).adapterVersion, 7);
+    assert.strictEqual(readJson(markerPath).adapterVersion, adapter.ADAPTER_VERSION);
     const refreshed = readJson(themePath);
     assert.strictEqual(refreshed.states.juggling[0], "codex-pet-waving-loop.svg");
     assert.strictEqual(refreshed.jugglingTiers[0].file, "codex-pet-waving-loop.svg");

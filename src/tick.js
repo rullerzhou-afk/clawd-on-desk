@@ -599,6 +599,11 @@ function runMainTickOnce() {
 
     const MAX_OFFSET = theme.eyeTracking.maxOffset;
     const dist = Math.sqrt(relX * relX + relY * relY);
+    if (theme.eyeTracking.codexPetGaze && eyeTrackingEnabled) {
+      const centered = dist <= Math.min(obj.w, obj.h) * 0.08;
+      ctx.sendToRenderer("eye-move", centered ? 0 : relX / dist, centered ? 0 : relY / dist);
+      return nextDelay();
+    }
     let eyeDx = 0, eyeDy = 0;
     if (dist > 1) {
       const scale = Math.min(1, dist / 300);

@@ -6,7 +6,7 @@ const os = require("os");
 const path = require("path");
 const zlib = require("zlib");
 
-const ADAPTER_VERSION = 7;
+const ADAPTER_VERSION = 8;
 const MARKER_FILENAME = ".clawd-codex-pet.json";
 const THEME_ID_PREFIX = "codex-pet-";
 const DIRECTIONAL_DRAG_WRAPPER = "codex-pet-drag-directional-loop.svg";
@@ -415,10 +415,9 @@ function buildThemeJson(packageInfo, themeId) {
       spriteVersionNumber: packageInfo.spriteVersionNumber || DEFAULT_SPRITE_VERSION_NUMBER,
       adapterVersion: ADAPTER_VERSION,
     },
-    eyeTracking: {
-      enabled: false,
-      states: [],
-    },
+    eyeTracking: atlas.spriteVersionNumber === 2
+      ? { enabled: true, states: ["idle"], codexPetGaze: true }
+      : { enabled: false, states: [] },
     rendering: {
       svgChannel: "object",
     },
@@ -628,6 +627,18 @@ function buildUniversalVisualStyle(initialSpec, atlas) {
     `  transform: ${formatTranslate(0, leftRow.row * atlas.frameHeight)};`,
     "}"
   );
+  if (atlas.spriteVersionNumber === 2) {
+    for (let direction = 0; direction < 16; direction++) {
+      const column = direction % atlas.columns;
+      const row = ATLAS_ROWS.length + Math.floor(direction / atlas.columns);
+      lines.push(
+        `[data-clawd-codex-pet-visual=idle-loop][data-clawd-gaze="d${direction}"] .atlas {`,
+        "  animation-name: none;",
+        `  transform: ${formatTranslate(column * atlas.frameWidth, row * atlas.frameHeight)};`,
+        "}"
+      );
+    }
+  }
   return lines.join("\n");
 }
 
@@ -779,9 +790,7 @@ function validatePngAtlasAlpha(idatChunks, info, atlas) {
 
   let previous = Buffer.alloc(stride);
   let current = Buffer.alloc(stride);
-  // V2 preserves the nine action rows and appends two fully populated rows
-  // containing the 16 clockwise gaze directions. Clawd does not consume those
-  // gaze frames yet, so their pixels are permitted but the rows may be empty.
+  // V2's two optional gaze rows are checked on the decoded atlas by the renderer.
   const usedColumnsByRow = ATLAS_ROWS.map((row) => row.durations.length);
   while (usedColumnsByRow.length < atlas.rows) usedColumnsByRow.push(atlas.columns);
   const usedVisible = new Array(atlas.rows).fill(false);
