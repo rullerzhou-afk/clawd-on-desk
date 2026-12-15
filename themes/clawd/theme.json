@@ -321,25 +321,7 @@
           }
         },
         "clawd-working-building.svg": {
-          "staticFrame": {
-            "cx": 7.5,
-            "baseY": 1,
-            "width": 16
-          },
-          "hitBoxPadding": {
-            "left": 2,
-            "top": 4,
-            "right": 2,
-            "bottom": 4
-          },
-          "followTarget": {
-            "id": "accessory-anchor",
-            "frame": {
-              "cx": 7.5,
-              "baseY": 1,
-              "width": 16
-            }
-          }
+          "visibility": "hidden"
         },
         "clawd-headphones-groove.svg": {
           "visibility": "hidden"
@@ -513,19 +495,7 @@
           }
         },
         "clawd-working-carrying.svg": {
-          "staticFrame": {
-            "cx": 7.5,
-            "baseY": 6.5,
-            "width": 16
-          },
-          "followTarget": {
-            "id": "accessory-anchor",
-            "frame": {
-              "cx": 7.5,
-              "baseY": 6.5,
-              "width": 16
-            }
-          }
+          "visibility": "hidden"
         },
         "clawd-working-debugger.svg": {
           "staticFrame": {
@@ -672,14 +642,80 @@
                 }
               }
             },
-            "clawd-working-carrying.svg": {
-              "visibility": "hidden"
-            },
             "clawd-sleeping.svg": {
               "visibility": "hidden"
             },
+            "clawd-idle-reading.svg": {
+              "staticFrame": {
+                "cx": 7.5,
+                "baseY": 6.5,
+                "width": 16
+              },
+              "followTarget": {
+                "id": "accessory-anchor",
+                "frame": {
+                  "cx": 7.5,
+                  "baseY": 6.5,
+                  "width": 16
+                }
+              },
+              "behindPet": true
+            }
+          }
+        },
+        "halo": {
+          "files": {
+            "clawd-idle-reading.svg": {
+              "staticFrame": {
+                "cx": 7.5,
+                "baseY": 6.5,
+                "width": 16
+              },
+              "followTarget": {
+                "id": "accessory-anchor",
+                "frame": {
+                  "cx": 7.5,
+                  "baseY": 6.5,
+                  "width": 16
+                }
+              },
+              "behindPet": true
+            },
             "clawd-working-building.svg": {
-              "visibility": "hidden"
+              "staticFrame": {
+                "cx": 7.5,
+                "baseY": 1,
+                "width": 16
+              },
+              "hitBoxPadding": {
+                "left": 2,
+                "top": 4,
+                "right": 2,
+                "bottom": 4
+              },
+              "followTarget": {
+                "id": "accessory-anchor",
+                "frame": {
+                  "cx": 7.5,
+                  "baseY": 1,
+                  "width": 16
+                }
+              }
+            },
+            "clawd-working-carrying.svg": {
+              "staticFrame": {
+                "cx": 7.5,
+                "baseY": 6.5,
+                "width": 16
+              },
+              "followTarget": {
+                "id": "accessory-anchor",
+                "frame": {
+                  "cx": 7.5,
+                  "baseY": 6.5,
+                  "width": 16
+                }
+              }
             }
           }
         }

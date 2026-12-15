@@ -12,7 +12,9 @@ function createDragSnapshot(cursor, bounds, size) {
   if (!cursor || !bounds || !size) return null;
   return {
     cursor: copyPoint(cursor),
-    bounds: { x: bounds.x, y: bounds.y },
+    // Keep the observed bounds for the release guard. The effective size
+    // used for placement can differ by a DIP at fractional display scales.
+    bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
     size: copySize(size),
   };
 }

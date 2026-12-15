@@ -143,6 +143,30 @@ describe("i18n locales", () => {
     assert.strictEqual(i18n.zh.bringPetToPrimaryDisplay, "将桌宠拉回主屏");
   });
 
+  it("localizes packaged update download progress in every supported language", () => {
+    const settingsStrings = loadSettingsI18nStrings();
+    const percentKeys = {
+      runtime: ["updateDownloadingPercent", "updateDownloadProgress"],
+      settings: ["aboutDownloadingUpdate"],
+    };
+    for (const lang of SUPPORTED_LANGS) {
+      const preparing = i18n[lang].updatePreparing;
+      assert.strictEqual(typeof preparing, "string", `${lang}.updatePreparing should exist`);
+      assert.notStrictEqual(preparing, "updatePreparing", `${lang}.updatePreparing must not render as its key`);
+      assert.ok(!preparing.includes("{percent}"), `${lang}.updatePreparing has no percentage to show`);
+
+      for (const key of percentKeys.runtime) {
+        assert.strictEqual(typeof i18n[lang][key], "string", `${lang}.${key} should exist`);
+        assert.notStrictEqual(i18n[lang][key], key, `${lang}.${key} must not render as its key`);
+        assert.deepStrictEqual(placeholders(i18n[lang][key]), ["{percent}"], `${lang}.${key}`);
+      }
+      for (const key of percentKeys.settings) {
+        assert.strictEqual(typeof settingsStrings[lang][key], "string", `Settings ${lang}.${key} should exist`);
+        assert.deepStrictEqual(placeholders(settingsStrings[lang][key]), ["{percent}"], `Settings ${lang}.${key}`);
+      }
+    }
+  });
+
   it("localizes idle behavior choices and descriptions in every Settings locale", () => {
     const strings = loadSettingsI18nStrings();
     const keys = ["rowIdleBehavior", "idleBehaviorNone", "idleBehaviorRoam", "idleBehaviorActivities",

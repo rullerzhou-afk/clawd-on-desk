@@ -2,6 +2,9 @@
 
 const test = require("node:test");
 const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
 
 const {
   isTrustedMainFrameEvent,
@@ -20,6 +23,8 @@ class FakeIpcMain {
   removeListener(channel, listener) {
     if (this.listeners.get(channel) === listener) this.listeners.delete(channel);
   }
+  handle(channel, handler) { this.listeners.set(channel, handler); }
+  removeHandler(channel) { this.listeners.delete(channel); }
 
   send(channel, ...args) {
     const listener = this.listeners.get(channel);
@@ -61,7 +66,9 @@ function createHarness(overrides = {}) {
     refreshIdleVisualAfterDrag: overrides.refreshIdleVisualAfterDrag,
     settleVisual: (event, payload) => calls.push(["settleVisual", event.sender, payload]),
     recoverVisiblePetAfterRendererLoad: (event) => calls.push(["recoverVisiblePetAfterRendererLoad", event.sender]),
-    setDragLocked: (value) => calls.push(["setDragLocked", value]),
+    setDragLocked: (value, delta) => calls.push(["setDragLocked", value, ...(delta ? [delta] : [])]),
+    onDragWatchdogStart: overrides.onDragWatchdogStart,
+    onDragLockAcquired: overrides.onDragLockAcquired,
     setMouseOverPet: (value) => calls.push(["setMouseOverPet", value]),
     cancelRoam: Object.prototype.hasOwnProperty.call(overrides, "cancelRoam")
       ? overrides.cancelRoam
@@ -105,6 +112,8 @@ function createHarness(overrides = {}) {
     showDashboard: () => calls.push(["showDashboard"]),
     focusSession: (sessionId, options) => calls.push(["focusSession", sessionId, options]),
     setLowPowerIdlePaused: (value) => calls.push(["setLowPowerIdlePaused", value]),
+    refreshLowPowerVisual: () => calls.push(["refreshLowPowerVisual"]),
+    isReactionVisualActive: () => state.reactionVisualActive === true,
     revealSessionHud: () => calls.push(["revealSessionHud"]),
     statPath: async (p) => {
       calls.push(["statPath", p]);
@@ -159,6 +168,7 @@ test("pet interaction IPC registers owned channels and disposes them", () => {
     "exit-mini-mode",
     "focus-terminal",
     "low-power-idle-paused",
+    "low-power-visual-refresh",
     "pause-cursor-polling",
     "pet-drop-paths",
     "pet-interaction:reveal-session-hud",
@@ -227,6 +237,32 @@ test("pet interaction IPC delegates pet-interaction:reveal-session-hud to reveal
   ]);
 });
 
+test("low-power-visual-refresh re-sends the current deep-sleep state (#1449)", () => {
+  const { ipcMain, calls } = createHarness({
+    state: { currentState: "sleeping", currentSvg: "cloudling-sleeping.svg" },
+  });
+  ipcMain.send("low-power-visual-refresh", { state: "sleeping", file: "cloudling-sleeping.svg" });
+  assert.deepStrictEqual(calls, [["refreshLowPowerVisual"]]);
+});
+
+test("low-power-visual-refresh drops late or malformed requests and spares reactions (#1449)", () => {
+  const { ipcMain, calls, state } = createHarness({
+    state: { currentState: "sleeping", currentSvg: "cloudling-sleeping.svg" },
+  });
+  // The pet woke up (or the theme changed) before main saw the request.
+  ipcMain.send("low-power-visual-refresh", { state: "collapsing", file: "cloudling-sleeping.svg" });
+  ipcMain.send("low-power-visual-refresh", { state: "sleeping", file: "other-sleeping.svg" });
+  ipcMain.send("low-power-visual-refresh", null);
+  ipcMain.send("low-power-visual-refresh", { state: 1, file: "cloudling-sleeping.svg" });
+  // Re-rendering would cancel a click/drag reaction in progress.
+  state.reactionVisualActive = true;
+  ipcMain.send("low-power-visual-refresh", { state: "sleeping", file: "cloudling-sleeping.svg" });
+  state.reactionVisualActive = false;
+  state.miniTransitioning = true;
+  ipcMain.send("low-power-visual-refresh", { state: "sleeping", file: "cloudling-sleeping.svg" });
+  assert.deepStrictEqual(calls, []);
+});
+
 test("pet interaction IPC delegates menu, drag move, reaction pause, and renderer relays", () => {
   const { ipcMain, calls, state } = createHarness();
 
@@ -247,7 +283,7 @@ test("pet interaction IPC delegates menu, drag move, reaction pause, and rendere
     ["moveWindowForDrag"],
     ["setIdlePaused", true],
     ["setIdlePaused", false],
-    ["sendToRenderer", "state-change", "idle", "idle.svg"],
+    ["sendToRenderer", "state-change", "idle", "idle.svg", { resumeFromReaction: true }],
     ["setLowPowerIdlePaused", true],
     ["setLowPowerIdlePaused", false],
     ["setIdlePaused", false],
@@ -255,6 +291,38 @@ test("pet interaction IPC delegates menu, drag move, reaction pause, and rendere
     ["sendToRenderer", "end-drag-reaction"],
     ["sendToRenderer", "play-click-reaction", "click.svg", 900],
   ]);
+});
+
+test("resume-from-reaction flags its state-change so main cannot drop it as a held-drag refresh", () => {
+  let falling = true;
+  let finishGravityFall;
+  const harness = createHarness({
+    isGravityFalling: () => falling,
+    setGravityFallEndHandler: (handler) => { finishGravityFall = handler; },
+  });
+  const { ipcMain, calls, state } = harness;
+  const stateChanges = () => calls.filter(([, channel]) => channel === "state-change");
+  const dragLocked = () => calls.filter(([name]) => name === "setDragLocked").at(-1)[1];
+
+  // Drag released in mid-air: end-drag-reaction is held for the fall.
+  ipcMain.send("drag-end", true);
+  ipcMain.send("end-drag-reaction");
+  assert.deepStrictEqual(stateChanges(), []);
+
+  // The falling pet is caught in place: the press takes the lock, the caught
+  // fall releases the held end-drag-reaction, the renderer asks to resume.
+  ipcMain.send("drag-lock", true);
+  assert.strictEqual(dragLocked(), true);
+  falling = false;
+  finishGravityFall(false, null);
+  state.currentState = "thinking";
+  state.currentSvg = "think.svg";
+  ipcMain.send("resume-from-reaction");
+
+  assert.deepStrictEqual(stateChanges(), [
+    ["sendToRenderer", "state-change", "thinking", "think.svg", { resumeFromReaction: true }],
+  ]);
+  assert.strictEqual(dragLocked(), true, "the resume arrives while the catching press still holds the lock");
 });
 
 test("pet interaction IPC relays only supported drag directions", () => {
@@ -269,6 +337,96 @@ test("pet interaction IPC relays only supported drag directions", () => {
     ["sendToRenderer", "start-drag-reaction", "right"],
     ["sendToRenderer", "start-drag-reaction", null],
   ]);
+});
+
+test("a quick drop reaches the lock owner before the snapshot is cleared, without another throw sample", () => {
+  const h = createHarness({ recordGravityDragSample: () => assert.fail("unexpected sample") });
+  h.ipcMain.send("drag-lock", true);
+  h.calls.length = 0;
+  h.ipcMain.send("drag-lock", false, undefined, undefined, { x: -60, y: 14 });
+  assert.deepStrictEqual(h.calls.slice(0, 3), [
+    ["setDragLocked", false, { x: -60, y: 14 }],
+    ["clearDragSnapshot"],
+    ["syncHitWin"],
+  ]);
+});
+
+test("PR #1469 drag-lock forwards its fourth argument untouched as setDragLocked's release delta", () => {
+  const { ipcMain, calls } = createHarness();
+  const delta = { x: 70, y: -15 };
+  ipcMain.send("drag-lock", false, "mouse", 7, delta);
+  const unlock = calls.find((c) => c[0] === "setDragLocked" && c[1] === false);
+  assert.strictEqual(unlock[2], delta);
+});
+
+test("the preload bridge carries the release delta into the drag-lock IPC (#1469)", () => {
+  const sent = [];
+  const exposed = {};
+  const preload = fs.readFileSync(path.join(__dirname, "../src/preload-hit.js"), "utf8");
+  vm.runInNewContext(preload, {
+    // preload-hit.js only talks to Electron's preload API.
+    require: (id) => (id === "electron" ? {
+      contextBridge: { exposeInMainWorld: (name, value) => { exposed[name] = value; } },
+      ipcRenderer: { send: (channel, ...args) => sent.push([channel, ...args]), sendSync: () => null },
+      webUtils: {},
+    } : require(id)),
+    process: { argv: [], platform: "win32" },
+  });
+  const { ipcMain, calls } = createHarness();
+  exposed.hitAPI.dragLock(false, "mouse", 7, { x: 70, y: -15 });
+  assert.deepStrictEqual(sent.map(([channel]) => channel), ["drag-lock"]);
+  ipcMain.send(...sent[0]);
+  const unlock = calls.find((c) => c[0] === "setDragLocked" && c[1] === false);
+  assert.deepStrictEqual({ ...unlock[2] }, { x: 70, y: -15 });
+});
+
+test("the preload bridge forwards the drag id on both sides of the forced release", () => {
+  const sent = [];
+  const listeners = new Map();
+  const exposed = {};
+  const preload = fs.readFileSync(path.join(__dirname, "../src/preload-hit.js"), "utf8");
+  vm.runInNewContext(preload, {
+    require: (id) => (id === "electron" ? {
+      contextBridge: { exposeInMainWorld: (name, value) => { exposed[name] = value; } },
+      ipcRenderer: {
+        send: (channel, ...args) => sent.push([channel, ...args]),
+        on: (channel, listener) => listeners.set(channel, listener),
+        sendSync: () => null,
+      },
+      webUtils: {},
+    } : require(id)),
+    process: { argv: [], platform: "win32" },
+  });
+  exposed.hitAPI.dragLock(true, "mouse", 41);
+  assert.deepStrictEqual(sent, [["drag-lock", true, "mouse", 41, undefined]]);
+  const received = [];
+  exposed.hitAPI.onForceDragRelease((dragId) => received.push(dragId));
+  listeners.get("force-drag-release")({}, 41);
+  assert.deepStrictEqual(received, [41]);
+});
+
+test("a drag id that is not a number reaches the watchdog as no id", () => {
+  const started = [];
+  const { ipcMain } = createHarness({ onDragWatchdogStart: (drag) => started.push(drag) });
+  for (const dragId of [7, undefined, "7", NaN, Infinity]) {
+    ipcMain.send("drag-lock", true, "mouse", dragId);
+  }
+  assert.deepStrictEqual(started, [
+    { dragId: 7, pointerType: "mouse" },
+    { dragId: null, pointerType: "mouse" },
+    { dragId: null, pointerType: "mouse" },
+    { dragId: null, pointerType: "mouse" },
+    { dragId: null, pointerType: "mouse" },
+  ]);
+});
+
+test("only a drag-lock acquisition asks main for a prompt tick", () => {
+  const acquired = [];
+  const { ipcMain } = createHarness({ onDragLockAcquired: () => acquired.push("acquired") });
+  ipcMain.send("drag-lock", true);
+  ipcMain.send("drag-lock", false);
+  ipcMain.send("drag-end", true);
+  assert.deepStrictEqual(acquired, ["acquired"]);
 });
 
 test("pet interaction IPC preserves drag lock lifecycle", () => {
