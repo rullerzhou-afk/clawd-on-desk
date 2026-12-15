@@ -139,6 +139,7 @@ function registerPetInteractionIpc(options = {}) {
   on("show-context-menu", showContextMenu);
   // invoke, not send: the reply is the hit renderer's backpressure signal.
   handle("drag-move", () => {
+    options.onDragWatchdogMove?.();
     moveWindowForDrag();
     // Positions during the drag measure the throw on release.
     recordGravityDragSample();
@@ -176,9 +177,11 @@ function registerPetInteractionIpc(options = {}) {
     setAccessoryMirror(!!mirrored);
   });
 
-  on("drag-lock", (_event, locked) => {
+  on("drag-lock", (_event, locked, pointerType, dragId) => {
     setDragLocked(!!locked);
     if (locked) {
+      options.onDragWatchdogStart?.({ dragId, pointerType });
+      options.onDragLockAcquired?.();
       setMouseOverPet(true);
       cancelRoam();
       beginGravityDrag();
@@ -188,6 +191,7 @@ function registerPetInteractionIpc(options = {}) {
       }
       beginDragSnapshot();
     } else {
+      options.onDragWatchdogEnd?.();
       clearDragSnapshot();
       syncHitWin();
       syncDisplayedVisualGeometry();
@@ -241,6 +245,7 @@ function registerPetInteractionIpc(options = {}) {
         }
       }
     } finally {
+      options.onDragWatchdogEnd?.();
       setDragLocked(false);
       clearDragSnapshot();
       // Normally the preceding drag-lock(false) already re-ran the dodge, but

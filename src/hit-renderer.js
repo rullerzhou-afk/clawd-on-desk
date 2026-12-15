@@ -36,6 +36,11 @@ window.hitAPI.onStateSync((data) => {
 // --- Drag state ---
 let isDragging = false;
 let didDrag = false;
+let nextDragId = 0;
+let activeDragId = null;
+let activeDragPointerId = null;
+const suppressedClickPointerIds = new Set();
+let suppressLegacyLateClick = false;
 let mouseDownX, mouseDownY;
 let lastDragClientX;
 let dragReactionDirection = null;
@@ -85,24 +90,40 @@ function clearQueuedDragMove() {
   dragMoveRAF = null;
 }
 
+function isForeignDragPointer(event) {
+  return isDragging
+    && event != null
+    && event.pointerId != null
+    && activeDragPointerId != null
+    && event.pointerId !== activeDragPointerId;
+}
+
 // --- Pointer handlers ---
 area.addEventListener("pointerdown", (e) => {
   if (e.button === 0) {
+    if (e.isPrimary === false) return;
+    if (isDragging) stopDrag(false);
+    if (e.pointerId != null) suppressedClickPointerIds.delete(e.pointerId);
+    suppressLegacyLateClick = false;
     if (miniMode) { didDrag = false; return; }
     area.setPointerCapture(e.pointerId);
     isDragging = true;
     didDrag = false;
+    const dragId = ++nextDragId;
+    activeDragId = dragId;
+    activeDragPointerId = e.pointerId;
     mouseDownX = e.clientX;
     mouseDownY = e.clientY;
     lastDragClientX = e.clientX;
     dragReactionDirection = null;
-    window.hitAPI.dragLock(true);
+    window.hitAPI.dragLock(true, e.pointerType, dragId);
     area.classList.add("dragging");
   }
 });
 
 document.addEventListener("pointermove", (e) => {
   if (isDragging) {
+    if (isForeignDragPointer(e)) return;
     // A swallowed pointerup (UAC secure desktop, RDP reconnect, fullscreen
     // transition) leaves isDragging and the main-process drag lock stranded
     // while hover moves keep flowing. The first move with no pressed button
@@ -135,9 +156,23 @@ document.addEventListener("pointermove", (e) => {
 // here interrupt the drag, and the pet just drops.
 function stopDrag(intentional = false) {
   if (!isDragging) return;
+  const cancelledPointerId = activeDragPointerId;
+  const releasedId = activeDragId;
   clearQueuedDragMove();
   isDragging = false;
-  window.hitAPI.dragLock(false);
+  activeDragId = null;
+  activeDragPointerId = null;
+  if (!intentional) {
+    if (cancelledPointerId != null) {
+      if (suppressedClickPointerIds.size >= 16) {
+        suppressedClickPointerIds.delete(suppressedClickPointerIds.values().next().value);
+      }
+      suppressedClickPointerIds.add(cancelledPointerId);
+    } else {
+      suppressLegacyLateClick = true;
+    }
+  }
+  window.hitAPI.dragLock(false, undefined, releasedId);
   area.classList.remove("dragging");
   if (didDrag) {
     window.hitAPI.dragEnd(intentional === true);
@@ -150,7 +185,25 @@ function stopDrag(intentional = false) {
 }
 
 document.addEventListener("pointerup", (e) => {
-  if (e.button !== 0) return;
+  if (e.button !== 0 || e.isPrimary === false) return;
+  if (isForeignDragPointer(e)) {
+    if (e.pointerId != null) suppressedClickPointerIds.delete(e.pointerId);
+    return;
+  }
+  if (!isDragging) {
+    if (e.pointerId != null && suppressedClickPointerIds.has(e.pointerId)) {
+      suppressedClickPointerIds.delete(e.pointerId);
+      return;
+    }
+    if (suppressLegacyLateClick) {
+      suppressLegacyLateClick = false;
+      return;
+    }
+    if (e.pointerId == null && suppressedClickPointerIds.size > 0) {
+      suppressedClickPointerIds.delete(suppressedClickPointerIds.values().next().value);
+      return;
+    }
+  }
   const wasDrag = didDrag;
   stopDrag(true);
   if (wasDrag) return;
@@ -175,16 +228,24 @@ document.addEventListener("pointerup", (e) => {
   handleClick(e.clientX);
 });
 
-area.addEventListener("pointercancel", () => stopDrag());
-area.addEventListener("lostpointercapture", () => { if (isDragging) stopDrag(); });
+area.addEventListener("pointercancel", (e) => {
+  if (isForeignDragPointer(e)) return;
+  stopDrag();
+});
+area.addEventListener("lostpointercapture", (e) => {
+  if (isForeignDragPointer(e)) return;
+  if (isDragging) stopDrag();
+});
 window.addEventListener("blur", () => stopDrag());
 
 // Main released the lock because a user-invoked recovery ran (bring to
 // primary display / send to display / hide show). If this renderer is alive
 // and still holding a phantom capture, drop it through the normal stop path
 // so gesture state, drag reaction and the input gate all unwind together.
-window.hitAPI.onForceDragRelease(() => {
-  if (isDragging) stopDrag();
+window.hitAPI.onForceDragRelease((releaseDragId) => {
+  if (!isDragging) return;
+  if (releaseDragId != null && releaseDragId !== activeDragId) return;
+  stopDrag(false);
 });
 
 // --- Click reaction logic (2-click = poke, 4-click = flail) ---
