@@ -3238,12 +3238,14 @@ describe("renderer deep sleep on AC (#1449)", () => {
     };
   }
 
-  function createBatteryNavigator(battery, mode = "resolve") {
+  // With `firstRead`, the first call returns firstRead(); later calls follow `mode`.
+  function createBatteryNavigator(battery, mode = "resolve", { firstRead = null } = {}) {
     const nav = {
       calls: 0,
       resolve: null,
       getBattery() {
         nav.calls += 1;
+        if (nav.calls === 1 && firstRead) return firstRead();
         if (mode === "reject") return Promise.reject(new Error("NotAllowedError"));
         if (mode === "throw") throw new Error("SecurityError");
         if (mode === "pending") {
@@ -3297,12 +3299,15 @@ describe("renderer deep sleep on AC (#1449)", () => {
     };
   }
 
-  async function createSleepingCloudling({ charging = false } = {}) {
+  // `dragSvg` is the shape main sends after the user swaps the drag animation
+  // in Settings: the new file only, no left/right files.
+  async function createSleepingCloudling({ charging = false, dragSvg = null } = {}) {
     const battery = createFakeBattery(charging);
     const nav = createBatteryNavigator(battery);
     const harness = createRendererHarness({
       navigator: nav,
       themeConfig: {
+        ...(dragSvg ? { dragSvg, dragSvgs: { left: null, right: null } } : {}),
         rendering: {
           objectChannelFiles: [CLOUDLING_SVG],
           lowPowerStaticImageOverrides: {
@@ -3376,6 +3381,7 @@ describe("renderer deep sleep on AC (#1449)", () => {
       harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
       await flushMicrotasks();
       harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+      // This reads again and fails the same way; the log still holds one line.
       harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
       await flushMicrotasks();
 
@@ -3386,6 +3392,45 @@ describe("renderer deep sleep on AC (#1449)", () => {
       assert.strictEqual(powerWarnings(harness).length, 1);
     });
   }
+
+  for (const [label, firstRead] of [
+    ["rejects", () => Promise.reject(new Error("NotAllowedError"))],
+    ["resolves an object without addEventListener", () => Promise.resolve({})],
+  ]) {
+    it(`reads again when the switch is turned back on after the first read ${label}`, async () => {
+      const battery = createFakeBattery(true);
+      const nav = createBatteryNavigator(battery, "resolve", { firstRead });
+      const harness = createRendererHarness({ navigator: nav });
+      attachFakeSvgDocument(harness.clawd);
+      harness.api.setCurrentState("sleeping");
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+      await flushMicrotasks();
+      assert.strictEqual(harness.api.powerSourceOnAc, null);
+
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+      await flushMicrotasks();
+
+      assert.strictEqual(nav.calls, 2);
+      assert.strictEqual(harness.api.powerSourceOnAc, true);
+      assert.strictEqual(harness.api.shouldPauseForLowPower(), false);
+      assert.strictEqual(powerWarnings(harness).length, 1);
+    });
+  }
+
+  it("reads again when getBattery appears after the first read found none", async () => {
+    const battery = createFakeBattery(true);
+    const nav = {};
+    const harness = createRendererHarness({ navigator: nav });
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+    nav.getBattery = () => Promise.resolve(battery);
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    await flushMicrotasks();
+
+    assert.strictEqual(harness.api.powerSourceOnAc, true);
+    assert.strictEqual(powerWarnings(harness).length, 1);
+  });
 
   it("logs a read that never answers, and still takes a late answer", async () => {
     const battery = createFakeBattery(true);
@@ -3401,6 +3446,12 @@ describe("renderer deep sleep on AC (#1449)", () => {
     readTimeout.callback();
     assert.strictEqual(powerWarnings(harness).length, 1);
     assert.strictEqual(harness.api.shouldPauseForLowPower(), true);
+
+    // A timeout is not a failure: that read is still pending, so a second
+    // switch-on must not start another one.
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    assert.strictEqual(nav.calls, 1);
 
     nav.resolve();
     await flushMicrotasks();
@@ -3540,11 +3591,19 @@ describe("renderer deep sleep on AC (#1449)", () => {
   it("does not ask for a swap the pending load already covers", async () => {
     const { battery, harness } = await createSleepingCloudling({ charging: false });
     battery.setCharging(true);
+    assert.strictEqual(refreshRequests(harness).length, 1);
     harness.electronHandlers.onStateChange(cloudlingRequest(2));
     assert.strictEqual(harness.api.pendingSvgFile, CLOUDLING_SVG);
-    // A repeat reading before the load lands must not ask again.
-    harness.electronHandlers.onPetHiddenChange(false);
-    assert.strictEqual(refreshRequests(harness).length, 1);
+
+    // The charger goes out before the SVG loads: the static image is wanted
+    // and nothing pending shows it, so main is asked again.
+    battery.setCharging(false);
+    assert.strictEqual(refreshRequests(harness).length, 2);
+
+    // Back on AC while the SVG is still loading: it is the wanted asset, so
+    // main is not asked a third time.
+    battery.setCharging(true);
+    assert.strictEqual(refreshRequests(harness).length, 2);
   });
 
   it("puts Cloudling's static image back while the pet is hidden", async () => {
@@ -3584,6 +3643,26 @@ describe("renderer deep sleep on AC (#1449)", () => {
     assert.strictEqual(harness.api.pendingNext.tagName, "OBJECT");
     assert.strictEqual(harness.api.pendingSvgFile, CLOUDLING_SVG);
     assert.deepStrictEqual(refreshRequests(harness), []);
+  });
+
+  it("does not interrupt a settings preview of the deep-sleep asset itself", async () => {
+    const { battery, harness } = await createSleepingCloudling({ charging: true });
+    harness.electronHandlers.onPlayClickReaction(CLOUDLING_SVG, 1000, { settingsPreview: true });
+    assert.strictEqual(harness.api.isReacting, true);
+
+    battery.setCharging(false);
+    assert.deepStrictEqual(refreshRequests(harness), []);
+    assert.strictEqual(harness.api.isReacting, true);
+  });
+
+  it("does not interrupt a drag that shows the deep-sleep asset", async () => {
+    const { battery, harness } = await createSleepingCloudling({ charging: true, dragSvg: CLOUDLING_SVG });
+    harness.electronHandlers.onStartDragReaction("left");
+    assert.strictEqual(harness.api.isDragReacting, true);
+
+    battery.setCharging(false);
+    assert.deepStrictEqual(refreshRequests(harness), []);
+    assert.strictEqual(harness.api.isDragReacting, true);
   });
 
   it("re-reads on wake when the cache is already fresh", async () => {
