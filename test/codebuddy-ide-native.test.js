@@ -129,6 +129,27 @@ test("Windows native endpoints require the precise CodeBuddy named-pipe shape", 
   }
 });
 
+test("a Windows IDE registry file needs exact file IDs even when lstat omits the device", () => {
+  const fileId = 2n ** 54n;
+  const regular = { isFile: () => true, isSymbolicLink: () => false, size: 200n, mode: 0o600n };
+  const socket = "\\\\.\\pipe\\codebuddy-cli-bridge-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  function read(pathId, fdId, pathDevice = 0n) {
+    const fsApi = {
+      lstatSync: () => ({ ...regular, ino: pathId, dev: pathDevice }),
+      realpathSync: file => file,
+      openSync: () => 1,
+      fstatSync: () => ({ ...regular, ino: fdId, dev: 17n }),
+      readFileSync: () => JSON.stringify({ pid: 123, socket, token: "a".repeat(36) }),
+      closeSync() {},
+    };
+    return readIdeEndpoint({ pid_chain: [123] }, { fsApi, platform: "win32", alive: () => true });
+  }
+  assert.equal(read(fileId, fileId)?.pid, 123);
+  assert.equal(read(fileId, fileId + 1n), null, "adjacent NTFS file IDs must not round together");
+  assert.equal(read(0n, 0n), null, "unknown file ID");
+  assert.equal(read(fileId, fileId, 12n), null, "different known volume");
+});
+
 test("IDE socket framing preserves Unicode and bounds pending RPC ownership", async t => {
   if (process.platform === "win32") t.skip("Unix fixture; named-pipe validation is covered separately");
   if (process.platform === "win32") return;

@@ -60,6 +60,30 @@ test("native transcript selects only an uncompleted exact session/turn call", t 
   assert.equal(readNativeInteraction({ ...payload, session_id: "other" }), null);
 });
 
+test("a Windows transcript with no path device ID still requires the original file and canonical path", t => {
+  const payload = transcript(t, [call()]);
+  const replacement = transcript(t, [call({ callId: "different" })]);
+  const fsApi = { ...fs, lstatSync(file, options) {
+    const stat = fs.lstatSync(file, options);
+    stat.dev = 0n;
+    return stat;
+  } };
+  const read = (overrides = {}, platform = "win32") =>
+    readNativeInteraction(payload, { ...fsApi, ...overrides }, { platform });
+  assert.equal(read()?.toolUseId, "call1");
+  assert.equal(read({}, "linux"), null, "the zero-device exception is Windows-only");
+  assert.equal(read({ openSync: (_, flags) => fs.openSync(replacement.transcript_path, flags) }), null);
+  let snapshots = 0;
+  assert.equal(read({ lstatSync(file, options) {
+    const stat = fsApi.lstatSync(file, options);
+    if (++snapshots === 2) stat.isSymbolicLink = () => true;
+    return stat;
+  } }), null, "a link inserted after open is not the original leaf");
+  let checks = 0;
+  assert.equal(read({ realpathSync: () => ++checks === 1 ? payload.transcript_path : replacement.transcript_path }), null);
+  assert.equal(checks, 2);
+});
+
 test("another turn, duplicate pending calls, malformed tails and symlinks keep the native UI", t => {
   const payload = transcript(t, [call(), call({ callId: "call2" })]);
   assert.equal(readNativeInteraction(payload), null);

@@ -8,6 +8,7 @@ const { discoverClawdPort, CLAWD_SERVER_HEADER, CLAWD_SERVER_ID } = require("./s
 const { PROTOCOL, ROUTE, SESSION_RE, TURN_RE, MAX_BODY_BYTES,
   NATIVE_TOOL_APPROVAL_NAMES, supportedVersion, validateNativeDecision, authorizeNativeDecision } = require("./codebuddy-native-wire");
 const { bridgeIdeNative } = require("./codebuddy-ide-native");
+const { withNativeFile } = require("./codebuddy-native-file");
 const workerClaims = require("./codebuddy-native-worker-claims");
 const MAX_TRANSCRIPT_BYTES = 512 * 1024;
 const WAIT_MS = 580000;
@@ -50,40 +51,36 @@ function request(origin, pathname, { method = "GET", body, headers = {},
   });
 }
 
-function readTranscript(payload, fsApi = fs) {
+function readTranscript(payload, fsApi = fs, platform = process.platform) {
   const sid = payload?.session_id, file = payload?.transcript_path;
   if (typeof sid !== "string" || typeof payload?.generation_id !== "string"
     || !SESSION_RE.test(sid) || !TURN_RE.test(payload.generation_id)
     || typeof file !== "string" || !path.isAbsolute(file) || path.basename(file) !== sid + ".jsonl") return null;
-  let fd;
   try {
-    const before = fsApi.lstatSync(file);
-    if (!before.isFile() || before.isSymbolicLink()) return null;
-    fd = fsApi.openSync(file, "r");
-    const stat = fsApi.fstatSync(fd);
-    if (!stat.isFile() || stat.ino !== before.ino || stat.dev !== before.dev) return null;
-    const start = Math.max(0, stat.size - MAX_TRANSCRIPT_BYTES);
-    const buffer = Buffer.alloc(stat.size - start);
-    const count = fsApi.readSync(fd, buffer, 0, buffer.length, start);
-    const after = fsApi.fstatSync(fd);
-    if (count !== buffer.length || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) return null;
-    const lines = buffer.toString("utf8").split("\n");
-    if (start) lines.shift();
-    const records = [];
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      try { records.push(JSON.parse(line)); } catch { return null; }
-    }
-    return records;
+    return withNativeFile(file, fsApi, platform, (fd, stat) => {
+      const size = Number(stat.size);
+      if (!Number.isSafeInteger(size)) return null;
+      const start = Math.max(0, size - MAX_TRANSCRIPT_BYTES);
+      const buffer = Buffer.alloc(size - start);
+      const count = fsApi.readSync(fd, buffer, 0, buffer.length, start);
+      const after = fsApi.fstatSync(fd, { bigint: true });
+      if (count !== buffer.length || after.size !== stat.size || after.mtimeNs !== stat.mtimeNs) return null;
+      const lines = buffer.toString("utf8").split("\n");
+      if (start) lines.shift();
+      const records = [];
+      for (const line of lines) {
+        if (line.trim()) records.push(JSON.parse(line));
+      }
+      return records;
+    });
   } catch { return null; }
-  finally { if (fd !== undefined) { try { fsApi.closeSync(fd); } catch {} } }
 }
 
 // Replay hydrates an offline copy and marks unfinished calls cancelled. Only
 // the hook-owned transcript/turn can select an interruption. No title/cwd
 // matching, cross-project scans, session/load or writer takeover is used.
-function readNativeInteraction(payload, fsApi = fs, { includeTools = false } = {}) {
-  const records = readTranscript(payload, fsApi);
+function readNativeInteraction(payload, fsApi = fs, { includeTools = false, platform = process.platform } = {}) {
+  const records = readTranscript(payload, fsApi, platform);
   if (!records) return null;
   const completed = new Set();
   const pending = [];

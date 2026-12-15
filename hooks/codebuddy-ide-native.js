@@ -5,6 +5,7 @@ const os = require("os");
 const path = require("path");
 const net = require("net");
 const { execFileSync } = require("child_process");
+const { withNativeFile } = require("./codebuddy-native-file");
 const { processAlive, createPidResolver, getPlatformConfig } = require("./shared-process");
 const { discoverClawdPort, CLAWD_SERVER_HEADER, CLAWD_SERVER_ID } = require("./server-config");
 const { PROTOCOL, ROUTE, MAX_BODY_BYTES, validateNativeDecision, authorizeNativeDecision,
@@ -12,22 +13,22 @@ const { PROTOCOL, ROUTE, MAX_BODY_BYTES, validateNativeDecision, authorizeNative
 
 function readIdeEndpoint(metadata, { directory = path.join(os.homedir(), ".codebuddy", "ide-acp"),
   fsApi = fs, alive = processAlive, platform = process.platform, trace } = {}) {
+  const isPrivateRegistryFile = stat => stat.size <= 8192 && (platform === "win32"
+    || ((Number(stat.mode) & 0o077) === 0 && (typeof process.getuid !== "function" || Number(stat.uid) === process.getuid())));
   // Registry filenames are extension-host PIDs. Read only the hook's observed
   // process ancestors, never every IDE/window or a directory/title match.
   const pids = [...new Set([...(Array.isArray(metadata.pid_chain) ? metadata.pid_chain : []), metadata.agent_pid, metadata.source_pid]
     .filter(pid => Number.isSafeInteger(pid) && pid > 0))].slice(0, 32);
   for (const pid of pids) {
-    let fd;
     try {
       if (!alive(pid)) continue;
-      const file = path.join(directory, pid + ".json"), before = fsApi.lstatSync(file);
-      trace?.({ stage: "endpoint-file", pid, mode: before.mode & 0o777, uid: before.uid, ownUid: process.getuid?.() });
-      if (!before.isFile() || before.isSymbolicLink() || before.size > 8192
-        || (platform !== "win32" && ((before.mode & 0o077) || (typeof process.getuid === "function" && before.uid !== process.getuid())))) continue;
-      fd = fsApi.openSync(file, "r");
-      const stat = fsApi.fstatSync(fd);
-      if (stat.ino !== before.ino || stat.dev !== before.dev) continue;
-      const value = JSON.parse(fsApi.readFileSync(fd, "utf8"));
+      const file = path.join(directory, pid + ".json");
+      const value = withNativeFile(file, fsApi, platform, (fd, stat) => {
+        trace?.({ stage: "endpoint-file", pid, mode: Number(stat.mode) & 0o777,
+          uid: Number(stat.uid), ownUid: process.getuid?.() });
+        return JSON.parse(fsApi.readFileSync(fd, "utf8"));
+      }, isPrivateRegistryFile);
+      if (!value) continue;
       const socket = value.socket;
       trace?.({ stage: "endpoint-shape", pid, reportedPid: value.pid, tokenLength: value.token?.length,
         socketBase: typeof socket === "string" ? path.basename(socket) : null,
@@ -40,7 +41,6 @@ function readIdeEndpoint(metadata, { directory = path.join(os.homedir(), ".codeb
         || path.basename(socket) !== "b.sock" || !fsApi.lstatSync(socket).isSocket()) continue;
       return { socket, token: value.token, pid };
     } catch (error) { trace?.({ stage: "endpoint-error", pid, error: error.code || error.name }); }
-    finally { if (fd !== undefined) { try { fsApi.closeSync(fd); } catch {} } }
   }
   return null;
 }

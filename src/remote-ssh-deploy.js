@@ -79,6 +79,7 @@ const { BRIDGE_SOURCE_FILES } = require("../hooks/dsh-install");
 // tombstone because it cannot participate in profile identity transactions.
 const HOOK_FILES = [
   "codebuddy-native-wire.js",
+  "codebuddy-native-file.js",
   "codebuddy-native-interactions.js",
   "codebuddy-native-worker.js",
   "codebuddy-native-worker-claims.js",
