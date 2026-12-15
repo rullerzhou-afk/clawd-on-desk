@@ -75,6 +75,8 @@ let powerSourceReadStarted = false;
 let powerSourceManager = null;
 let powerSourceReadTimer = null;
 let powerSourceFailureLogged = false;
+// The last applied verdict from computeDeepSleepPlaybackAllowed(), updated by
+// applyDeepSleepPlaybackPolicy().
 let deepSleepPlaybackAllowed = false;
 let lowPowerIdlePauseTimer = null;
 let displayScaleReloadTimer = null;
@@ -358,7 +360,7 @@ function setCurrentScriptedSvgLowPowerPaused(paused) {
   } catch {}
 }
 
-function isDeepSleepPlaybackAllowed() {
+function computeDeepSleepPlaybackAllowed() {
   return deepSleepAnimationOnAc && powerSourceOnAc === true && !petHidden;
 }
 
@@ -554,7 +556,7 @@ function requestLowPowerVisualRefreshIfStale() {
 }
 
 function applyDeepSleepPlaybackPolicy() {
-  const next = isDeepSleepPlaybackAllowed();
+  const next = computeDeepSleepPlaybackAllowed();
   if (next === deepSleepPlaybackAllowed) return;
   deepSleepPlaybackAllowed = next;
   if (!DEEP_SLEEP_PAUSE_STATES.has(currentState)) return;
@@ -591,8 +593,12 @@ function handleChargingChange() {
 function startPowerSourceWatch() {
   if (!deepSleepAnimationOnAc || powerSourceReadStarted) return;
   powerSourceReadStarted = true;
+  // A definite failure below releases this, so the next time the switch is
+  // turned on reads again. A timeout does not: that read is still pending and
+  // its late answer still counts.
   const nav = typeof navigator !== "undefined" ? navigator : null;
   if (!nav || typeof nav.getBattery !== "function") {
+    powerSourceReadStarted = false;
     logPowerSourceFailureOnce("getBattery-missing");
     return;
   }
@@ -613,6 +619,7 @@ function startPowerSourceWatch() {
       powerSourceReadTimer = null;
     }
     if (!manager || typeof manager.addEventListener !== "function") {
+      powerSourceReadStarted = false;
       logPowerSourceFailureOnce("getBattery-invalid");
       return;
     }
@@ -624,6 +631,7 @@ function startPowerSourceWatch() {
       clearTimeout(powerSourceReadTimer);
       powerSourceReadTimer = null;
     }
+    powerSourceReadStarted = false;
     logPowerSourceFailureOnce("getBattery-rejected", err);
   });
 }
