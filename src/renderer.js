@@ -879,6 +879,7 @@ initWithConfig(tc);
 window.electronAPI.onThemeConfig((newConfig) => {
   // Clean up layered tracking before reinitializing
   _cleanupLayeredTracking();
+  cancelReleaseCheck();
   cancelPendingSwap("theme-config");
   clearAllAccessoryRuntimes({ clearAsset: true });
   initWithConfig(newConfig);
@@ -2191,6 +2192,7 @@ window.electronAPI.onCancelClickReaction(() => {
 });
 
 function playReaction(requestOrFile, durationMs, options) {
+  cancelReleaseCheck();
   // A reaction preview now runs as long as the clip, so the next one can start
   // while this timer is still pending. Clearing it first keeps the old timer
   // from firing mid-clip and ending the new reaction early.
@@ -2369,6 +2371,7 @@ function startDragReaction(requestOrDirection, legacyDirection) {
     ? visualRequest.file
     : ((normalizedDirection && _dragSvgs[normalizedDirection]) || _dragSvg);
   if (!dragSvg) return;
+  cancelReleaseCheck();
   currentDragDirection = normalizedDirection;
   if (isDragReacting && currentDragSvg === dragSvg) {
     if (usesDirectionalDragBridge(dragSvg) && currentDisplayedSvg === dragSvg) {
@@ -2406,14 +2409,61 @@ function startDragReaction(requestOrDirection, legacyDirection) {
   swapToFile(dragSvg, null, undefined, { visualRequest });
 }
 
+// The normal state reply owns the next pose. Only recover if the released
+// drag is still on screen after the reply was lost or its media failed.
+const RELEASE_CHECK_MS = 250;
+let releaseCheck = null;
+
+function cancelReleaseCheck() {
+  if (releaseCheck !== null) clearTimeout(releaseCheck);
+  releaseCheck = null;
+}
+
+function watchReleasedPose() {
+  const pose = clawdEl;
+  const file = currentDisplayedSvg;
+  let retried = false;
+  // Allow time for an object load and its image fallback. Never replace
+  // an in-flight request, even when the wait budget expires.
+  let waits = Math.ceil(3 * SWAP_LOAD_FALLBACK_MS / RELEASE_CHECK_MS);
+  function check() {
+    releaseCheck = null;
+    if (isReacting || isDragReacting || pose !== clawdEl || file !== currentDisplayedSvg
+        || currentDisplayedState !== null) return;
+    if (pendingNext) {
+      if (waits-- > 0) releaseCheck = setTimeout(check, RELEASE_CHECK_MS);
+      return;
+    }
+    const target = retried ? _initialIdleSvg : (currentIdleSvg || _initialIdleSvg);
+    if (!target) return;
+    if (target !== _initialIdleSvg) {
+      retried = true;
+      releaseCheck = setTimeout(check, RELEASE_CHECK_MS);
+    }
+    swapToFile(target, target === _initialIdleSvg ? "idle" : currentState);
+  }
+  releaseCheck = setTimeout(check, RELEASE_CHECK_MS);
+}
+
 function endDragReaction() {
   const wasDragReacting = isDragReacting;
+  const endedFile = currentDragSvg;
   isDragReacting = false;
   currentDragSvg = null;
   currentDragDirection = null;
   // A click reaction that started during the drag holds the same cursor-polling
   // pause and is still running; endReaction() releases it when that one ends.
   if (!wasDragReacting || isReacting) return;
+  if (pendingNext && pendingSvgFile === endedFile && pendingNext.__clawdPendingState === null) {
+    clearSwapVisibilityRescueTimer();
+    cancelPendingSwap("drag-ended");
+  }
+  // A direction change can still be loading when the gesture ends. The
+  // committed pose may therefore be the previous direction's file.
+  if (currentDisplayedState === null && currentDisplayedSvg
+      && [endedFile, _dragSvg, _dragSvgs.left, _dragSvgs.right].includes(currentDisplayedSvg)) {
+    watchReleasedPose();
+  }
   window.electronAPI.resumeFromReaction();
 }
 

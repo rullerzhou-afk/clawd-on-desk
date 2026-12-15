@@ -1216,6 +1216,8 @@ const petWindowRuntime = createPetWindowRuntime({
     dragWatchdog.disarm();
     idlePaused = false;
     mouseOverPet = false;
+    // A stalled input window may never acknowledge its forced release.
+    if (isWin) sendRawToRenderer("end-drag-reaction");
     // An alive renderer with a phantom capture (its isDragging still true
     // because the closing event was swallowed) drops it through the normal
     // stop path, so gesture state, drag reaction and the input gate unwind.
@@ -1762,6 +1764,8 @@ function resolveDragReactionFile(direction) {
 }
 
 function requestDragReaction(direction) {
+  // Ignore queued moves from a gesture that main already released.
+  if (isWin && !petWindowRuntime.isDragLocked()) return null;
   const normalizedDirection = direction === "left" || direction === "right" ? direction : null;
   const file = resolveDragReactionFile(normalizedDirection);
   if (!file) return null;
@@ -1787,10 +1791,34 @@ function requestClickReaction(file, duration) {
   });
 }
 
+// state.js has already recorded the new logical state. Do not supersede a
+// physical drag with a routine state refresh: a two-argument state-change
+// without options. A state-change with options is an explicit request (restart
+// the animation, a settlement callback, or resume-from-reaction carrying
+// { resumeFromReaction: true }) and skips this filter. The resume request
+// must skip it: the drag lock it sees may already belong to the next press,
+// which never ends a drag, so nothing else would deliver the state.
+function keepHeldDragForRefresh(state, file) {
+  if (!isWin || !["idle", "working", "thinking"].includes(state)
+      || !petWindowRuntime.isDragLocked() || doNotDisturb || pendingPermissions.length
+      || petWindowRuntime.isPetEffectivelyHidden() || _mini.getMiniMode() || _mini.getMiniTransitioning()
+      || themeRuntime.isReloadInProgress() || _state.isSettingsPreviewVisual()
+      || state !== _state.getCurrentState() || file !== _state.getCurrentSvg()) return false;
+
+  const snapshot = displayedVisualProjection?.getSnapshot();
+  const active = snapshot?.requested || snapshot?.committed;
+  const theme = getActiveTheme();
+  const drag = theme?.reactions?.drag;
+  return !!(drag && active?.source === "reaction" && active.themeId === theme._id
+    && active.file && [drag.file, drag.fileLeft, drag.fileRight].includes(active.file));
+}
+
 function sendToRenderer(channel, ...args) {
   if (channel === "pet-hidden-change") companionPets?.sync();
   if (channel === "state-change") {
     companionPets?.scheduleSync();
+    const isRoutineRefresh = args.length === 2;
+    if (isRoutineRefresh && keepHeldDragForRefresh(args[0], args[1])) return;
     return requestDisplayedVisual(args[0], args[1], args[2] || {});
   }
   return sendRawToRenderer(channel, ...args);

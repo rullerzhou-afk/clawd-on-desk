@@ -153,7 +153,7 @@ function registerPetInteractionIpc(options = {}) {
   on("resume-from-reaction", () => {
     setIdlePaused(false);
     if (isMiniTransitioning()) return;
-    sendToRenderer("state-change", getCurrentState(), getCurrentSvg());
+    sendToRenderer("state-change", getCurrentState(), getCurrentSvg(), { resumeFromReaction: true });
   });
   on("low-power-idle-paused", (_event, paused) => {
     setLowPowerIdlePaused(!!paused);
