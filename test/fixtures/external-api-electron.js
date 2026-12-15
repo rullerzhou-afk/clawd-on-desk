@@ -40,18 +40,23 @@ async function main() {
       rotateExternalApiClientToken: payload => api.rotateClientToken(payload), revokeExternalApiClient: payload => api.revokeClient(payload) } });
   settings.applyUpdate("externalApiPort", apiPort);
   const themeLoader = require("../../src/theme-loader"); themeLoader.init(src);
-  let harness;
+  let harness, focusRuntime;
   const stateCtx = { lang: "en", theme: themeLoader.loadTheme("clawd"), doNotDisturb: false, miniTransitioning: false,
     miniMode: false, mouseOverPet: false, idlePaused: false, forceEyeResend: false, eyePauseUntil: 0,
     mouseStillSince: Date.now(), miniSleepPeeked: false, playSound() {}, sendToRenderer() {}, syncHitWin() {},
     sendToHitWin() {}, miniPeekIn() {}, miniPeekOut() {}, buildContextMenu() {}, buildTrayMenu() {},
     pendingPermissions: [], resolvePermissionEntry() {}, dismissPermissionsForDnd() {}, focusTerminalWindow() {},
     focusHostPlatform: process.platform, getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+    getSessionFocusAvailability: entry => focusRuntime?.getAvailability(entry) || null,
+    onSessionDeleted: id => focusRuntime?.forget(id),
     t: require("../../src/i18n").createTranslator(() => settings.get("lang")),
     broadcastSessionSnapshot: () => api?.onSnapshot(getSnapshot()),
     getSessionAutomationRecords: () => automationStore?.list() || [],
     getPermissionAutomationMode: () => "off",
-    onSessionAutomationLifecycleEnd: payload => automationCoordinator?.onSessionLifecycleEnd(payload),
+    onSessionAutomationLifecycleEnd: payload => {
+      focusRuntime?.forget(payload.sessionId);
+      automationCoordinator?.onSessionLifecycleEnd(payload);
+    },
   };
   const state = require("../../src/state")(stateCtx);
   function getSnapshot() {
@@ -91,13 +96,26 @@ async function main() {
   const focusLogs = [];
   const focusLog = message => { focusLogs.push(message); if (focusLogs.length > 100) focusLogs.shift(); };
   const focus = require("../../src/focus")({ focusLog });
+  // Newer Dashboard builds verify terminal and remote IDE availability through
+  // a live owner. Use its actual inspectors for both snapshots and clicks.
+  const runtimePath = path.join(src, "session-focus-runtime.js");
+  if (fs.existsSync(runtimePath)) {
+    focusRuntime = require(runtimePath).createSessionFocusRuntime({
+      getSessions: () => state.sessions,
+      inspectTerminals: focus.inspectTerminalFocusAvailability,
+      findRunningCodeBuddyApp: process.platform === "win32" ? focus.findRunningCodeBuddyWindowsApp : focus.findRunningCodeBuddyMacApp,
+      onChange: () => state.emitSessionSnapshot(),
+    });
+    focusRuntime.start();
+    app.once("before-quit", () => focusRuntime.dispose());
+  }
   // Exercise the exact current Dashboard entrypoint without loading main.js's
   // startup writers. Dependencies are the production focus modules.
   const mainSource = fs.readFileSync(path.join(src, "main.js"), "utf8");
   const focusSource = mainSource.slice(mainSource.indexOf("function focusTerminalSession("), mainSource.indexOf("function hideDashboardSession("));
   const focusSession = vm.runInNewContext(focusSource + "\nfocusDashboardSession", {
     ...focus, ...require("../../src/session-focus"), ...require("../../src/session-focus-handoff"),
-    sessions: state.sessions, process, shell, focusLog, publishDshFocus() {},
+    sessions: state.sessions, _sessionFocusRuntime: focusRuntime, process, shell, focusLog, publishDshFocus() {},
   });
   api = createExternalSessionApi({ clientStore: store, copyToken: token => { copiedToken = token; }, getSettings: () => settings.getSnapshot(),
     getSessionSnapshot: getSnapshot, permissionApi: harness.permission.externalApi,
@@ -412,7 +430,7 @@ async function main() {
         const id = route.searchParams.get("id");
         const row = state.buildSessionSnapshot().sessions.find(row => row.id === id);
         assert.ok(row && row.canFocus, "live focusable session required");
-        await click(board, "Array.from(document.querySelectorAll('#sessions .session')).find(e => e.querySelector('.session-title').textContent === " + JSON.stringify(row.displayTitle) + ").querySelector('button')");
+        await click(board, "Array.from(document.querySelectorAll('#sessions .session')).find(e => e.dataset.sessionId === " + JSON.stringify(row.id) + ").querySelector('button')");
         return { status: "browser-button-clicked", id, sourcePid: row.sourcePid };
       }
       if (route.pathname === "/quit") { setImmediate(async () => { await api.cleanup(); await harness.close(); state.cleanup(); effects.dispose(); ipc.dispose(); focus.clearMacFocusCooldownTimer(); settingsWindow.destroy(); board.destroy(); readonlyBoard.destroy(); control.close(); app.quit(); }); return { status: "stopping" }; }

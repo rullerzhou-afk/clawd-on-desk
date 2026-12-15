@@ -65,6 +65,7 @@ docs/**
 !docs/project/release-process.md
 !docs/project/theme-state-ui.md
 !docs/project/core-files.md
+!docs/project/external-session-api.md
 !docs/project/remote-ssh.md
 !docs/project/agents/
 !docs/project/agents/claude-code.md

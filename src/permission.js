@@ -4003,6 +4003,9 @@ function dismissPermissionForTerminal(perm) {
 // local family-question route holds a real response and has its own submission
 // acknowledgement; it must never acquire ordinary approval/session-trust.
 function isExternalInteractionLive(entry) {
+  // Native CodeBuddy decisions need their own ordered answers and delivery
+  // receipt. Desktop capability alone does not provide a compatible WS wire.
+  if (entry?.isCodebuddyNative) return false;
   if (entry?.isFamilyQuestion) return pendingPermissions.includes(entry) && !entry.questionAwaitingDelivery
     && !entry.questionDeliveryUnconfirmed && entry.res && !entry.res.destroyed && !entry.res.writableEnded
     && typeof entry.submitQuestionAnswers === "function";
@@ -4053,7 +4056,8 @@ function describeExternalPermission(entry) {
     field.label === t("approvalDetailReminder") || field.label === t("approvalDetailReview")
   ).map(field => field.value);
   record.actions = ["allow", "deny"];
-  if (typeof ctx.canOfferSessionTrust === "function" && ctx.canOfferSessionTrust(entry)) record.actions.push("session-trust");
+  // New desktop trust adapters must not implicitly gain external confirmation.
+  if (entry.agentId === "codex" && ctx.canOfferSessionTrust?.(entry)) record.actions.push("session-trust");
   return record;
 }
 

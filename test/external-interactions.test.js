@@ -195,6 +195,39 @@ test("ZCode questions retain their reviewed updatedInput shape and CodeBuddy que
   await waitUntil(() => client.data.permissions.length === 0, "ZCode card not retracted");
 });
 
+test("CodeBuddy native questions stay local even if the desktop can answer them", async t => {
+  const h = await setup(t);
+  const { client } = await h.connect();
+  const owner = h.harness.permission;
+  // A local adapter can understand this question but needs its own delivery receipt.
+  const entry = { agentId: "codebuddy", sessionId: "local-question", toolName: "AskUserQuestion",
+    isCodebuddyNative: true, res: { destroyed: false, writableEnded: false }, elicitationWireInput: questions(),
+    interaction: { intent: "human-question", automationEligibility: { autoTools: false, unattended: false },
+      capabilities: { answerQuestions: true, nativeFallback: true, allowDeny: false, planFeedback: false } } };
+  owner.addPendingPermission(entry);
+  try {
+    assert.equal(owner.trackExternalInteraction(entry), null);
+    assert.deepEqual(owner.externalApi.snapshot(), []);
+    assert.deepEqual(client.data.permissions, []);
+    assert.ok(owner.pendingPermissions.includes(entry));
+  } finally { owner.removePendingPermission(entry); }
+});
+
+test("CodeBuddy desktop trust eligibility does not broaden the single-request HTTP approval contract", async t => {
+  const h = await setup(t, { ctx: { canOfferSessionTrust: () => true } });
+  const { client } = await h.connect();
+  const pending = postPermission(h.harness.port, { agent_id: "codebuddy", session_id: "codebuddy-http",
+    tool_name: "Bash", tool_input: { command: "echo fixture" } });
+  try {
+    await waitUntil(() => client.data.permissions.length === 1, "CodeBuddy HTTP approval missing");
+    const { requestId, actions } = client.data.permissions[0];
+    assert.deepEqual(actions, ["allow", "deny"]);
+    assert.equal((await client.command("permission.beginSessionTrust", { requestId })).status, "unavailable");
+    assert.equal((await client.command("permission.decide", { requestId, decision: "allow" })).status, "applied");
+    assert.equal(JSON.parse((await pending.response).body).hookSpecificOutput.decision.behavior, "allow");
+  } finally { pending.request.destroy(); await pending.response; }
+});
+
 test("remote-only question fallback counts answer-capable connections rather than unrelated tool approvers", async t => {
   const h = await setup(t, { ctx: { getBubblePolicy: () => ({ enabled: false, autoCloseMs: 0 }) } });
   const answerer = await h.connect(["state", "answer"]); const approver = await h.connect(["state", "approve"]);

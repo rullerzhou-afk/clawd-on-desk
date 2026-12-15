@@ -224,8 +224,9 @@ the action. The new transport does not broaden Telegram/Feishu plan semantics.
 
 ### Session trust and revocation
 
-Trust is limited to the existing `canOfferSessionTrust` identity/policy gate,
-currently process-bound Codex CLI identities. The API cannot enroll an unaudited
+External trust requires both a process-bound Codex CLI identity and the existing
+`canOfferSessionTrust` policy gate. Adding desktop trust support for another
+adapter does not enroll it here. The API cannot enroll an unaudited
 adapter or bypass safety holds. Begin returns `confirmation_required` with an
 ID, request ID, expiry and disclosure; nothing is granted/resolved at this step.
 A separate command on the same connection/client confirms it within 60 seconds:
