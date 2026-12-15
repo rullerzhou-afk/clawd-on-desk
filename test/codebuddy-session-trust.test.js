@@ -315,6 +315,25 @@ test("CodeBuddy deletion cancels Dashboard warnings and grants before same-PID s
   }
 });
 
+test("CodeBuddy SessionEnd retires pending work even before the first session row", t => {
+  const h = dashboardTrustHarness(t);
+  h.update("SessionEnd", { subagentId: "child" });
+  assert.equal(h.lifecycle.length, 0, "a child cannot end the main session");
+  h.update("SessionEnd");
+  assert.equal(h.state.sessions.size, 0);
+  assert.equal(h.lifecycle.length, 1);
+  assert.equal(h.lifecycle[0].sessionId, canonical(sid));
+  assert.equal(h.lifecycle[0].agentId, "codebuddy");
+  assert.equal(h.lifecycle[0].reason, "session-end");
+
+  h.update("UserPromptSubmit");
+  h.update("SessionEnd", { agentPid: process.pid + 1 });
+  assert.equal(h.state.sessions.size, 0);
+  assert.equal(h.lifecycle.length, 2, "a changed exit PID must not cause a second retirement");
+  assert.equal(h.lifecycle[1].reason, "session-end");
+  assert.equal(h.lifecycle[1].rawSessionId, sid);
+});
+
 test("CodeBuddy deletion reports no phantom lifecycle and still clears a native card if its callback fails", t => {
   const h = dashboardTrustHarness(t), removed = [];
   h.update("UserPromptSubmit");

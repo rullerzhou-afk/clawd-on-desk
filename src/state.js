@@ -3200,7 +3200,8 @@ function updateSession(sessionId, state, event, opts = {}) {
       || srcCodebuddyClient !== existing.codebuddyClient
       || (existing.sessionAutomationIdentity?.eligible === true
         && normalizedSessionAutomationIdentity && normalizedSessionAutomationIdentity.eligible !== true));
-  if (srcAgentId === "codebuddy" && existing && (event === "SessionStart" || codebuddyIdentityChanged)) {
+  if (srcAgentId === "codebuddy" && existing && !SESSION_END_EVENTS.has(event)
+    && (event === "SessionStart" || codebuddyIdentityChanged)) {
     ctx.onSessionAutomationLifecycleEnd?.({ agentId: "codebuddy", sessionId, reason: "codebuddy-identity-changed" });
     clearCodebuddyNativePermissions(sessionId, "CodeBuddy identity changed");
   }
@@ -3720,7 +3721,9 @@ function updateSession(sessionId, state, event, opts = {}) {
     if (
       !subagentId
       && !subagentType
-      && ((endingSession && endingSession.agentId) || srcAgentId) !== "codebuddy"
+      // A CodeBuddy row notifies on deletion. A permission can arrive before
+      // any row, so its SessionEnd still has to retire pending work here.
+      && endingSession?.agentId !== "codebuddy"
       && typeof ctx.onSessionAutomationLifecycleEnd === "function"
     ) {
       ctx.onSessionAutomationLifecycleEnd({
