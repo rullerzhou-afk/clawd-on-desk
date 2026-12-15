@@ -160,6 +160,9 @@ describe("resolveHookAgentId", () => {
     assert.strictEqual(resolveHookAgentId({ agent_id: "claude-code" }, { headerAgentId: "codebuddy" }).source, "explicit");
     assert.strictEqual(resolveHookAgentId({ hook_source: "copilot-hook" }, { headerAgentId: "codebuddy" }).agentId, "copilot-cli");
     assert.strictEqual(resolveHookAgentId({ agent_id: SUBAGENT_UUID }, { headerAgentId: "codebuddy" }).source, "subagent");
+    for (const body of [{ hook_source: "unknown-source" }, { subagent_id: SUBAGENT_UUID }, { subagent_type: "reviewer" }]) {
+      assert.deepStrictEqual(resolveHookAgentId(body, { headerAgentId: "codebuddy" }), resolveHookAgentId(body));
+    }
   });
 
   it("ignores an agent header that does not name an HTTP-hook agent", () => {
