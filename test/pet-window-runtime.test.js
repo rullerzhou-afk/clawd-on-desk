@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const createPetWindowRuntime = require("../src/pet-window-runtime");
+const { registerPetInteractionIpc } = require("../src/pet-interaction-ipc");
 
 const SRC_DIR = path.join(__dirname, "..", "src");
 
@@ -2934,7 +2935,8 @@ function createPetHitWindowForTest(harness, BrowserWindow, extraOptions = {}) {
 }
 
 describe("Windows input renderer loss during a drag (#997)", () => {
-  function setup({ mini = false, quitting = false, isWin = true } = {}) {
+  function setup({ mini = false, transitioning = false, quitting = false, isWin = true,
+    onStrandedDragLockReleased = null, flushRuntimeStateToPrefs = null } = {}) {
     const displays = [
       { id: 1, bounds: { x: 0, y: 0, width: 2294, height: 960 }, workArea: { x: 0, y: 0, width: 2294, height: 912 } },
       { id: 2, bounds: { x: 484, y: 960, width: 1537, height: 864 }, workArea: { x: 484, y: 960, width: 1537, height: 816 } },
@@ -2942,18 +2944,22 @@ describe("Windows input renderer loss during a drag (#997)", () => {
     const { findNearestWorkArea } = require("../src/work-area");
     const size = { width: 206, height: 206 };
     let cursor = { x: 1000, y: 310 };
-    const { runtime, hitWin } = createRuntime({
+    const { runtime, hitWin, calls: runtimeCalls } = createRuntime({
       isWin, displays, allowEdgePinning: true, effectivePixelSize: size,
       renderWin: makeWindow({ x: 900, y: 250, ...size }),
       getNearestWorkArea: (x, y) => findNearestWorkArea(displays, displays[0].workArea, x, y),
       cursor: () => cursor,
+      onStrandedDragLockReleased: onStrandedDragLockReleased || undefined,
     });
     const calls = [];
+    const errors = [];
+    const noop = () => {};
     const context = {
       isWin, isQuitting: quitting, hitWin, petWindowRuntime: runtime,
       dragWatchdog: { disarms: 0, disarm() { this.disarms += 1; } },
-      idlePaused: true, mouseOverPet: true, safeConsoleError() {},
-      _mini: { getMiniMode: () => mini, getMiniTransitioning: () => false },
+      idlePaused: true, mouseOverPet: true,
+      safeConsoleError: (...args) => errors.push(args),
+      _mini: { getMiniMode: () => mini, getMiniTransitioning: () => transitioning },
       getPetWindowBounds: runtime.getPetWindowBounds,
       getEffectiveCurrentPixelSize: () => size,
       computeFinalDragBounds: runtime.computeFinalDragBounds,
@@ -2962,14 +2968,47 @@ describe("Windows input renderer loss during a drag (#997)", () => {
       syncDisplayedVisualGeometry() { calls.push("geometry"); },
       repositionAnchoredFloatingSurfaces() { calls.push("surfaces"); },
       sendToRenderer(channel) { calls.push(channel); },
-      flushRuntimeStateToPrefs() { calls.push("save"); },
+      flushRuntimeStateToPrefs: flushRuntimeStateToPrefs || (() => { calls.push("save"); }),
     };
+    // The real shared gesture end, wired to the same functions main passes.
+    let falling = false;
+    const listeners = new Map();
+    context.petInteractionIpc = registerPetInteractionIpc({
+      ipcMain: {
+        on: (channel, listener) => listeners.set(channel, listener),
+        handle: noop, removeListener: noop, removeHandler: noop,
+      },
+      showContextMenu: noop, moveWindowForDrag: noop, setIdlePaused: noop, setLowPowerIdlePaused: noop,
+      isMiniTransitioning: () => transitioning,
+      getCurrentState: () => "idle", getCurrentSvg: () => "idle.svg",
+      sendToRenderer: context.sendToRenderer,
+      syncDisplayedVisualGeometry: context.syncDisplayedVisualGeometry,
+      recoverVisiblePetAfterRendererLoad: noop, settleVisual: noop,
+      setDragLocked: (value) => { calls.push("setDragLocked", value); runtime.setDragLocked(value); },
+      setMouseOverPet: noop, cancelRoam: noop,
+      beginDragSnapshot: noop, clearDragSnapshot: noop,
+      syncHitWin: context.syncHitWin,
+      isMiniMode: () => mini, checkMiniModeSnap: noop, hasPetWindow: () => true,
+      getPetWindowBounds: context.getPetWindowBounds,
+      getCurrentPixelSize: () => size, getEffectiveCurrentPixelSize: () => size,
+      computeDragEndBounds: (bounds, pixelSize) => runtime.computeFinalDragBounds(bounds, pixelSize),
+      applyPetWindowBounds: context.applyPetWindowBounds,
+      flushRuntimeStateToPrefs: context.flushRuntimeStateToPrefs,
+      reassertWinTopmost: noop, scheduleHwndRecovery: noop,
+      repositionFloatingBubbles: context.repositionAnchoredFloatingSurfaces,
+      exitMiniMode: noop, getFocusableLocalHudSessionIds: () => [],
+      focusLog: noop, showDashboard: noop, focusSession: noop, revealSessionHud: noop,
+      statPath: async () => ({}), openTerminalAt: async () => ({ ok: true }),
+      refreshIdleVisualAfterDrag: noop, syncImeEditingPetDodge: noop,
+      startGravityFall: () => { calls.push("fall"); falling = true; return true; },
+      isGravityFalling: () => falling,
+    });
     const source = fs.readFileSync(path.join(SRC_DIR, "main.js"), "utf8");
     const match = source.match(/onRenderProcessGone: (\(details, ownedHitWin\) => \{[^]*?\n    \}),/);
     assert.ok(match);
     const crash = require("node:vm").runInNewContext(match[1], context);
     return {
-      runtime, calls, hitWin, context,
+      runtime, calls, errors, hitWin, context, runtimeCalls,
       crash: (owner = hitWin) => crash({ reason: "crashed" }, owner),
       drag() {
         runtime.setDragLocked(true);
@@ -2977,8 +3016,33 @@ describe("Windows input renderer loss during a drag (#997)", () => {
         cursor = { x: 345, y: 906 };
         runtime.moveWindowForDrag();
       },
+      // The hit window's own press, through the real IPC.
+      press() { listeners.get("drag-lock")(null, true, "mouse", 8); },
+      // A whole gesture through the real IPC, the way the hit window sends it.
+      release() {
+        listeners.get("drag-lock")(null, false, "mouse", 7, undefined);
+        listeners.get("drag-end")(null, false);
+      },
     };
   }
+
+  it("the next normal drag still ends normally after main finished one on the hit window's behalf (#1481)", () => {
+    // No drag-end ever arrives for the gesture main finished, so nothing
+    // resets that marker on its own: the next release must not be skipped.
+    const h = setup();
+    h.drag();
+    h.crash();
+    assert.equal(h.calls.filter((c) => c === "save").length, 1, "the crash finished the stranded gesture once");
+    assert.equal(h.calls.filter((c) => c === "fall").length, 1);
+
+    // Both drags end at the same spot, so the second clamp writes nothing: the
+    // fall is what shows the release went through the shared end, not a skip.
+    h.press();
+    h.drag();
+    h.release();
+    assert.equal(h.calls.filter((c) => c === "fall").length, 2, "the next release starts its own fall");
+    assert.equal(h.runtime.isDragLocked(), false);
+  });
 
   it("applies the normal final clamp when the input renderer cannot send drag-end", () => {
     const h = setup();
@@ -2993,11 +3057,57 @@ describe("Windows input renderer loss during a drag (#997)", () => {
     assert.equal(h.context.dragWatchdog.disarms, 1);
     assert.equal(h.context.idlePaused, false);
     assert.equal(h.context.mouseOverPet, false);
-    assert.deepStrictEqual(h.calls, ["end-drag-reaction", "save", "hit", "geometry", "surfaces"]);
+    assert.deepStrictEqual(h.calls, ["save", "hit", "geometry", "surfaces", "fall", "setDragLocked", false]);
+    // The Session HUD follows the clamp: applying the bounds repositions it.
+    const hudMoves = h.runtimeCalls.filter(([name]) => name === "repositionSessionHud").length;
+    assert.ok(hudMoves >= 1, "the Session HUD is repositioned after the clamp");
     assert.ok(h.hitWin.calls.some(([name]) => name === "reload"));
   });
 
-  it("leaves stale owners and shutdown alone and reloads even if recovery fails", () => {
+  it("finishes the interrupted drag like a drop so the pet falls, and the drag pose ends after it lands (#1481)", () => {
+    const h = setup();
+    h.drag();
+    h.crash();
+    assert.ok(h.calls.includes("fall"), "the crash recovery starts the fall through the shared path");
+    assert.ok(!h.calls.includes("end-drag-reaction"), "the drag pose is held until the fall ends");
+    assert.equal(h.runtime.isDragLocked(), false);
+    assert.equal(h.hitWin.calls.filter(([name]) => name === "reload").length, 1, "the hit window reloads exactly once");
+  });
+
+  it("does not re-place the pet while a mini transition is under way (#1481)", () => {
+    const h = setup({ transitioning: true });
+    h.drag();
+    const before = h.runtime.getPetWindowBounds();
+    h.crash();
+    assert.deepStrictEqual(h.runtime.getPetWindowBounds(), before, "no final clamp during the transition");
+    assert.ok(!h.calls.includes("fall"), "no fall during the transition");
+    assert.deepEqual(h.calls.filter((c) => c !== "setDragLocked" && c !== false), ["end-drag-reaction"]);
+    assert.equal(h.runtime.isDragLocked(), false);
+    assert.ok(h.hitWin.calls.some(([name]) => name === "reload"));
+  });
+
+  it("a failing step in the crash recovery does not skip the cleanup after it (#1481)", () => {
+    // The save fails inside the real finish; the IPC registered it, so the
+    // throw really runs.
+    const h = setup({ flushRuntimeStateToPrefs: () => { throw new Error("disk full"); } });
+    h.drag();
+    h.crash();
+    assert.ok(!h.calls.includes("save"), "the save threw instead of recording");
+    assert.ok(h.errors.some(([, message]) => /disk full/.test(String(message))), "the failure is logged");
+    assert.ok(h.calls.includes("end-drag-reaction"), "the drag pose still ends (no fall started)");
+    assert.equal(h.runtime.isDragLocked(), false, "the lock is still freed");
+    assert.equal(h.hitWin.calls.filter(([name]) => name === "reload").length, 1, "the reload still runs");
+  });
+
+  it("the hit window reloads even when releasing the lock throws in the crash recovery", () => {
+    const h = setup();
+    h.drag();
+    h.context.petWindowRuntime.setDragLocked = () => { throw new Error("lock stuck"); };
+    assert.throws(() => h.crash(), /lock stuck/);
+    assert.equal(h.hitWin.calls.filter(([name]) => name === "reload").length, 1, "the reload does not depend on the lock release");
+  });
+
+  it("leaves stale owners and shutdown alone", () => {
     const h = setup();
     h.drag();
     h.crash(makeWindow());
@@ -3006,20 +3116,15 @@ describe("Windows input renderer loss during a drag (#997)", () => {
     const closing = setup({ quitting: true });
     closing.crash();
     assert.deepStrictEqual(closing.hitWin.calls, []);
-    h.context.syncHitWin = () => { throw new Error("unavailable"); };
-    h.crash();
-    assert.equal(h.runtime.isDragLocked(), false);
-    assert.ok(h.hitWin.calls.some(([name]) => name === "reload"));
   });
 
-  it("does not move or persist a stationary press", () => {
+  it("treats a stationary press like a normal release that never moved", () => {
     const h = setup();
     const before = h.runtime.getPetWindowBounds();
     h.runtime.setDragLocked(true);
     h.runtime.beginDragSnapshot();
     h.crash();
-    assert.deepStrictEqual(h.runtime.getPetWindowBounds(), before);
-    assert.ok(!h.calls.includes("save"));
+    assert.deepStrictEqual(h.runtime.getPetWindowBounds(), before, "no movement");
   });
 
   it("does not re-place the pet on an ordinary crash, in Mini mode or off Windows", () => {
@@ -3029,8 +3134,60 @@ describe("Windows input renderer loss during a drag (#997)", () => {
       const before = h.runtime.getPetWindowBounds();
       h.crash();
       assert.deepStrictEqual(h.runtime.getPetWindowBounds(), before);
-      assert.deepStrictEqual(h.calls, []);
+      assert.ok(!h.calls.includes("save") && !h.calls.includes("fall"), "no clamp or fall");
+      assert.deepEqual(h.calls.filter((c) => c === "end-drag-reaction"), options.mini ? ["end-drag-reaction"] : []);
       assert.ok(h.hitWin.calls.some(([name]) => name === "reload"));
+    }
+  });
+
+  it("the watchdog release and the crash recovery never finish the gesture twice (#1481)", () => {
+    const { createWinDragWatchdog } = require("../src/win-drag-watchdog");
+    for (const order of ["watchdog first", "crash first"]) {
+      const timers = [];
+      let buttonDown = true;
+      let clock = 0;
+      let watchdog;
+      const h = setup({ onStrandedDragLockReleased: (dragId, { finishGesture }) => {
+        // The real hook from main.js: disarm, tell the hit window, and for the
+        // watchdog's release arm main's own finish (fired by the test), bound
+        // to the press that held the lock.
+        watchdog.disarm();
+        if (finishGesture) {
+          const holderPress = ipc.currentDragLockHolderPress();
+          timers.push(() => ipc.finishDragGestureOnBehalf(dragId, holderPress));
+        }
+      } });
+      const ipc = h.context.petInteractionIpc;
+      watchdog = createWinDragWatchdog({
+        isWin: true,
+        now: () => clock,
+        bindings: { getSystemMetrics: () => 0, getAsyncKeyState: () => (buttonDown ? -32768 : 0) },
+        onStrandedRelease: (dragId) => { h.runtime.releaseStrandedDragLock(dragId, { finishGesture: true }); },
+      });
+      h.context.dragWatchdog = watchdog;
+      h.drag();
+      watchdog.onDragStart({ dragId: 7, pointerType: "mouse" });
+      assert.equal(watchdog.isArmed(), true, `${order}: the watchdog armed`);
+      buttonDown = false;
+      // Two up reads graceMs apart: the watchdog's stranded-release condition.
+      assert.equal(watchdog.tick(), false, `${order}: the first up read starts the grace window`);
+      clock += 150;
+
+      if (order === "watchdog first") {
+        assert.equal(watchdog.tick(), true, `${order}: the watchdog released the lock`);
+        assert.equal(h.runtime.isDragLocked(), false, `${order}: the watchdog freed the lock`);
+        h.crash();
+      } else {
+        h.crash();
+        assert.equal(h.runtime.isDragLocked(), false, `${order}: the crash freed the lock`);
+        assert.equal(watchdog.tick(), false, `${order}: the crash disarmed the watchdog`);
+      }
+      timers.forEach((fire) => fire());
+
+      assert.equal(h.calls.filter((c) => c === "save").length, 1, `${order}: one final clamp`);
+      assert.equal(h.calls.filter((c) => c === "fall").length, 1, `${order}: one fall`);
+      assert.equal(h.runtime.isDragLocked(), false, `${order}: the lock is free`);
+      assert.equal(h.hitWin.calls.filter(([name]) => name === "reload").length, 1, `${order}: one reload`);
     }
   });
 });
@@ -4866,6 +5023,29 @@ describe("stranded drag-lock release (#997 / #998)", () => {
     harness.runtime.setDragLocked(true);
     harness.runtime.releaseStrandedDragLock();
     assert.deepStrictEqual(received, [41, undefined]);
+  });
+
+  it("only a release that opts in finishes the gesture: user-invoked releases never do", () => {
+    const received = [];
+    const harness = createRuntime({
+      onStrandedDragLockReleased: (dragId, options) => received.push([dragId, { ...options }]),
+    });
+    for (const userInvoked of [
+      () => harness.runtime.bringPetToPrimaryDisplay(),
+      () => harness.runtime.setPetHidden(true),
+      () => harness.runtime.releaseStrandedDragLock(41),
+    ]) {
+      harness.runtime.setDragLocked(true);
+      userInvoked();
+    }
+    harness.runtime.setDragLocked(true);
+    harness.runtime.releaseStrandedDragLock(42, { finishGesture: true, documentReplaced: true });
+    assert.deepStrictEqual(received.slice(0, 3).map(([, options]) => options), [
+      { finishGesture: false, documentReplaced: false },
+      { finishGesture: false, documentReplaced: false },
+      { finishGesture: false, documentReplaced: false },
+    ]);
+    assert.deepStrictEqual(received[3], [42, { finishGesture: true, documentReplaced: true }]);
   });
 
   it("a drag that returns to its start point still followed the cursor and counts as motion (#1469)", () => {

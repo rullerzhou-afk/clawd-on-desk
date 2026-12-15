@@ -2570,11 +2570,22 @@ function createPetWindowRuntime(options = {}) {
   // before moving or resyncing. Collateral for a genuinely live drag is
   // bounded: dragMove() no-ops until the gesture's own pointerup completes the
   // handshake (drag-lock(false) is idempotent).
-  function releaseStrandedDragLock(dragId) {
+  //
+  // The watchdog's release and the hit-window reload recovery pass
+  // finishGesture: they release a drag that was really lost mid-air, so the
+  // gesture has to be finished (clamped, saved and dropped). The user-invoked
+  // entries move or hide the pet on purpose; a drop from where the user just
+  // placed it would undo their choice, so they only free the lock and let a
+  // live hit window unwind its own gesture.
+  //
+  // documentReplaced: the hit window's document was replaced, so the drag
+  // may have continued in the new one. Main then releases by drag id only; an
+  // id-less release would stop whatever drag the new document is running.
+  function releaseStrandedDragLock(dragId, { finishGesture = false, documentReplaced = false } = {}) {
     if (!dragLocked) return false;
     setDragLocked(false);
     clearDragSnapshot();
-    if (typeof onStrandedDragLockReleased === "function") onStrandedDragLockReleased(dragId);
+    if (typeof onStrandedDragLockReleased === "function") onStrandedDragLockReleased(dragId, { finishGesture, documentReplaced });
     return true;
   }
 

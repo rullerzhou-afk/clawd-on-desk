@@ -126,6 +126,115 @@ function registerPetInteractionIpc(options = {}) {
   // All fall entry points share this end handler.
   setGravityFallEndHandler(finishGravityFall);
 
+  // The pet stays in its drag pose until the gesture's fall ends. When there
+  // is no fall to wait for (gravity off, or nothing to drop), the pose ends
+  // here and now. Only for a gesture the hit window cannot end itself: its
+  // own end-drag-reaction arrives over IPC and ends the pose normally.
+  function endDragPoseAfterGesture() {
+    if (isGravityFalling()) {
+      dragReactionEndHeld = true;
+      return;
+    }
+    sendToRenderer("end-drag-reaction");
+  }
+
+  // The hit window's stop path closes its gesture with drag-lock(false, dragId)
+  // just before drag-end. The id names the gesture it closed, so main can
+  // finish a gesture the hit window cannot, without finishing it twice.
+  let hitWindowClosedDragId = null;
+  // The press on whose behalf main finished a gesture, or NO_PRESS. The hit
+  // window's drag-end for that same press is its late answer and must not
+  // finish the gesture again; that drag-end resets this to NO_PRESS, so the
+  // marker cannot swallow a later drag-end that has no press of its own. No
+  // drag-end comes when the hit window crashes or its document is replaced,
+  // so the marker is compared against the press that last took the lock
+  // rather than cleared. NO_PRESS marks that main finished nothing yet; null
+  // means no press had taken the lock yet.
+  const NO_PRESS = Symbol("no press");
+  let finishedByMainPress = NO_PRESS;
+  function hitWindowClosedDrag(dragId) {
+    return hitWindowClosedDragId != null && hitWindowClosedDragId === dragId;
+  }
+  // Counts the presses that took the drag lock, and remembers the count of the
+  // press that last took it. Not cleared on release: after the release it still
+  // names the press whose gesture a late drag-end or stranded release is about.
+  // Main finishes a stranded gesture on behalf of that press only; a press
+  // that arrived since (a new document after a reload) owns its own gesture,
+  // which main must not finish.
+  let dragLockPresses = 0;
+  let dragLockHolderPress = null;
+  // The drag id the holding press sent with its drag-lock(true). A stranded
+  // gesture is released by this id, so the hit window never stops a newer
+  // drag that happens to be running when the release arrives.
+  let dragLockHolderDragId = null;
+  function currentDragLockHolderPress() {
+    return dragLockHolderPress;
+  }
+  function currentDragLockDragId() {
+    return dragLockHolderDragId;
+  }
+
+  // The body of drag-end: final clamp, save, resync, refresh the pose and
+  // start the fall (a drop unless the hit window released on pointerup).
+  function finishDragGesture(intentional) {
+    if (isMiniMode() || isMiniTransitioning()) return;
+    if (!getDisableMiniMode()) checkMiniModeSnap();
+    if (isMiniMode() || isMiniTransitioning()) return;
+    if (!hasPetWindow()) return;
+    const virtualBounds = getPetWindowBounds();
+    const size = getEffectiveCurrentPixelSize();
+    const clamped = computeDragEndBounds(virtualBounds, size);
+    if (clamped) {
+      applyPetWindowBounds(clamped);
+      flushRuntimeStateToPrefs();
+    }
+    reassertWinTopmost();
+    scheduleHwndRecovery();
+    syncHitWin();
+    syncDisplayedVisualGeometry();
+    repositionFloatingBubbles();
+    refreshIdleVisualAfterDrag();
+    // Gravity on: a pet released in mid-air drops to the floor.
+    startGravityFall(finishGravityFall, intentional === true);
+  }
+
+  // The cleanup every drag end runs, whether or not the pet was clamped.
+  function releaseDragAfterGesture() {
+    options.onDragWatchdogEnd?.();
+    setDragLocked(false);
+    clearDragSnapshot();
+    // Normally the preceding drag-lock(false) already re-ran the dodge, but
+    // drag-end also releases the lock defensively — mirror the re-run so a
+    // drag-end without a paired drag-lock(false) can't strand the deferred
+    // click-through write.
+    syncImeEditingPetDodge();
+  }
+
+  // A gesture the hit window cannot finish itself (it is stalled, or its
+  // document was replaced mid-drag): main finishes it the way drag-end(false)
+  // does, then ends the drag pose itself, after the fall if there is one.
+  // Returns false when the hit window has already closed this drag, when
+  // another press holds the lock since main asked (onlyIfHolderPress), or when
+  // main has already finished this press.
+  function finishDragGestureOnBehalf(dragId, onlyIfHolderPress) {
+    if (hitWindowClosedDrag(dragId)) return false;
+    if (onlyIfHolderPress != null && onlyIfHolderPress !== dragLockHolderPress) return false;
+    // Already finished for this press: a second call (a stale fallback timer)
+    // would clamp, save and drop a second time.
+    if (finishedByMainPress === dragLockHolderPress) return false;
+    finishedByMainPress = dragLockHolderPress;
+    try {
+      finishDragGesture(false);
+    } finally {
+      // Runs even if the finish threw part-way, or the drag pose could stay
+      // for good. While the pet falls it waits for the landing, so it never
+      // cuts a fall short.
+      endDragPoseAfterGesture();
+      releaseDragAfterGesture();
+    }
+    return true;
+  }
+
   function on(channel, listener) {
     ipcMain.on(channel, listener);
     disposers.push(() => ipcMain.removeListener(channel, listener));
@@ -183,6 +292,9 @@ function registerPetInteractionIpc(options = {}) {
     const safeDragId = Number.isFinite(dragId) ? dragId : null;
     setDragLocked(!!locked, releaseDelta);
     if (locked) {
+      dragLockPresses += 1;
+      dragLockHolderPress = dragLockPresses;
+      dragLockHolderDragId = safeDragId;
       options.onDragWatchdogStart?.({ dragId: safeDragId, pointerType });
       options.onDragLockAcquired?.();
       setMouseOverPet(true);
@@ -194,13 +306,16 @@ function registerPetInteractionIpc(options = {}) {
       }
       beginDragSnapshot();
     } else {
+      hitWindowClosedDragId = safeDragId;
       options.onDragWatchdogEnd?.();
       clearDragSnapshot();
       syncHitWin();
       syncDisplayedVisualGeometry();
       syncImeEditingPetDodge();
-      // A click on a falling pet sends no drag-end: let it fall again.
-      endGravityPress();
+      // A click on a falling pet sends no drag-end: let it fall again. Not for
+      // a gesture main already finished: that pet has dropped, and this late
+      // release would start a second fall.
+      if (dragLockHolderPress !== finishedByMainPress) endGravityPress();
     }
   });
 
@@ -209,13 +324,7 @@ function registerPetInteractionIpc(options = {}) {
     if (requestDragReaction) requestDragReaction(normalized);
     else sendToRenderer("start-drag-reaction", normalized);
   });
-  on("end-drag-reaction", () => {
-    if (isGravityFalling()) {
-      dragReactionEndHeld = true;
-      return;
-    }
-    sendToRenderer("end-drag-reaction");
-  });
+  on("end-drag-reaction", () => endDragPoseAfterGesture());
   on("play-click-reaction", (_event, svg, duration) => {
     if (requestClickReaction) requestClickReaction(svg, duration);
     else sendToRenderer("play-click-reaction", svg, duration);
@@ -226,36 +335,15 @@ function registerPetInteractionIpc(options = {}) {
   // false, so they drop the pet instead of throwing it.
   on("drag-end", (_event, intentional) => {
     try {
-      if (!isMiniMode() && !isMiniTransitioning()) {
-        if (!getDisableMiniMode()) checkMiniModeSnap();
-        if (isMiniMode() || isMiniTransitioning()) return;
-        if (hasPetWindow()) {
-          const virtualBounds = getPetWindowBounds();
-          const size = getEffectiveCurrentPixelSize();
-          const clamped = computeDragEndBounds(virtualBounds, size);
-          if (clamped) {
-            applyPetWindowBounds(clamped);
-            flushRuntimeStateToPrefs();
-          }
-          reassertWinTopmost();
-          scheduleHwndRecovery();
-          syncHitWin();
-          syncDisplayedVisualGeometry();
-          repositionFloatingBubbles();
-          refreshIdleVisualAfterDrag();
-          // Gravity on: a pet released in mid-air drops to the floor.
-          startGravityFall(finishGravityFall, intentional === true);
-        }
+      if (dragLockHolderPress !== finishedByMainPress) {
+        finishDragGesture(intentional);
+      } else {
+        // This drag-end is the late answer to main's own finish. The marker
+        // has done its job; kept, it would swallow a later unpaired drag-end.
+        finishedByMainPress = NO_PRESS;
       }
     } finally {
-      options.onDragWatchdogEnd?.();
-      setDragLocked(false);
-      clearDragSnapshot();
-      // Normally the preceding drag-lock(false) already re-ran the dodge, but
-      // this handler also releases the lock defensively — mirror the re-run so
-      // a drag-end without a paired drag-lock(false) can't strand the deferred
-      // click-through write.
-      syncImeEditingPetDodge();
+      releaseDragAfterGesture();
     }
   });
 
@@ -323,6 +411,13 @@ function registerPetInteractionIpc(options = {}) {
   });
 
   return {
+    // Ends the gesture for the hit window when it cannot (stalled, or its
+    // document was replaced mid-drag), and ends the drag pose after the fall.
+    finishDragGestureOnBehalf,
+    currentDragLockHolderPress,
+    currentDragLockDragId,
+    // Returned for tests only.
+    hitWindowClosedDrag,
     dispose() {
       while (disposers.length) {
         const dispose = disposers.pop();

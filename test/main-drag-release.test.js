@@ -7,43 +7,328 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { registerPetInteractionIpc } = require("../src/pet-interaction-ipc");
 
-test("Windows forced release ends the visible drag without an input renderer reply", () => {
+// Runs the real onStrandedDragLockReleased hook body from main.js (plus the
+// finishStrandedDragGesture helper it uses) with the given globals; returns
+// the captured callback. The context object itself becomes the VM global, so
+// the test can read back what the hook assigns (idlePaused, mouseOverPet).
+function loadStrandedRelease(context) {
   const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
-  const release = main.slice(main.indexOf("onStrandedDragLockReleased:"), main.indexOf("  screen,", main.indexOf("onStrandedDragLockReleased:")));
-  const start = main.slice(main.indexOf("function requestDragReaction("), main.indexOf("function requestClickReaction("));
-  const events = [];
+  const from = main.indexOf("const STRANDED_DRAG_FINISH_GRACE_MS");
+  const to = main.indexOf("  screen,", from);
+  assert.ok(from >= 0 && to > from);
+  let captured = null;
+  context.createPetWindowRuntime = (options) => { captured = options; return {}; };
+  context.__petInteractionIpc = context.petInteractionIpc;
+  // Main's render window is alive and the app is not quitting unless a test
+  // says otherwise.
+  if (!("win" in context)) context.win = { isDestroyed: () => false };
+  if (!("isQuitting" in context)) context.isQuitting = false;
+  vm.runInNewContext(main.slice(from, to) + "\n});\npetInteractionIpc = __petInteractionIpc;", context);
+  assert.equal(typeof captured.onStrandedDragLockReleased, "function");
+  return captured.onStrandedDragLockReleased;
+}
+
+// A minimal real pet-interaction IPC layer: the hook's fallback runs through
+// its finishDragGestureOnBehalf, so the drag-id guard and the pose ending are
+// the real ones.
+function createInteraction(events) {
+  const noop = () => {};
+  const listeners = new Map();
+  let falling = false;
   let locked = false;
+  const fallIntentionals = [];
+  const ipc = registerPetInteractionIpc({
+    ipcMain: { on: (c, l) => listeners.set(c, l), handle: noop, removeListener: noop, removeHandler: noop },
+    showContextMenu: noop, moveWindowForDrag: noop, setIdlePaused: noop, setLowPowerIdlePaused: noop,
+    isMiniTransitioning: () => false, getCurrentState: () => "idle", getCurrentSvg: () => "idle.svg",
+    sendToRenderer: (channel) => events.push([channel]),
+    recoverVisiblePetAfterRendererLoad: noop, settleVisual: noop,
+    setDragLocked: (value) => { locked = value; }, setMouseOverPet: noop, cancelRoam: noop,
+    beginDragSnapshot: noop, clearDragSnapshot: noop,
+    syncHitWin: noop, isMiniMode: () => false, checkMiniModeSnap: noop, hasPetWindow: () => true,
+    getPetWindowBounds: () => ({ x: 10, y: 20, width: 100, height: 100 }),
+    getCurrentPixelSize: () => ({ width: 100, height: 100 }),
+    computeDragEndBounds: (bounds) => bounds,
+    applyPetWindowBounds: noop,
+    flushRuntimeStateToPrefs: () => events.push(["save"]),
+    reassertWinTopmost: noop, scheduleHwndRecovery: noop, repositionFloatingBubbles: noop,
+    exitMiniMode: noop, getFocusableLocalHudSessionIds: () => [],
+    focusLog: noop, showDashboard: noop, focusSession: noop, revealSessionHud: noop,
+    statPath: async () => ({}), openTerminalAt: async () => ({ ok: true }),
+    startGravityFall: (_onEnd, intentional) => { falling = true; fallIntentionals.push(intentional); events.push(["fall"]); return true; },
+    isGravityFalling: () => falling,
+  });
+  return {
+    ipc,
+    land: () => { falling = false; },
+    isLocked: () => locked,
+    fallIntentionals,
+    // A press in the hit window takes main's drag lock with its drag id.
+    press: (dragId) => { listeners.get("drag-lock")(null, true, "mouse", dragId); },
+    // The hit window's own stop path: drag-lock(false, dragId) then drag-end.
+    hitWindowStops: (dragId) => {
+      listeners.get("drag-lock")(null, false, undefined, dragId);
+      listeners.get("drag-end")(null, false);
+    },
+  };
+}
+
+test("Windows forced release lets the input window end the drag first, then main does", () => {
+  const events = [];
+  const timers = [];
+  const interaction = createInteraction(events);
+  const release = loadStrandedRelease({
+    isWin: true,
+    setTimeout: (cb, ms) => { timers.push({ cb, ms }); },
+    clearTimeout() {},
+    safeConsoleError: (...args) => events.push(["error", ...args]),
+    petInteractionIpc: interaction.ipc,
+    dragWatchdog: { disarm() {} },
+    sendToHitWin: (channel, dragId) => events.push([channel, dragId]),
+    sendRawToRenderer: (channel) => events.push([channel]),
+  });
+  release(41, { finishGesture: true });
+  // The input window is told to end the drag itself; the pose is not ended here.
+  assert.deepStrictEqual(events, [["force-drag-release", 41]], "no immediate end-drag-reaction");
+  assert.equal(timers.length, 1, "one fallback is armed");
+  assert.ok(timers[0].ms >= 50 && timers[0].ms <= 250, "a short window for a live window to answer");
+
+  // The hit window does not answer: main finishes the gesture itself.
+  timers[0].cb();
+  assert.deepStrictEqual(events.slice(1), [["save"], ["fall"]], "clamp, save and drop, once");
+});
+
+test("a live input window's reply wins the race and main does not finish the gesture again", () => {
+  const events = [];
+  const timers = [];
+  const interaction = createInteraction(events);
+  const release = loadStrandedRelease({
+    isWin: true,
+    setTimeout: (cb, ms) => { timers.push({ cb, ms }); },
+    clearTimeout() {},
+    safeConsoleError: (...args) => events.push(["error", ...args]),
+    petInteractionIpc: interaction.ipc,
+    dragWatchdog: { disarm() {} },
+    sendToHitWin: (channel, dragId) => events.push([channel, dragId]),
+  });
+  release(41, { finishGesture: true });
+  // The live window answers the forced release through its normal stop path.
+  interaction.hitWindowStops(41);
+  const afterReply = events.length;
+  timers[0].cb();
+  assert.deepStrictEqual(events.slice(afterReply), [], "no second clamp, fall or pose end");
+});
+
+// The real hook with the flags it resets, a fake timer queue and a recording
+// watchdog, bound to a real pet-interaction IPC layer.
+function hookFor(events) {
+  const timers = [];
+  const cleared = [];
+  const errors = [];
+  const disarms = [];
+  const interaction = createInteraction(events);
   const context = {
     isWin: true,
-    dragWatchdog: { disarm() {} },
-    petWindowRuntime: { isDragLocked: () => locked },
-    sendRawToRenderer: channel => events.push(channel),
-    sendToHitWin: channel => events.push(channel),
-    resolveDragReactionFile: () => "drag.svg",
-    displayedVisualProjection: { getSnapshot: () => ({ requested: { source: "reaction", file: "drag.svg" } }) },
+    idlePaused: true,
+    mouseOverPet: true,
+    setTimeout: (cb) => { timers.push(cb); return timers.length; },
+    clearTimeout: (handle) => { cleared.push(handle); },
+    safeConsoleError: (...args) => errors.push(args),
+    petInteractionIpc: interaction.ipc,
+    dragWatchdog: { disarm: () => { disarms.push(1); } },
+    sendToHitWin: (channel, dragId) => events.push([channel, dragId]),
+    sendRawToRenderer() {},
   };
-  vm.runInNewContext("const config = {" + release + "};" + start
-    + "; config.onStrandedDragLockReleased(); requestDragReaction('left');", context);
-  assert.deepEqual(events, ["end-drag-reaction", "force-drag-release"]);
-  locked = true;
-  context.requestDragReaction("right");
-  assert.equal(events.at(-1), "start-drag-reaction");
+  const release = loadStrandedRelease(context);
+  return { release, timers, cleared, errors, disarms, interaction, context };
+}
+
+test("a press that takes the lock before the fallback fires keeps its own gesture", () => {
+  const events = [];
+  const h = hookFor(events);
+  h.interaction.press(41);
+  h.release(41, { finishGesture: true });
+  // The watchdog's release freed main's lock; a new press takes it before
+  // the 80 ms are up.
+  h.interaction.press(42);
+  h.timers[0]();
+  assert.deepStrictEqual(events, [["force-drag-release", 41]], "the fallback finishes nothing for the newer press");
+  assert.equal(h.interaction.isLocked(), true, "the newer press still holds the lock");
+  h.interaction.hitWindowStops(42);
+  assert.deepStrictEqual(events.slice(1), [["save"], ["fall"]], "the newer gesture ends on its own");
+});
+
+test("a new stranded release cancels the fallback still pending for the gesture before it", () => {
+  const events = [];
+  const h = hookFor(events);
+  h.interaction.press(41);
+  h.release(41, { finishGesture: true });
+  h.interaction.hitWindowStops(41);
+  // The next press is stranded as well: its fallback replaces the old one.
+  h.interaction.press(42);
+  h.release(42, { finishGesture: true });
+  assert.deepStrictEqual(h.cleared, [1], "the pending fallback of the first gesture is cancelled");
+  h.timers[1]();
+  assert.deepStrictEqual(events.slice(4), [["save"], ["fall"]], "only the second gesture is finished by main");
+});
+
+test("a throw inside the fallback timer is logged and never escapes", () => {
+  const events = [];
+  const h = hookFor(events);
+  h.interaction.press(41);
+  h.release(41, { finishGesture: true });
+  h.interaction.ipc.finishDragGestureOnBehalf = () => { throw new Error("boom"); };
+  assert.doesNotThrow(() => h.timers[0]());
+  assert.equal(h.errors.length, 1, "the error is logged once");
+  assert.match(String(h.errors[0][1]), /boom/);
+});
+
+test("every stranded release disarms the watchdog", () => {
+  for (const options of [undefined, { finishGesture: true }, { finishGesture: false }]) {
+    const h = hookFor([]);
+    h.release(41, options);
+    assert.equal(h.disarms.length, 1, String(options && options.finishGesture));
+  }
+});
+
+test("a finish on behalf drops the pet, it never throws it", () => {
+  const h = hookFor([]);
+  h.interaction.press(41);
+  h.release(41, { finishGesture: true });
+  h.timers[0]();
+  assert.deepStrictEqual(h.interaction.fallIntentionals, [false]);
+});
+
+test("the fallback does nothing once the app is quitting or the pet window is gone", () => {
+  for (const gone of [
+    (c) => { c.isQuitting = true; },
+    (c) => { c.win = null; },
+    (c) => { c.win = { isDestroyed: () => true }; },
+  ]) {
+    const events = [];
+    const h = hookFor(events);
+    h.context.win = { isDestroyed: () => false };
+    h.context.isQuitting = false;
+    h.interaction.press(41);
+    h.release(41, { finishGesture: true });
+    gone(h.context);
+    h.timers[0]();
+    assert.deepStrictEqual(events, [["force-drag-release", 41]], "nothing is finished for a closing app");
+  }
+});
+
+test("quitting cancels a pending fallback timer", () => {
+  const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
+  const from = main.indexOf('app.on("before-quit", (event) => {\n    quotaNotificationIpc.dispose();');
+  const to = main.indexOf("    if (quitCleanupStarted) return;", from);
+  assert.ok(from >= 0 && to > from);
+  const cleared = [];
+  const context = {
+    app: { on: (_event, handler) => { context.__quit = handler; } },
+    quotaNotificationIpc: { dispose() {} },
+    companionPets: null,
+    isQuitting: false,
+    appQuitDrainReady: true,
+    strandedDragFinishTimer: 7,
+    clearTimeout: (handle) => { cleared.push(handle); },
+  };
+  vm.runInNewContext(main.slice(from, to) + "\n  });", context);
+  context.__quit({ preventDefault() {} });
+  assert.deepStrictEqual(cleared, [7], "the timer is cancelled on quit");
+  assert.equal(context.strandedDragFinishTimer, null);
+  assert.equal(context.isQuitting, true);
+});
+
+test("a stranded release clears the idle-pause and mouse-over flags", () => {
+  for (const finishGesture of [true, false]) {
+    const h = hookFor([]);
+    h.release(41, { finishGesture });
+    assert.equal(h.context.idlePaused, false, "idlePaused");
+    assert.equal(h.context.mouseOverPet, false, "mouseOverPet");
+  }
 });
 
 test("the stranded release hook passes the drag id to the hit window", () => {
   // The renderer compares this id with its active drag: a release without it
   // could stop a drag that a reloaded document started after the old one.
-  const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
-  const release = main.slice(main.indexOf("onStrandedDragLockReleased:"), main.indexOf("  screen,", main.indexOf("onStrandedDragLockReleased:")));
   const events = [];
-  const context = {
+  const interaction = createInteraction(events);
+  const release = loadStrandedRelease({
     isWin: true,
+    setTimeout() {}, clearTimeout() {},
+    safeConsoleError() {},
+    petInteractionIpc: interaction.ipc,
     dragWatchdog: { disarm() {} },
-    sendRawToRenderer: (channel) => events.push([channel]),
     sendToHitWin: (channel, dragId) => events.push([channel, dragId]),
-  };
-  vm.runInNewContext("const config = {" + release + "}; config.onStrandedDragLockReleased(41);", context);
-  assert.deepStrictEqual(events, [["end-drag-reaction"], ["force-drag-release", 41]]);
+    sendRawToRenderer: (channel) => events.push([channel]),
+  });
+  release(41);
+  // A user-invoked release ends the pose itself on Windows: no live input
+  // window holds it, and nothing else will end it.
+  assert.deepStrictEqual(events, [["force-drag-release", 41], ["end-drag-reaction"]]);
+});
+
+test("off Windows a user-invoked release leaves the pose to the renderer's own resume", () => {
+  const events = [];
+  const interaction = createInteraction(events);
+  const release = loadStrandedRelease({
+    isWin: false,
+    setTimeout() {}, clearTimeout() {},
+    safeConsoleError() {},
+    petInteractionIpc: interaction.ipc,
+    dragWatchdog: { disarm() {} },
+    sendToHitWin: (channel, dragId) => events.push([channel, dragId]),
+    sendRawToRenderer: (channel) => events.push([channel]),
+  });
+  release(41);
+  assert.deepStrictEqual(events, [["force-drag-release", 41]]);
+});
+
+test("after the document was replaced the hit window gets only a release by the old drag's id", () => {
+  // An id-less release stops whatever drag the new document is running, so
+  // without a usable id main keeps the hit window out of it and finishes the
+  // gesture itself.
+  for (const [dragId, sent] of [[41, [["force-drag-release", 41]]], [null, []], [undefined, []], ["41", []]]) {
+    const events = [];
+    const timers = [];
+    const interaction = createInteraction(events);
+    const release = loadStrandedRelease({
+      isWin: true,
+      setTimeout: (cb) => { timers.push({ cb }); },
+      clearTimeout() {},
+      safeConsoleError() {},
+      petInteractionIpc: interaction.ipc,
+      dragWatchdog: { disarm() {} },
+      sendToHitWin: (channel, id) => events.push([channel, id]),
+      sendRawToRenderer() {},
+    });
+    release(dragId, { finishGesture: true, documentReplaced: true });
+    assert.deepStrictEqual(events, sent, String(dragId));
+    assert.equal(timers.length, 1, "main still finishes the gesture itself");
+    timers[0].cb();
+    assert.deepStrictEqual(events.slice(sent.length), [["save"], ["fall"]], "finished once, by main");
+  }
+});
+
+test("a user-invoked stranded release only frees the lock and never finishes the gesture", () => {
+  // Bring to primary display, send to display and hide place the pet on
+  // purpose; a clamp and drop from there would undo the user's choice.
+  const events = [];
+  const timers = [];
+  const interaction = createInteraction(events);
+  const release = loadStrandedRelease({
+    isWin: true,
+    setTimeout: (cb, ms) => { timers.push({ cb, ms }); },
+    clearTimeout() {},
+    safeConsoleError: (...args) => events.push(["error", ...args]),
+    petInteractionIpc: interaction.ipc,
+    dragWatchdog: { disarm() {} },
+    sendToHitWin: (channel, dragId) => events.push([channel, dragId]),
+    sendRawToRenderer: (channel) => events.push([channel]),
+  });
+  release(41);
+  assert.deepStrictEqual(timers, [], "no fallback finish is armed");
+  assert.deepStrictEqual(events, [["force-drag-release", 41], ["end-drag-reaction"]], "a live window may still unwind its own gesture");
 });
 
 test("the watchdog's stranded release hands the drag id to the lock owner", () => {
@@ -58,12 +343,15 @@ test("the watchdog's stranded release hands the drag id to the lock owner", () =
     safeConsoleError: () => {},
     createWinDragWatchdog: (options) => options,
     petWindowRuntime: {
-      releaseStrandedDragLock: (dragId) => { applied.push(dragId); return true; },
+      releaseStrandedDragLock: (dragId, options) => { applied.push([dragId, options]); return true; },
       syncHitWin: () => { synced += 1; },
     },
   };
   vm.runInNewContext(main.slice(from, to + 3) + "\ndragWatchdog.onStrandedRelease(41);", context);
-  assert.deepStrictEqual(applied, [41]);
+  assert.equal(applied.length, 1);
+  assert.equal(applied[0][0], 41);
+  // The options object comes from another realm; compare its own properties.
+  assert.deepStrictEqual({ ...applied[0][1] }, { finishGesture: true }, "a stranded drag is finished, not just released");
   assert.equal(synced, 1);
 });
 
@@ -130,6 +418,75 @@ function heldPoseHarness() {
   vm.runInNewContext(main.slice(from, to), ctx);
   return { ctx, requests, projection, current, send: (...args) => ctx.sendToRenderer("state-change", ...args) };
 }
+
+// The real onRenderProcessGone handler from main.js, run on a fake context.
+function loadCrashRecovery(overrides = {}) {
+  const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
+  const match = main.match(/onRenderProcessGone: (\(details, ownedHitWin\) => \{[^]*?\n    \}),/);
+  assert.ok(match, "the crash handler must be found in main.js");
+  const calls = [];
+  const hitWin = {};
+  const context = {
+    isQuitting: false,
+    hitWin,
+    isWin: true,
+    idlePaused: true,
+    mouseOverPet: true,
+    safeConsoleError: (...args) => calls.push(["error", ...args]),
+    dragWatchdog: { disarm: () => calls.push(["disarm"]) },
+    _mini: { getMiniMode: () => false, getMiniTransitioning: () => false },
+    sendToRenderer: (channel) => calls.push(["sendToRenderer", channel]),
+    petWindowRuntime: {
+      isDragLocked: () => true,
+      setDragLocked: (value) => calls.push(["setDragLocked", value]),
+      clearDragSnapshot: () => calls.push(["clearDragSnapshot"]),
+      reloadWindowWebContents: (win, options) => { calls.push(["reload", win, options]); return true; },
+    },
+    petInteractionIpc: { finishDragGestureOnBehalf: (...args) => { calls.push(["finish", ...args]); return true; } },
+    ...overrides,
+  };
+  vm.runInNewContext("globalThis.__gone = " + match[1] + ";", context);
+  return { gone: context.__gone, calls, context, hitWin };
+}
+
+test("the crash recovery reloads the hit window even when an earlier cleanup step throws", () => {
+  const h = loadCrashRecovery({
+    petWindowRuntime: {
+      isDragLocked: () => true,
+      setDragLocked: () => { throw new Error("lock stuck"); },
+      clearDragSnapshot: () => { throw new Error("snapshot stuck"); },
+      reloadWindowWebContents: (win) => { h.calls.push(["reload", win]); return true; },
+    },
+  });
+  const { gone } = h;
+  // The error itself still reaches main's uncaught-exception handler; the
+  // reload must not depend on the cleanup before it.
+  assert.throws(() => gone({ reason: "crashed" }, h.hitWin), /lock stuck/);
+  assert.equal(h.calls.filter(([name]) => name === "reload").length, 1, "the reload is still attempted");
+  assert.equal(h.calls.find(([name]) => name === "reload")[1], h.hitWin);
+});
+
+test("crash recovery in mini mode, lock held, only ends the pose", () => {
+  for (const mini of [{ getMiniMode: () => true }, { getMiniTransitioning: () => true }]) {
+    const h = loadCrashRecovery({ _mini: { getMiniMode: () => false, getMiniTransitioning: () => false, ...mini } });
+    h.gone({ reason: "crashed" }, h.hitWin);
+    assert.equal(h.calls.filter(([name]) => name === "finish").length, 0, "no finish runs in mini");
+    assert.deepStrictEqual(
+      h.calls.filter(([name]) => name === "sendToRenderer"),
+      [["sendToRenderer", "end-drag-reaction"]],
+      "only the pose ends",
+    );
+    assert.equal(h.calls.filter(([name]) => name === "reload").length, 1);
+  }
+});
+
+test("crash recovery outside mini mode finishes the gesture on behalf and reloads", () => {
+  const h = loadCrashRecovery();
+  h.gone({ reason: "crashed" }, h.hitWin);
+  assert.deepStrictEqual(h.calls.filter(([name]) => name === "finish"), [["finish"]], "called without a drag id");
+  assert.equal(h.calls.filter(([name]) => name === "sendToRenderer").length, 0, "the pose is held while the pet falls");
+  assert.equal(h.calls.filter(([name]) => name === "reload").length, 1);
+});
 
 test("a steady state cannot supersede a pending or visible Windows drag before release", () => {
   const { ctx, requests, projection, current, send } = heldPoseHarness();
