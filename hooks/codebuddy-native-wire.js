@@ -1,7 +1,7 @@
 "use strict";
 
 const { CLAWD_SERVER_HEADER, CLAWD_SERVER_ID } = require("./server-config");
-const path = require("node:path");
+const path = require("path");
 
 // Native interruption protocol is separate from CodeBuddy's HTTP permission
 // hook. Keep this helper pure Node so the deployed command hook can share it.

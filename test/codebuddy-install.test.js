@@ -466,6 +466,7 @@ describe("CodeBuddy hook installer", () => {
     let hook = readJson(settingsPath).hooks.PermissionRequest[0].hooks[0];
     assert.ok(__test.isManagedPermissionUrl(hook.url));
     assert.strictEqual(hook.timeout, 30);
+    // The local endpoint gets the agent header next to the user's own header.
     assert.deepStrictEqual(hook.headers, { "x-keep": "yes", "X-Clawd-Agent-Id": "codebuddy" });
 
     registerCodeBuddyHooks({
@@ -477,7 +478,8 @@ describe("CodeBuddy hook installer", () => {
     hook = readJson(settingsPath).hooks.PermissionRequest[0].hooks[0];
     assert.strictEqual(hook.url, "https://new.example/permission");
     assert.strictEqual(hook.timeout, 30);
-    assert.deepStrictEqual(hook.headers, { "x-keep": "yes", "X-Clawd-Agent-Id": "codebuddy" });
+    // A custom URL should not inherit the managed endpoint's routing header.
+    assert.deepStrictEqual(hook.headers, { "x-keep": "yes" });
   });
 
   it("unregister removes versioned-marker custom URLs but keeps legacy-name foreign URLs", () => {

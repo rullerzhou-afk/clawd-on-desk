@@ -7,10 +7,10 @@ const path = require("path");
 const os = require("os");
 const {
   resolveNodeBin,
+  CLAWD_AGENT_ID_HEADER,
   buildPermissionUrl,
   isManagedPermissionUrl,
   resolveInstallServerPort,
-  CLAWD_AGENT_ID_HEADER,
 } = require("./server-config");
 const {
   readJsonFile,
@@ -26,17 +26,6 @@ const MARKER = "codebuddy-hook.js";
 const DEFAULT_PARENT_DIR = path.join(os.homedir(), ".codebuddy");
 const DEFAULT_CONFIG_PATH = path.join(DEFAULT_PARENT_DIR, "settings.json");
 const CLAWD_PERMISSION_HOOK_NAME = "clawd-on-desk.permission.v1";
-
-function ensureAgentHeader(hook) {
-  const headers = hook.headers && typeof hook.headers === "object" && !Array.isArray(hook.headers)
-    ? hook.headers : {};
-  const lower = CLAWD_AGENT_ID_HEADER.toLowerCase();
-  if (headers[CLAWD_AGENT_ID_HEADER] === "codebuddy"
-    && Object.keys(headers).filter(key => key.toLowerCase() === lower).length === 1) return false;
-  hook.headers = Object.fromEntries(Object.entries(headers).filter(([key]) => key.toLowerCase() !== lower));
-  hook.headers[CLAWD_AGENT_ID_HEADER] = "codebuddy";
-  return true;
-}
 
 // CodeBuddy supported hook events (as of v1.16+)
 const CODEBUDDY_HOOK_EVENTS = [
@@ -94,6 +83,28 @@ function normalizePreservedPermissionUrl(value) {
 function isManagedPermissionHook(hook) {
   if (!hook || hook.type !== "http") return false;
   return hook.name === CLAWD_PERMISSION_HOOK_NAME || isManagedPermissionUrl(hook.url);
+}
+
+// CodeBuddy omits agent_id from HTTP PermissionRequest. Add the routing
+// header only for Clawd endpoints; remove our own header when switching
+// away, without touching headers configured for a custom endpoint.
+function syncAgentHeader(hook, permissionUrl) {
+  const managed = isManagedPermissionUrl(permissionUrl);
+  if (!managed && !isManagedPermissionUrl(hook.url)) return false;
+  const headers = hook.headers && typeof hook.headers === "object" && !Array.isArray(hook.headers)
+    ? hook.headers : {};
+  const lower = CLAWD_AGENT_ID_HEADER.toLowerCase();
+  const keys = Object.keys(headers).filter(key => key.toLowerCase() === lower);
+  if (managed && keys.length === 1 && headers[CLAWD_AGENT_ID_HEADER] === "codebuddy") return false;
+  if (!managed && !keys.some(key => headers[key] === "codebuddy")) return false;
+  const next = { ...headers };
+  for (const key of keys) {
+    if (managed || headers[key] === "codebuddy") delete next[key];
+  }
+  if (managed) next[CLAWD_AGENT_ID_HEADER] = "codebuddy";
+  if (Object.keys(next).length) hook.headers = next;
+  else delete hook.headers;
+  return true;
 }
 
 function findManagedPermissionHook(entries) {
@@ -245,41 +256,21 @@ function registerCodeBuddyHooks(options = {}) {
   }
   const existingPermissionHook = findManagedPermissionHook(settings.hooks[permEvent]);
   const permissionUrl = resolvePermissionUrl(permissionTarget, existingPermissionHook, hookPort);
-  let permFound = false;
-  for (const entry of settings.hooks[permEvent]) {
-    if (!entry || typeof entry !== "object") continue;
-    const innerHooks = entry.hooks;
-    if (Array.isArray(innerHooks)) {
-      for (const h of innerHooks) {
-        if (!h || h.type !== "http") continue;
-        // Only URLs we wrote ourselves are eligible for the in-place port
-        // refresh; foreign endpoints are skipped and we append our own entry.
-        if (!isManagedPermissionHook(h)) continue;
-        permFound = true;
-        if (h.name !== CLAWD_PERMISSION_HOOK_NAME) { h.name = CLAWD_PERMISSION_HOOK_NAME; changed = true; }
-        let refreshed = false;
-        if (h.url !== permissionUrl) { h.url = permissionUrl; refreshed = true; }
-        if (isManagedPermissionUrl(permissionUrl) && ensureAgentHeader(h)) refreshed = true;
-        if (refreshed) { updated++; changed = true; }
-        break;
-      }
+  if (existingPermissionHook) {
+    if (existingPermissionHook.name !== CLAWD_PERMISSION_HOOK_NAME) {
+      existingPermissionHook.name = CLAWD_PERMISSION_HOOK_NAME;
+      changed = true;
     }
-    if (!permFound && entry.type === "http" && isManagedPermissionHook(entry)) {
-      permFound = true;
-      if (entry.name !== CLAWD_PERMISSION_HOOK_NAME) { entry.name = CLAWD_PERMISSION_HOOK_NAME; changed = true; }
-      let refreshed = false;
-      if (entry.url !== permissionUrl) { entry.url = permissionUrl; refreshed = true; }
-      if (isManagedPermissionUrl(permissionUrl) && ensureAgentHeader(entry)) refreshed = true;
-      if (refreshed) { updated++; changed = true; }
+    const headerChanged = syncAgentHeader(existingPermissionHook, permissionUrl);
+    if (existingPermissionHook.url !== permissionUrl || headerChanged) {
+      existingPermissionHook.url = permissionUrl;
+      updated++;
+      changed = true;
     }
-    if (permFound) break;
-  }
-  if (!permFound) {
-    settings.hooks[permEvent].push({
-      matcher: "",
-      hooks: [{ name: CLAWD_PERMISSION_HOOK_NAME, type: "http", url: permissionUrl, timeout: 600,
-        ...(isManagedPermissionUrl(permissionUrl) ? { headers: { [CLAWD_AGENT_ID_HEADER]: "codebuddy" } } : {}) }],
-    });
+  } else {
+    const hook = { name: CLAWD_PERMISSION_HOOK_NAME, type: "http", url: permissionUrl, timeout: 600 };
+    syncAgentHeader(hook, permissionUrl);
+    settings.hooks[permEvent].push({ matcher: "", hooks: [hook] });
     added++;
     changed = true;
   }

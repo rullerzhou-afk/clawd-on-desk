@@ -28,9 +28,6 @@ const { isPassiveNotifyEntry, isNativeQuestionNotify } = require("./passive-noti
 const { DEFAULT_CODEX_PROFILE_ID } = require("./codex-profiles");
 const { isCodexRemoteFallbackSuppressed } = require("./codex-remote-fallback-notice");
 const { validateQuestionAnswers } = require("./agent-question-wire");
-const { nativeAnswersFromIndexed } = require("../hooks/codebuddy-native-wire");
-const { matchesCodebuddySessionIdentity } = require("./session-automation-identity");
-const { processAlive } = require("../hooks/shared-process");
 const { reminderHolds } = require("./permission-reminder");
 const { isPermissionReviewEnabled } = require("./permission-review");
 const { reviewStampAllows } = require("./permission-review-command");
@@ -42,6 +39,9 @@ const {
   normalizeExternalFamilyPermissionIdentity,
   opencodeFamilyBridgeTokensEqual,
 } = require("./opencode-family-permission-identity");
+const { nativeAnswersFromIndexed } = require("../hooks/codebuddy-native-wire");
+const { matchesCodebuddySessionIdentity } = require("./session-automation-identity");
+const { processAlive } = require("../hooks/shared-process");
 const {
   PERMISSION_AUTOMATION_MODE,
   INTERACTION_INTENT,
