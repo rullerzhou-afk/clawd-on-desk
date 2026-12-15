@@ -157,7 +157,7 @@ async function main() {
     for (const groups of Object.values(settings.hooks)) for (const group of groups) for (const hook of group.hooks || [])
       if (hook.type === "command") hook.command = '"' + node + '" -r "' + preload + '" "' + path.join(root, "hooks/codebuddy-hook.js") + '"';
     fs.writeFileSync(settingsFile, JSON.stringify(settings));
-    const env = { ...process.env, CODEBUDDY_CONFIG_DIR: config, CODEBUDDY_REMOTE_CONFIG_DISABLED: "1",
+    const env = { ...process.env, DISABLE_AUTOUPDATER: "1", CODEBUDDY_CONFIG_DIR: config, CODEBUDDY_REMOTE_CONFIG_DISABLED: "1",
       CODEBUDDY_SKIP_BUILTIN_MARKETPLACE: "1", CODEBUDDY_DISABLE_REMOTE_CONTROL: "1", CODEBUDDY_DISABLE_ENTERPRISE_POLICY: "1",
       CODEBUDDY_DISABLE_AUTO_MEMORY: "1", CODEBUDDY_MEMORY_EXTRACTION_DISABLED: "1", CODEBUDDY_CODE_DISABLE_SESSION_SUMMARY: "1" };
     for (const k of ["CLAUDECODE", "ELECTRON_RUN_AS_NODE", "CODEBUDDY_API_KEY", "CODEBUDDY_AUTH_TOKEN",

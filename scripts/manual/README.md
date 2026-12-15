@@ -2,11 +2,12 @@
 
 ## CodeBuddy native interactions
 
-Run the installed CLI against a deterministic loopback model and Clawd's real
-state, HTTP, and permission owners in an isolated workspace:
+Run a private copy of the CLI against a deterministic loopback model and
+Clawd's real state, HTTP, and permission owners in an isolated workspace:
 
 ```bash
-node scripts/manual/codebuddy-native-smoke.js --scenario question --out <fresh-evidence-directory>
+node scripts/manual/codebuddy-native-smoke.js --codebuddy-bin <private-cli-path> \
+  --scenario question --out <fresh-evidence-directory>
 ```
 
 `--scenario` accepts `question`, `plan-allow`, `plan-feedback`, or `trust`.
@@ -15,8 +16,16 @@ controls and capture the question, plan, delivery, and trust-confirmation pages:
 
 ```bash
 ./node_modules/.bin/electron scripts/manual/codebuddy-native-smoke.js \
-  --scenario question --out <fresh-evidence-directory>
+  --codebuddy-bin <private-cli-path> --scenario question --out <fresh-evidence-directory>
 ```
+
+The smoke runners set `DISABLE_AUTOUPDATER=1` in the child environment. An isolated
+configuration directory by itself does not prevent an npm-installed CLI
+from updating the user's installation. Use a separate npm prefix and compare
+the package version before and after the run. Check the actual hook version
+in the worker log. On macOS use a short absolute output path for IDE runs:
+if startup never publishes the bridge, retry in a fresh short directory before
+attributing the failure to the interaction protocol.
 
 Add `--ide-bin <CodeBuddy-app-executable>` for the real IDE. Its native socket
 discovery and tool execution remain production code. The private test profile

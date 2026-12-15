@@ -415,7 +415,7 @@ async function main() {
       "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--session-id", sid,
       "--tools", "AskUserQuestion,ExitPlanMode,Bash,Write", "--model", "custom-local:fixture-model",
       ...(scenario.startsWith("plan") ? ["--permission-mode", "plan"] : []), "Run the isolated Clawd native " + scenario + " smoke."];
-    const env = { ...process.env, USERPROFILE: privateHome, CODEBUDDY_CONFIG_DIR: config, CODEBUDDY_REMOTE_CONFIG_DISABLED: "1",
+    const env = { ...process.env, DISABLE_AUTOUPDATER: "1", USERPROFILE: privateHome, CODEBUDDY_CONFIG_DIR: config, CODEBUDDY_REMOTE_CONFIG_DISABLED: "1",
       CODEBUDDY_SKIP_BUILTIN_MARKETPLACE: "1", CODEBUDDY_DISABLE_REMOTE_CONTROL: "1", CODEBUDDY_DISABLE_ENTERPRISE_POLICY: "1",
       CODEBUDDY_DISABLE_AUTO_MEMORY: "1", CODEBUDDY_MEMORY_EXTRACTION_DISABLED: "1", CODEBUDDY_CODE_DISABLE_SESSION_SUMMARY: "1" };
     for (const key of ["CLAUDECODE", "ELECTRON_RUN_AS_NODE", "CODEBUDDY_API_KEY", "CODEBUDDY_AUTH_TOKEN", "WORKBUDDY_CONFIG_DIR", "CLAWD_REMOTE", "CLAWD_SSH_REMOTE"]) delete env[key];
