@@ -4856,6 +4856,50 @@ describe("stranded drag-lock release (#997 / #998)", () => {
     assert.deepStrictEqual(released, ["hook", "hook"], "normal drag end must not fire it");
   });
 
+  it("releaseStrandedDragLock passes the drag id through to the release hook", () => {
+    const received = [];
+    const harness = createRuntime({
+      onStrandedDragLockReleased: (dragId) => received.push(dragId),
+    });
+    harness.runtime.setDragLocked(true);
+    harness.runtime.releaseStrandedDragLock(41);
+    harness.runtime.setDragLocked(true);
+    harness.runtime.releaseStrandedDragLock();
+    assert.deepStrictEqual(received, [41, undefined]);
+  });
+
+  it("a drag that returns to its start point still followed the cursor and counts as motion (#1469)", () => {
+    const cursor = { x: 130, y: 100 };
+    const { runtime } = createRuntime({ cursor: () => ({ ...cursor }) });
+    runtime.setDragLocked(true);
+    runtime.beginDragSnapshot();
+    const start = runtime.getPetWindowBounds();
+
+    cursor.x += 10;
+    runtime.moveWindowForDrag();
+    assert.deepEqual(runtime.getPetWindowBounds(), { ...start, x: start.x + 10 });
+
+    cursor.x -= 10;
+    runtime.moveWindowForDrag();
+    assert.deepEqual(runtime.getPetWindowBounds(), start, "the pet must follow the cursor back");
+
+    // The live samples already placed the pet, so the release delta is not
+    // applied on top even though the cursor is back where it started.
+    runtime.setDragLocked(false, { x: 42, y: 32 });
+    assert.deepEqual(runtime.getPetWindowBounds(), start);
+  });
+
+  it("a release delta that arrives without the lock does not move the pet (#1469)", () => {
+    const { runtime } = createRuntime();
+    runtime.setDragLocked(true);
+    runtime.beginDragSnapshot();
+    // The lock is gone while its snapshot is still around.
+    runtime.setDragLocked(false);
+    const start = runtime.getPetWindowBounds();
+    runtime.setDragLocked(false, { x: 44, y: 16 });
+    assert.deepEqual(runtime.getPetWindowBounds(), start);
+  });
+
   it("bringPetToPrimaryDisplay releases a stranded lock so the input window follows", () => {
     const harness = createRuntime({
       effectivePixelSize: { width: 200, height: 160 },

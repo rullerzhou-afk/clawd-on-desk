@@ -19,6 +19,8 @@ function createHarness(opts = {}) {
   const watchdog = createWinDragWatchdog({
     isWin: true,
     now: () => time,
+    graceMs: opts.graceMs,
+    recentMoveMs: opts.recentMoveMs,
     bindings: {
       getSystemMetrics: (index) => {
         assert.equal(index, SM_SWAPBUTTON);
@@ -29,7 +31,8 @@ function createHarness(opts = {}) {
         return reads[Math.min(readIndex++, reads.length - 1)];
       },
     },
-    onStrandedRelease: (dragId) => released.push(dragId),
+    onStrandedRelease: opts.onStrandedRelease || ((dragId) => released.push(dragId)),
+    logError: opts.logError,
   });
   return {
     watchdog,
@@ -198,5 +201,65 @@ describe("Windows stranded drag watchdog", () => {
     assert.equal(h.advance(500), false, "the new drag's fresh UP sample cannot inherit old grace time");
     assert.deepEqual(h.released, [1]);
     h.watchdog.onDragEnd();
+  });
+
+  it("a throwing release callback is logged and leaves the watchdog disarmed", (t) => {
+    // The main tick calls tick(); a throw here would stop it for good.
+    const logged = t.mock.method(console, "error", () => {});
+    const h = createHarness({
+      reads: [-32768, 0],
+      onStrandedRelease: () => { throw new Error("release failed"); },
+    });
+    h.start();
+    assert.doesNotThrow(() => {
+      h.advance(0);
+      h.advance(150);
+    });
+    assert.equal(h.watchdog.isArmed(), false);
+    assert.match(logged.mock.calls.map((c) => c.arguments.join(" ")).join("\n"), /release failed/);
+  });
+
+  it("a release failure is reported through the injected error logger", (t) => {
+    const consoleError = t.mock.method(console, "error", () => {});
+    const logged = [];
+    const h = createHarness({
+      reads: [-32768, 0],
+      onStrandedRelease: () => { throw new Error("release failed"); },
+      logError: (...args) => logged.push(args.join(" ")),
+    });
+    h.start();
+    h.advance(0);
+    h.advance(150);
+    assert.match(logged.join("\n"), /release failed/);
+    assert.equal(consoleError.mock.callCount(), 0, "the injected logger replaces console.error");
+  });
+
+  it("the default error logger does not throw when console.error is broken", (t) => {
+    // The main tick calls tick(); a throw here would stop it for good.
+    t.mock.method(console, "error", () => { throw new Error("console is gone"); });
+    const h = createHarness({
+      reads: [-32768, 0],
+      onStrandedRelease: () => { throw new Error("release failed"); },
+    });
+    h.start();
+    assert.doesNotThrow(() => {
+      h.advance(0);
+      h.advance(150);
+    });
+    assert.equal(h.watchdog.isArmed(), false);
+  });
+
+  it("holds the release while moves keep arriving, even past the UP grace window", () => {
+    // A grace shorter than the move window tells the two guards apart: without
+    // the recent-move check the UP samples below would complete the grace.
+    const h = createHarness({ reads: [-32768, 0], graceMs: 50, recentMoveMs: 150 });
+    h.start();
+    h.advance(100);
+    h.watchdog.onDragMove();
+    assert.equal(h.advance(100), false, "100ms after the move is still inside the 150ms move window");
+    assert.deepEqual(h.released, []);
+    assert.equal(h.advance(50), false, "the first UP sample after the window starts a fresh grace");
+    assert.equal(h.advance(50), true);
+    assert.deepEqual(h.released, [7]);
   });
 });

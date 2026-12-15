@@ -178,9 +178,12 @@ function registerPetInteractionIpc(options = {}) {
   });
 
   on("drag-lock", (_event, locked, pointerType, dragId, releaseDelta) => {
+    // Only a number can match the hit window's own drag id; anything else
+    // takes the legacy no-id recovery path instead of matching no drag at all.
+    const safeDragId = Number.isFinite(dragId) ? dragId : null;
     setDragLocked(!!locked, releaseDelta);
     if (locked) {
-      options.onDragWatchdogStart?.({ dragId, pointerType });
+      options.onDragWatchdogStart?.({ dragId: safeDragId, pointerType });
       options.onDragLockAcquired?.();
       setMouseOverPet(true);
       cancelRoam();

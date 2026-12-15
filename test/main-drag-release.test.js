@@ -30,6 +30,80 @@ test("Windows forced release ends the visible drag without an input renderer rep
   assert.equal(events.at(-1), "start-drag-reaction");
 });
 
+test("the stranded release hook passes the drag id to the hit window", () => {
+  // The renderer compares this id with its active drag: a release without it
+  // could stop a drag that a reloaded document started after the old one.
+  const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
+  const release = main.slice(main.indexOf("onStrandedDragLockReleased:"), main.indexOf("  screen,", main.indexOf("onStrandedDragLockReleased:")));
+  const events = [];
+  const context = {
+    isWin: true,
+    dragWatchdog: { disarm() {} },
+    sendRawToRenderer: (channel) => events.push([channel]),
+    sendToHitWin: (channel, dragId) => events.push([channel, dragId]),
+  };
+  vm.runInNewContext("const config = {" + release + "}; config.onStrandedDragLockReleased(41);", context);
+  assert.deepStrictEqual(events, [["end-drag-reaction"], ["force-drag-release", 41]]);
+});
+
+test("the watchdog's stranded release hands the drag id to the lock owner", () => {
+  const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
+  const from = main.indexOf("const dragWatchdog = createWinDragWatchdog({");
+  const to = main.indexOf("});", from);
+  assert.ok(from >= 0 && to > from);
+  const applied = [];
+  let synced = 0;
+  const context = {
+    isWin: true,
+    safeConsoleError: () => {},
+    createWinDragWatchdog: (options) => options,
+    petWindowRuntime: {
+      releaseStrandedDragLock: (dragId) => { applied.push(dragId); return true; },
+      syncHitWin: () => { synced += 1; },
+    },
+  };
+  vm.runInNewContext(main.slice(from, to + 3) + "\ndragWatchdog.onStrandedRelease(41);", context);
+  assert.deepStrictEqual(applied, [41]);
+  assert.equal(synced, 1);
+});
+
+test("lock acquisition asks the main tick for a tick within 50ms", () => {
+  // The main tick idles for seconds in the background; without this the
+  // watchdog would not see the stranded release for that long.
+  const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
+  const from = main.indexOf("onDragLockAcquired: () => {");
+  const to = main.indexOf("setMouseOverPet:", from);
+  assert.ok(from >= 0 && to > from);
+  for (const hasTick of [true, false]) {
+    const scheduled = [];
+    const context = { _tick: hasTick ? { scheduleSoon: (ms) => scheduled.push(ms) } : null };
+    vm.runInNewContext("const hooks = {\n" + main.slice(from, to) + "\n};\nhooks.onDragLockAcquired();", context);
+    assert.deepStrictEqual(scheduled, hasTick ? [50] : [], "a missing tick runtime must not throw");
+  }
+});
+
+test("the main drag-lock wrapper hands the release delta to the lock owner", () => {
+  const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
+  const from = main.indexOf("setDragLocked: (value, releaseDelta) => {");
+  const to = main.indexOf("onDragWatchdogStart:", from);
+  assert.ok(from >= 0 && to > from);
+  const applied = [];
+  let disarmed = 0;
+  const context = {
+    dragWatchdog: { disarm: () => { disarmed += 1; } },
+    _mini: { cancelPendingMiniPeek() {} },
+    topmostRuntime: { raisePetWindows() {} },
+    petWindowRuntime: { setDragLocked: (value, delta) => applied.push([value, delta]) },
+  };
+  vm.runInNewContext("const hooks = {\n" + main.slice(from, to) + "\n};"
+    + "\nhooks.setDragLocked(false, { x: 70, y: -15 });\nhooks.setDragLocked(true);", context);
+  assert.deepStrictEqual(applied.map(([value, delta]) => [value, delta && { ...delta }]), [
+    [false, { x: 70, y: -15 }],
+    [true, undefined],
+  ]);
+  assert.equal(disarmed, 1, "only the release disarms the watchdog");
+});
+
 function heldPoseHarness() {
   const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
   const from = main.indexOf("function resolveDragReactionFile(");

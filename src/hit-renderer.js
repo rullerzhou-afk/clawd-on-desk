@@ -36,7 +36,13 @@ window.hitAPI.onStateSync((data) => {
 // --- Drag state ---
 let isDragging = false;
 let didDrag = false;
-let nextDragId = 0;
+// Seeded with this document's start time so drag ids stay unique across
+// reloads: the previous document started earlier, so every id it can still
+// issue lies below this seed and its late release cannot match a drag in this
+// document. Only a clock that jumps backwards between two documents can break
+// that ordering, which is why the forced release still compares the full id.
+const timeOrigin = typeof performance !== "undefined" ? performance.timeOrigin : NaN;
+let nextDragId = Math.floor(Number.isFinite(timeOrigin) ? timeOrigin : Date.now());
 let activeDragId = null;
 let activeDragPointerId = null;
 const suppressedClickPointerIds = new Set();
@@ -143,6 +149,8 @@ document.addEventListener("pointermove", (e) => {
       const totalDy = e.clientY - mouseDownY;
       if (Math.abs(totalDx) > DRAG_THRESHOLD || Math.abs(totalDy) > DRAG_THRESHOLD) {
         didDrag = true;
+        // A click reaction armed before this drag must not fire into it.
+        resetClickAccumulator();
         startDragReaction(totalDx < 0 ? "left" : (totalDx > 0 ? "right" : null));
       }
     } else {
@@ -225,6 +233,9 @@ document.addEventListener("pointerup", (e) => {
     && (Math.abs(e.clientX - mouseDownX) > DRAG_THRESHOLD
       || Math.abs(e.clientY - mouseDownY) > DRAG_THRESHOLD)) {
     didDrag = true;
+    // Same as the pointermove path: a click reaction armed before this
+    // gesture must not fire into what turned out to be a drag.
+    resetClickAccumulator();
   }
   const wasDrag = didDrag;
   stopDrag(true, e);
@@ -290,7 +301,12 @@ function resetClickAccumulator() {
 // Fresh-read at reaction timer fire time, NOT closured at click time —
 // state / DND may change inside the 400 ms accumulator window.
 function canPlayReactionNow() {
-  return currentState === "idle" && !dndEnabled && !isReacting;
+  // Of the callers, the click timers are cleared when a drag starts and the
+  // fourth-click flail runs from handleClick after stopDrag, so the drag check
+  // here is for onDropAccepted: a file dropped on the pet mid-drag must not
+  // play the click reaction. A press that has not moved is still a click.
+  const dragging = isDragging && didDrag;
+  return currentState === "idle" && !dndEnabled && !isReacting && !dragging;
 }
 
 function handleClick(clientX) {
@@ -445,6 +461,9 @@ if (!isMac) {
 // strand regardless of what the menu loop swallows.
 document.addEventListener("contextmenu", (e) => {
   e.preventDefault();
+  // A menu breaks the click streak too: on macOS Ctrl+click opens it and the
+  // drag it interrupted swallows the release that would otherwise reset this.
+  resetClickAccumulator();
   if (isDragging) stopDrag();
   window.hitAPI.showContextMenu();
 });

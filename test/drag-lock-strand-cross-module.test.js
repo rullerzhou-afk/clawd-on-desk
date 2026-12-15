@@ -120,6 +120,8 @@ function createRenderer() {
       docListeners.get("contextmenu")({ preventDefault() {} });
     },
     locks: () => apiCalls.filter((c) => c[0] === "dragLock").map((c) => c[1]),
+    // The drag id of the most recent press.
+    lastDragId: () => apiCalls.filter((c) => c[0] === "dragLock" && c[1]).at(-1)[3],
   };
 }
 
@@ -142,13 +144,14 @@ class FakeIpcMain {
 // onStrandedDragLockReleased hook: release the main-side lock, then push
 // force-drag-release so the renderer unwinds its own gesture state.
 function createMainSide(overrides = {}) {
-  const renderer = createRenderer();
+  let renderer = createRenderer();
   const ipcMain = new FakeIpcMain();
   const state = {
     dragLocked: false,
     idlePaused: false,
     mouseOverPet: false,
     pushed: 0,
+    pushedDragIds: [],
     menuRequests: 0,
     dragLockedAtMenu: null,
     syncHitWin: 0,
@@ -225,19 +228,22 @@ function createMainSide(overrides = {}) {
     ...overrides,
   });
 
-  // Bridge the renderer's outbound calls into the real IPC layer, exactly like
-  // preload-hit.js does over ipcRenderer.send / invoke.
-  const originalPush = renderer.apiCalls.push.bind(renderer.apiCalls);
-  renderer.apiCalls.push = (...entries) => {
-    for (const entry of entries) {
-      const [name, arg] = entry;
-      if (name === "dragLock") ipcMain.send("drag-lock", ...entry.slice(1));
-      else if (name === "dragMove") ipcMain.send("drag-move");
-      else if (name === "dragEnd") ipcMain.send("drag-end", arg === true);
-      else if (name === "showContextMenu") ipcMain.send("show-context-menu");
-    }
-    return originalPush(...entries);
-  };
+  // Bridge a hit document's outbound calls into the real IPC layer, exactly
+  // like preload-hit.js does over ipcRenderer.send / invoke.
+  function bridgeRenderer(target) {
+    const originalPush = target.apiCalls.push.bind(target.apiCalls);
+    target.apiCalls.push = (...entries) => {
+      for (const entry of entries) {
+        const [name, arg] = entry;
+        if (name === "dragLock") ipcMain.send("drag-lock", ...entry.slice(1));
+        else if (name === "dragMove") ipcMain.send("drag-move");
+        else if (name === "dragEnd") ipcMain.send("drag-end", arg === true);
+        else if (name === "showContextMenu") ipcMain.send("show-context-menu");
+      }
+      return originalPush(...entries);
+    };
+  }
+  bridgeRenderer(renderer);
 
   function releaseStrandedDragLock(dragId) {
     if (!state.dragLocked) return false;
@@ -246,16 +252,23 @@ function createMainSide(overrides = {}) {
     state.idlePaused = false;
     state.mouseOverPet = false;
     state.pushed += 1;
+    state.pushedDragIds.push(dragId);
     if (overrides.deferForceDragRelease) delayedForceDragReleases.push(dragId);
     else renderer.apiHandlers.forceDragRelease(dragId);
     return true;
   }
 
   return {
-    renderer,
+    get renderer() { return renderer; },
     state,
     watchdog,
     releaseStrandedDragLock,
+    // A theme reload replaces the hit window's document; main keeps its state.
+    reloadHitDocument: () => {
+      renderer = createRenderer();
+      bridgeRenderer(renderer);
+      return renderer;
+    },
     flushForceDragReleases: () => {
       for (const dragId of delayedForceDragReleases.splice(0)) {
         renderer.apiHandlers.forceDragRelease(dragId);
@@ -405,6 +418,44 @@ describe("Windows drag watchdog across renderer + main (#1448)", () => {
     assert.deepStrictEqual(fallIntents, [false]);
   });
 
+  it("carries the hit window's drag id through the watchdog to the renderer's forced release", () => {
+    const h = createMainSide({ buttonReads: [-32768, 0, 0, 0] });
+    h.renderer.pointerdown(100, 100);
+    const dragId = h.renderer.lastDragId();
+    h.renderer.pointermove(120, 120, 1);
+    assert.equal(h.watchdog.isArmed(), true);
+
+    h.advance(150);
+    assert.equal(h.advance(150), true);
+
+    assert.deepStrictEqual(h.state.pushedDragIds, [dragId]);
+    assert.deepStrictEqual(h.renderer.locks(), [true, false],
+      "the forced release ends the drag in the renderer");
+  });
+
+  it("a theme reload mid-drag keeps the watchdog able to release the stranded lock (#1486)", () => {
+    // The reload swallows the closing pointerup while main keeps the lock, so
+    // only the watchdog can still recover; the new document is not dragging
+    // and ignores the release meant for the old document's drag id.
+    const h = createMainSide({ buttonReads: [-32768, 0, 0, 0] });
+    h.renderer.pointerdown(100, 100);
+    const dragId = h.renderer.lastDragId();
+    h.renderer.pointermove(180, 90, 1);
+    assert.equal(h.watchdog.isArmed(), true);
+
+    const reloaded = h.reloadHitDocument();
+    assert.equal(h.state.dragLocked, true, "a theme reload does not release the lock itself");
+    assert.equal(h.watchdog.isArmed(), true);
+
+    h.advance(150);
+    assert.equal(h.advance(150), true);
+
+    assert.equal(h.state.dragLocked, false);
+    assert.equal(h.state.pushed, 1);
+    assert.deepStrictEqual(h.state.pushedDragIds, [dragId]);
+    assert.deepStrictEqual(reloaded.locks(), []);
+  });
+
   for (const pointerType of ["touch", "pen", undefined]) {
     it(`does not arm for pointerType=${String(pointerType)}`, () => {
       const h = createMainSide({ buttonReads: [-32768] });
@@ -449,6 +500,7 @@ describe("Windows drag watchdog across renderer + main (#1448)", () => {
       startGravityFall: (_onEnd, intentional) => fallIntents.push(intentional),
     });
     h.renderer.pointerdown(100, 100);
+    const dragIdA = h.renderer.lastDragId();
     h.renderer.pointermove(180, 90, 1);
     assert.equal(h.advance(150), false);
     assert.equal(h.advance(150), true);
@@ -458,10 +510,10 @@ describe("Windows drag watchdog across renderer + main (#1448)", () => {
     const pressBAt = h.renderer.apiCalls.length;
     h.renderer.pointerdown(200, 200);
     assert.deepEqual(h.renderer.apiCalls.slice(pressBAt), [
-      ["dragLock", false, undefined, 1, undefined],
+      ["dragLock", false, undefined, dragIdA, undefined],
       ["dragEnd", false],
       ["endDragReaction"],
-      ["dragLock", true, "mouse", 2],
+      ["dragLock", true, "mouse", dragIdA + 1],
     ]);
     assert.equal(h.state.dragLocked, true);
 
@@ -498,10 +550,11 @@ describe("Windows drag watchdog across renderer + main (#1448)", () => {
   it("ignores stale force-drag-release(dragIdA) after drag B starts", () => {
     const h = createMainSide();
     h.renderer.pointerdown(100, 100);
-    h.releaseStrandedDragLock(1);
+    const dragIdA = h.renderer.lastDragId();
+    h.releaseStrandedDragLock(dragIdA);
     h.renderer.pointerdown(200, 200);
 
-    h.renderer.apiHandlers.forceDragRelease(1);
+    h.renderer.apiHandlers.forceDragRelease(dragIdA);
 
     assert.equal(h.state.dragLocked, true);
     assert.deepStrictEqual(h.renderer.locks(), [true, false, true]);

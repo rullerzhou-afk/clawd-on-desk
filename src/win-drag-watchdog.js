@@ -32,6 +32,11 @@ function createWinDragWatchdog(options = {}) {
   const onStrandedRelease = typeof options.onStrandedRelease === "function"
     ? options.onStrandedRelease
     : () => {};
+  // The default logger must not throw either: this runs on the main tick, and
+  // a broken console would otherwise stop the tick for good.
+  const logError = typeof options.logError === "function"
+    ? options.logError
+    : (...args) => { try { console.error(...args); } catch {} };
   const graceMs = options.graceMs ?? 150;
   const recentMoveMs = options.recentMoveMs ?? 150;
   let bindings = options.bindings || null;
@@ -143,7 +148,12 @@ function createWinDragWatchdog(options = {}) {
 
     const releasedDragId = activeDragId;
     disarm();
-    onStrandedRelease(releasedDragId);
+    try {
+      onStrandedRelease(releasedDragId);
+    } catch (err) {
+      // The main tick calls this; a throw here would stop it for good.
+      logError("Clawd: stranded drag release failed:", err && err.message);
+    }
     return true;
   }
 

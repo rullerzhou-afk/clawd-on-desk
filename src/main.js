@@ -1299,6 +1299,7 @@ const petWindowRuntime = createPetWindowRuntime({
 
 const dragWatchdog = createWinDragWatchdog({
   isWin,
+  logError: safeConsoleError,
   onStrandedRelease: (dragId) => {
     if (petWindowRuntime.releaseStrandedDragLock(dragId)) petWindowRuntime.syncHitWin();
   },
