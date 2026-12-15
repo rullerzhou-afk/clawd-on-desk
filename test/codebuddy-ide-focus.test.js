@@ -1673,6 +1673,32 @@ describe("Remote SSH local CodeBuddy app discovery", () => {
     assert.ok(execFile.calls[0].args.includes("-axo"));
   });
 
+  it("finds the split Electron main route locally and remotely and rechecks it after updates", async () => {
+    const bundlePath = "/Applications/CodeBuddy Split.app";
+    const out = bundlePath + "/Contents/Resources/app/out";
+    const launcher = out + "/mainImpl.js";
+    const route = out + "/vs/code/electron-main/main.js";
+    const files = codeBuddyFiles(bundlePath, { protocol: "codebuddycn-insiders", route: 'await import("./mainImpl.js")' });
+    files[launcher] = 'await import("./vs/code/electron-main/main.js")';
+    files[route] = 'const route = "/conversation/open"';
+    const stats = { ...codeBuddyStats(bundlePath), [launcher]: 1, [route]: 1 };
+    const fs = makeFs(files, stats);
+    const execFile = makeExecFile({ stdout: psLine(20, bundlePath + "/Contents/MacOS/Electron") });
+    const expected = { bundlePath, urlScheme: "codebuddycn-insiders" };
+    assert.deepEqual(await findCodeBuddyMacApp([20], { execFile, fs }), expected);
+    assert.deepEqual(await findRunningCodeBuddyMacApp({ execFile, fs }), expected);
+    assert.equal(fs.reads.filter(file => file === route).length, 1);
+    files[route] = "no conversation route";
+    stats[route]++;
+    assert.equal(await findRunningCodeBuddyMacApp({ execFile, fs }), null);
+    files[route] = 'const route = "/conversation/open"';
+    stats[route]++;
+    assert.deepEqual(await findRunningCodeBuddyMacApp({ execFile, fs }), expected);
+    files[launcher] = 'await import("./different.js")';
+    stats[launcher]++;
+    assert.equal(await findRunningCodeBuddyMacApp({ execFile, fs }), null, "a stale split bundle is not evidence");
+  });
+
   it("refuses to select an edition if two running builds support the route", async () => {
     const execFile = makeExecFile({ stdout: [psLine(20, stable + "/Contents/MacOS/Electron"), psLine(30, insiders + "/Contents/MacOS/Electron")].join("\n") });
     assert.deepEqual(await findRunningCodeBuddyMacApp({ execFile, fs: makeFs(files, stats) }), { ambiguous: true });

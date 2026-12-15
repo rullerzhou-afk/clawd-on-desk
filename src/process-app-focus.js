@@ -224,8 +224,8 @@ async function statOrNull(fsApi, filePath) {
 }
 
 // The conversation route is a build capability. Keep one entry per app so an
-// app update cannot leave stale keys behind; a hit requires both mtimes and the
-// currently read urlProtocol to match, so a replaced or edited app is rechecked.
+// app update cannot leave stale keys behind; a hit requires the product and
+// main-process bundle mtimes and the currently read urlProtocol to match.
 const codeBuddyRouteCache = new Map();
 const CODEBUDDY_URL_SCHEME_RE = /^[a-z][a-z0-9+.-]{0,63}$/;
 
@@ -234,12 +234,12 @@ const CODEBUDDY_URL_SCHEME_RE = /^[a-z][a-z0-9+.-]{0,63}$/;
 async function inspectCodeBuddyApp(appPath, appRoot, pathApi, fsApi) {
   const productPath = pathApi.join(appRoot, "product.json");
   const mainPath = pathApi.join(appRoot, "out", "main.js");
+  const launcherPath = pathApi.join(appRoot, "out", "mainImpl.js");
+  const splitPath = pathApi.join(appRoot, "out", "vs", "code", "electron-main", "main.js");
   // Stat before reading so an update between the two cannot pair a stale
   // protocol with fresh mtimes.
-  const [productStat, mainStat] = await Promise.all([
-    statOrNull(fsApi, productPath),
-    statOrNull(fsApi, mainPath),
-  ]);
+  const mtimes = await Promise.all([productPath, mainPath, launcherPath, splitPath]
+    .map(async filePath => (await statOrNull(fsApi, filePath))?.mtimeMs ?? null));
   let product;
   try {
     product = JSON.parse(await fsApi.promises.readFile(productPath, "utf8"));
@@ -249,12 +249,9 @@ async function inspectCodeBuddyApp(appPath, appRoot, pathApi, fsApi) {
   if (!isCodeBuddyProduct(product)) return null;
 
   const urlProtocol = typeof product.urlProtocol === "string" ? product.urlProtocol.trim() : "";
-  const productMtimeMs = productStat ? productStat.mtimeMs : null;
-  const mainMtimeMs = mainStat ? mainStat.mtimeMs : null;
   const cached = codeBuddyRouteCache.get(appPath);
   if (cached
-    && cached.productMtimeMs === productMtimeMs
-    && cached.mainMtimeMs === mainMtimeMs
+    && mtimes.every((mtime, i) => mtime === cached.mtimes[i])
     && cached.urlProtocol === urlProtocol) {
     return { bundlePath: appPath, urlScheme: cached.urlScheme };
   }
@@ -262,8 +259,19 @@ async function inspectCodeBuddyApp(appPath, appRoot, pathApi, fsApi) {
   let urlScheme = null;
   try {
     const main = await fsApi.promises.readFile(mainPath, "utf8");
-    if (CODEBUDDY_URL_SCHEME_RE.test(urlProtocol) && main.includes("/conversation/open")) {
-      urlScheme = urlProtocol;
+    if (CODEBUDDY_URL_SCHEME_RE.test(urlProtocol)) {
+      if (main.includes("/conversation/open")) {
+        urlScheme = urlProtocol;
+      } else if (/\bimport\(\s*["']\.\/mainImpl\.js["']\s*\)/.test(main)) {
+        // Split builds load the Electron main bundle through mainImpl.js.
+        // Check the actual import chain, not a dormant file left by an update.
+        // Never resolve arbitrary paths from the bundle or execute its code.
+        const launcher = await fsApi.promises.readFile(launcherPath, "utf8");
+        if (/\bimport\(\s*["']\.\/vs\/code\/electron-main\/main\.js["']\s*\)/.test(launcher)
+          && (await fsApi.promises.readFile(splitPath, "utf8")).includes("/conversation/open")) {
+          urlScheme = urlProtocol;
+        }
+      }
     }
   } catch {
     // A temporary failure only downgrades this click to app activation. Do not
@@ -271,7 +279,7 @@ async function inspectCodeBuddyApp(appPath, appRoot, pathApi, fsApi) {
     // result of a concurrent successful read.
     return { bundlePath: appPath, urlScheme: null };
   }
-  codeBuddyRouteCache.set(appPath, { productMtimeMs, mainMtimeMs, urlProtocol, urlScheme });
+  codeBuddyRouteCache.set(appPath, { mtimes, urlProtocol, urlScheme });
   return { bundlePath: appPath, urlScheme };
 }
 

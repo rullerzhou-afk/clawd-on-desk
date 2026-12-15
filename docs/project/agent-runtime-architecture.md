@@ -452,6 +452,9 @@ CodeBuddyIDE 的 Remote SSH 会话在 macOS / Windows 本机也可导航：核�
 自己的 IDE / Agents 窗口。远端 PID 从不参与本机发现，找不到、有多个版本或深链失败时
 不回退到远端终端；CLI、WSL、headless、占位 ID 和 Linux 不进入该例外，Direct Send
 仍保持手动粘贴。现有本机会话继续使用自身进程链选择版本。
+深链能力检查同时支持内联在 out/main.js 的路由，以及 out/main.js 经 mainImpl.js
+加载 vs/code/electron-main/main.js 的拆包布局。只读这些固定文件并核对加载关系，
+缓存随任一入口文件或 product.json 变化失效，避免将升级残留文件误认成可用路由。
 
 自定义 HTTP Agent（动态注册，state-only）：
   Settings 选择本机可执行文件
