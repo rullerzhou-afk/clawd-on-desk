@@ -83,8 +83,10 @@ function createSettingsController(overrides = {}) {
 function createRuntime(options = {}) {
   const calls = [];
   const stateRuntime = {
-    cleanup: () => calls.push("state.cleanup"),
+    cancelThemeVisualTimers: () => calls.push("state.cancelThemeVisualTimers"),
     refreshTheme: () => calls.push("state.refreshTheme"),
+    // Quit cleanup tears down session tracking; a theme reload must never reach it.
+    cleanup: () => { throw new Error("theme reload must not run quit cleanup"); },
     ...(options.stateRuntime || {}),
   };
   const tickRuntime = {
@@ -115,7 +117,7 @@ function createRuntime(options = {}) {
   const runtime = createThemeRuntime({
     themeLoader,
     settingsController: createSettingsController(options.settings || {}),
-    getRenderWindow: () => ({ isDestroyed: () => false }),
+    getRenderWindow: () => options.renderWindow || ({ isDestroyed: () => false }),
     getHitWindow: () => ({ isDestroyed: () => false }),
     getStateRuntime: () => stateRuntime,
     getTickRuntime: () => tickRuntime,
@@ -131,7 +133,8 @@ function createRuntime(options = {}) {
     clampToScreenVisual: (x, y) => ({ x, y }),
     flushRuntimeStateToPrefs: () => calls.push("flushPrefs"),
     syncHitStateAfterLoad: () => calls.push("syncHitState"),
-    syncRendererStateAfterLoad: () => calls.push("syncRendererState"),
+    syncRendererStateAfterLoad: options.syncRendererStateAfterLoad
+      || (() => calls.push("syncRendererState")),
     syncHitWin: () => calls.push("syncHitWin"),
     syncSessionHudVisibility: () => calls.push("syncSessionHud"),
     startMainTick: () => calls.push("startMainTick"),
@@ -142,6 +145,18 @@ function createRuntime(options = {}) {
     rebuildAllMenus: () => calls.push("rebuildMenus"),
   });
   return { runtime, calls };
+}
+
+// A theme reload must cancel only the visual timers that belong to the old
+// theme's artwork, exactly once, and it must happen before the fade sequencer
+// takes over. Quit cleanup throws in the fake runtime, so reaching it fails.
+function assertCancelledBeforeSequencer(calls) {
+  const cancelCalls = calls.filter((call) => call === "state.cancelThemeVisualTimers");
+  assert.strictEqual(cancelCalls.length, 1);
+  const cancelAt = calls.indexOf("state.cancelThemeVisualTimers");
+  const sequencerAt = calls.indexOf("sequencer.run");
+  assert.notStrictEqual(sequencerAt, -1, "the fade sequencer should run");
+  assert.ok(cancelAt < sequencerAt, "visual timers must be cancelled before the sequencer runs");
 }
 
 afterEach(() => {
@@ -240,7 +255,7 @@ describe("theme-runtime active ownership", () => {
     const result = runtime.reloadActiveTheme();
 
     assert.deepStrictEqual(result, { themeId: "clawd", variantId: "default" });
-    assert.ok(calls.includes("state.cleanup"));
+    assert.ok(calls.includes("state.cancelThemeVisualTimers"));
     assert.ok(calls.includes("state.refreshTheme"));
     assert.ok(calls.includes("syncRendererState"));
     assert.ok(calls.includes("flushPrefs"));
@@ -268,7 +283,7 @@ describe("theme-runtime active ownership", () => {
     assert.strictEqual(runtime.getActiveTheme()._id, "calico");
     assert.deepStrictEqual(calls, [
       "bumpPoster",
-      "state.cleanup",
+      "state.cancelThemeVisualTimers",
       "tick.cleanup",
       "mini.cleanup",
       ["invalidateDisplayedVisual", "theme-activation"],
@@ -284,6 +299,92 @@ describe("theme-runtime active ownership", () => {
       "startMainTick",
       "flushPrefs",
     ]);
+    assertCancelledBeforeSequencer(calls);
+  });
+
+  it("cancels only the visual timers when the reload falls back", () => {
+    makeFixture();
+    const { runtime, calls } = createRuntime({
+      sequencer: {
+        run(callbacks) {
+          calls.push("sequencer.run");
+          callbacks.onFallback();
+        },
+        cleanup() {},
+      },
+    });
+    runtime.loadInitialTheme("clawd");
+
+    runtime.activateTheme("calico");
+
+    assertCancelledBeforeSequencer(calls);
+    assert.ok(calls.includes("syncRendererState"), "the fallback settlement still syncs the renderer");
+  });
+
+  it("cancels only the visual timers when the sequencer throws synchronously", () => {
+    makeFixture();
+    const { runtime, calls } = createRuntime({
+      sequencer: {
+        run() {
+          calls.push("sequencer.run");
+          throw new Error("sequencer exploded");
+        },
+        cleanup() {},
+      },
+    });
+    runtime.loadInitialTheme("clawd");
+
+    runtime.activateTheme("calico");
+
+    assertCancelledBeforeSequencer(calls);
+  });
+
+  it("cancels visual timers once even when the render window is gone at settle", () => {
+    makeFixture();
+    let windowLive = true;
+    let finishReload = null;
+    const { runtime, calls } = createRuntime({
+      renderWindow: { isDestroyed: () => !windowLive },
+      sequencer: {
+        run(callbacks) {
+          calls.push("sequencer.run");
+          finishReload = callbacks.onReloadFinished;
+        },
+        cleanup() {},
+      },
+    });
+    runtime.loadInitialTheme("clawd");
+
+    runtime.activateTheme("calico");
+    windowLive = false;
+    finishReload();
+
+    assert.ok(!calls.includes("startMainTick"));
+    assert.ok(!calls.includes("syncRendererState"), "a destroyed render window is not synced");
+    assertCancelledBeforeSequencer(calls);
+  });
+
+  it("cancels visual timers before a window sync that throws", () => {
+    makeFixture();
+    let finishReload = null;
+    const { runtime, calls } = createRuntime({
+      sequencer: {
+        run(callbacks) {
+          calls.push("sequencer.run");
+          finishReload = callbacks.onReloadFinished;
+        },
+        cleanup() {},
+      },
+      syncRendererStateAfterLoad: () => {
+        calls.push("syncRendererState");
+        throw new Error("renderer sync exploded");
+      },
+    });
+    runtime.loadInitialTheme("clawd");
+    runtime.activateTheme("calico");
+
+    assert.throws(() => finishReload(), /renderer sync exploded/);
+    assertCancelledBeforeSequencer(calls);
   });
 
   it("refreshes active theme hitbox overrides without running the full reload protocol", () => {
@@ -301,6 +402,7 @@ describe("theme-runtime active ownership", () => {
 
     assert.deepStrictEqual(result, { themeId: "clawd", variantId: "default" });
     assert.deepStrictEqual(runtime.getActiveTheme().wideHitboxFiles, ["thinking.svg"]);
+    assert.ok(!calls.includes("state.cancelThemeVisualTimers"));
     assert.deepStrictEqual(calls, [
       "state.refreshTheme",
       "refreshDisplayedVisualHitBoxes",

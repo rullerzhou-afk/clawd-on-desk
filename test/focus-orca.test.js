@@ -219,8 +219,9 @@ describe("orcaPaneKeyFromEnv / applyOrcaPaneKey", () => {
     };
     walk(hooksDir);
 
-    // AGENTS.md:155 — OpenClaw's Phase 1 integration is state-only, with no
-    // permission bubble and no terminal focus, so it has nothing to focus.
+    // docs/project/agents/state-only-hooks.md (OpenClaw) — the Phase 1
+    // integration is state-only, with no permission bubble and no terminal
+    // focus, so it has nothing to focus.
     const stateOnly = new Set([path.join("openclaw-plugin", "index.js")]);
     // This helper returns validated worker-only metadata; it never emits state
     // or supplies a focus target. The real CodeBuddy hook remains checked below.

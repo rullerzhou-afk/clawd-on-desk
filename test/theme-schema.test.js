@@ -304,6 +304,10 @@ describe("theme schema validation", () => {
             "sleeping.svg": {
               visibility: "hidden",
             },
+            "reading.svg": {
+              staticFrame: { cx: 50, baseY: 20, width: 30 },
+              behindPet: true,
+            },
           },
         },
       },
@@ -322,6 +326,13 @@ describe("theme schema validation", () => {
     assert.deepStrictEqual(
       normalized.customization.accessories.files["sleeping.svg"],
       { visibility: "hidden" }
+    );
+    assert.deepStrictEqual(
+      normalized.customization.accessories.files["reading.svg"],
+      {
+        staticFrame: { cx: 50, baseY: 20, width: 30 },
+        behindPet: true,
+      }
     );
   });
 
@@ -449,6 +460,47 @@ describe("theme schema validation", () => {
     assert.ok(schema.validateTheme(stale).some((error) => (
       error.includes("itemOverrides") && error.includes("reachable")
     )));
+  });
+
+  it("keeps item overrides for files that no state currently selects", () => {
+    const raw = validThemeJson({
+      customization: {
+        accessories: {
+          default: { staticFrame: { cx: 50, baseY: 20, width: 30 } },
+          files: {
+            "thinking.svg": {
+              staticFrame: { cx: 50, baseY: 20, width: 30 },
+              followTarget: { id: "body", frame: { cx: 50, baseY: 20, width: 30 } },
+            },
+          },
+          itemOverrides: {
+            "cowboy-hat": {
+              files: {
+                "thinking.svg": { staticFrame: { cx: 48, baseY: 19, width: 31 } },
+              },
+            },
+          },
+        },
+      },
+    });
+    assert.deepStrictEqual(schema.validateTheme(raw), []);
+
+    // The user rebinds the thinking state to another file, so nothing selects
+    // thinking.svg any more; the Settings picker can still preview it.
+    const effective = structuredClone(raw);
+    effective.states.thinking = ["idle.svg"];
+
+    const resolved = schema.resolveEffectiveAccessoryAttachments(raw, effective);
+    assert.deepStrictEqual(resolved.files["thinking.svg"], {
+      staticFrame: { cx: 50, baseY: 20, width: 30 },
+      followTarget: { id: "body", frame: { cx: 50, baseY: 20, width: 30 } },
+    });
+    assert.deepStrictEqual(
+      resolved.itemOverrides["cowboy-hat"]
+        && resolved.itemOverrides["cowboy-hat"].files["thinking.svg"],
+      { staticFrame: { cx: 48, baseY: 19, width: 31 } },
+      "an item override should survive its file losing every state binding"
+    );
   });
 
   it("projects mini low-power overrides through the mini viewBox", () => {
@@ -620,6 +672,26 @@ describe("theme schema validation", () => {
         errors.some((error) => error.includes("customization.accessories")),
         JSON.stringify(accessories)
       );
+    }
+  });
+
+  it("reports why an accessory file descriptor cannot set behindPet", () => {
+    const staticFrame = { cx: 50, baseY: 20, width: 30 };
+    const descriptorPath = 'customization.accessories.files["idle.svg"]';
+    for (const [descriptor, error] of [
+      [{ staticFrame, behindPet: "yes" }, ".behindPet must be a boolean"],
+      [{ visibility: "hidden", behindPet: true }, " hidden descriptors cannot define placement"],
+      [{ behindPet: true }, ".behindPet requires staticFrame"],
+    ]) {
+      const errors = schema.validateTheme(validThemeJson({
+        customization: {
+          accessories: {
+            default: { staticFrame },
+            files: { "idle.svg": descriptor },
+          },
+        },
+      }));
+      assert.deepStrictEqual(errors, [descriptorPath + error]);
     }
   });
 

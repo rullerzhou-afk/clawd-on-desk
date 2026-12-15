@@ -1540,13 +1540,13 @@ function registerCodexCommandHooks(options = {}) {
   // ML heuristic flags that dispatcher's command line as
   // Trojan:Win32/Commando.A!ml on every Codex PowerShell launch (2026-09-03,
   // Threat ID 2147840094, clawd-on-desk#986), so the entry is now the direct
-  // call-operator form — AGENTS.md requires the PowerShell call operator; a
-  // bare `"node" "hook.js"` exits 1 — and codex-hook.js reads the same
-  // mutable sidecar itself and applies env before any hook code runs. The
-  // sidecar/manifest artifacts are still written (data-driven hook, installer
-  // recovery, Doctor validation). Remote installs never opt into the stable
-  // launcher and keep the env-prefixed direct form below. Note codex builds
-  // before openai/codex#22159 (2026-05) ignore commandWindows and would run
+  // call-operator form — docs/project/agents/codex.md requires the PowerShell
+  // call operator; a bare `"node" "hook.js"` exits 1 — and codex-hook.js reads
+  // the same mutable sidecar itself and applies env before any hook code runs.
+  // The sidecar/manifest artifacts are still written (data-driven hook,
+  // installer recovery, Doctor validation). Remote installs never opt into the
+  // stable launcher and keep the env-prefixed direct form below. Note codex
+  // builds before openai/codex#22159 (2026-05) ignore commandWindows and would run
   // the POSIX form on Windows.
   const baseCommandWindows = isWindowsHost
     ? (stableLauncher

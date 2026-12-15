@@ -691,4 +691,231 @@ describe("update bubble auto-close refresh", () => {
     harness.api.handleUpdateBubbleAction({ sender: bubble.webContents }, "dismiss");
     assert.deepStrictEqual(await pending, { action: "dismiss", source: "user" });
   });
+
+  function downloadingPayload(overrides = {}) {
+    return {
+      mode: "downloading",
+      title: "Update Clawd",
+      message: "Preparing update...",
+      version: "1.5.0",
+      progress: { percent: null },
+      requireAction: true,
+      defaultAction: "later",
+      ...overrides,
+    };
+  }
+
+  function progressMessages(bubble) {
+    return bubble.sent.filter((message) => message.channel === "update-bubble-progress");
+  }
+
+  // Replays the messages sent to the page the way the page applies them, so a
+  // test can assert what the user ends up seeing.
+  function replayPage(bubble) {
+    let view = null;
+    for (const { channel, payload } of bubble.sent) {
+      if (channel === "update-bubble-show") {
+        view = {
+          mode: payload.mode,
+          message: payload.message,
+          percent: payload.progress ? payload.progress.percent : undefined,
+        };
+      } else if (
+        channel === "update-bubble-progress"
+        && view && view.mode === "downloading" && view.percent !== undefined
+      ) {
+        view.message = payload.message;
+        view.percent = payload.percent;
+      }
+    }
+    return view;
+  }
+
+  it("refreshes a downloading bubble in place without restarting its auto-close countdown", async () => {
+    mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    mock.timers.setTime(100_000);
+    const harness = createHarness();
+    const pending = harness.api.showUpdateBubble(downloadingPayload());
+    const bubble = harness.api.getBubbleWindow();
+    let settled = false;
+    pending.then(() => { settled = true; });
+    const repositionsBefore = harness.orbitRepositions.length;
+
+    mock.timers.tick(4_000);
+    assert.strictEqual(harness.api.setUpdateBubbleProgress({ percent: 42, message: "42% downloaded" }), true);
+
+    assert.deepStrictEqual(bubble.sent.at(-1), {
+      channel: "update-bubble-progress",
+      payload: { percent: 42, message: "42% downloaded" },
+    });
+    assert.strictEqual(
+      bubble.sent.filter((message) => message.channel === "update-bubble-show").length,
+      1,
+      "progress must not resend the whole card",
+    );
+    assert.strictEqual(harness.orbitRepositions.length, repositionsBefore,
+      "progress must not reflow Orbit");
+    assert.equal(settled, false);
+
+    mock.timers.tick(4_999);
+    assert.strictEqual(bubble.isVisible(), true);
+    assert.equal(settled, false);
+    mock.timers.tick(1);
+    assert.deepStrictEqual(await pending, { action: "later", source: "autoClose" });
+    mock.timers.tick(250);
+    assert.strictEqual(bubble.isVisible(), false);
+  });
+
+  it("declines progress for bubbles that are not reporting a packaged download", async () => {
+    const harness = createHarness();
+    assert.strictEqual(harness.api.setUpdateBubbleProgress({ percent: 42, message: "42% downloaded" }), false,
+      "nothing is presented before the first bubble");
+
+    const payloads = [
+      downloadingPayload({ mode: "error", progress: undefined }),
+      downloadingPayload({ mode: "ready", progress: undefined }),
+      // Only a downloading card may carry a percentage, whatever the payload says.
+      downloadingPayload({ mode: "ready", progress: { percent: 42 } }),
+      // A source update downloads without a percentage.
+      downloadingPayload({ progress: undefined }),
+    ];
+    for (const payload of payloads) {
+      const pending = harness.api.showUpdateBubble(payload);
+      const bubble = harness.api.getBubbleWindow();
+      const sentBefore = bubble.sent.length;
+
+      assert.strictEqual(harness.api.setUpdateBubbleProgress({ percent: 42, message: "42% downloaded" }), false, payload.mode);
+      assert.strictEqual(bubble.sent.length, sentBefore, payload.mode);
+      harness.api.cleanup();
+      await pending;
+    }
+  });
+
+  it("ignores progress once the download bubble is no longer being presented", async () => {
+    mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    mock.timers.setTime(100_000);
+    const progress = { percent: 42, message: "42% downloaded" };
+
+    const autoClosed = createHarness();
+    const autoClosedResult = autoClosed.api.showUpdateBubble(downloadingPayload());
+    mock.timers.tick(9_000);
+    assert.deepStrictEqual(await autoClosedResult, { action: "later", source: "autoClose" });
+    assert.strictEqual(autoClosed.api.setUpdateBubbleProgress(progress), false);
+
+    const fading = createHarness();
+    fading.api.showUpdateBubble(downloadingPayload());
+    fading.api.hideUpdateBubble();
+    assert.strictEqual(fading.api.setUpdateBubbleProgress(progress), false);
+
+    const dismissed = createHarness();
+    dismissed.api.showUpdateBubble(downloadingPayload());
+    const dismissedBubble = dismissed.api.getBubbleWindow();
+    dismissed.api.handleUpdateBubbleAction({ sender: dismissedBubble.webContents }, "later");
+    assert.strictEqual(dismissed.api.setUpdateBubbleProgress(progress), false);
+
+    const disabled = createHarness();
+    disabled.setUpdateAutoCloseMs(0);
+    await disabled.api.showUpdateBubble(downloadingPayload());
+    assert.strictEqual(disabled.api.setUpdateBubbleProgress(progress), false);
+
+    mock.timers.tick(30_000);
+    // A disabled policy never creates a window, so there is nothing to inspect.
+    for (const harness of [autoClosed, fading, dismissed]) {
+      const bubble = harness.api.getBubbleWindow();
+      assert.strictEqual(bubble.isVisible(), false, "a late progress event must not bring the bubble back");
+      assert.deepStrictEqual(progressMessages(bubble), []);
+    }
+  });
+
+  it("delivers progress to a hidden download bubble without showing it or spending its auto-close time", async () => {
+    mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    mock.timers.setTime(100_000);
+    const harness = createHarness();
+    const pending = harness.api.showUpdateBubble(downloadingPayload());
+    const bubble = harness.api.getBubbleWindow();
+    let settled = false;
+    pending.then(() => { settled = true; });
+
+    mock.timers.tick(4_000);
+    harness.api.suspendForFullscreen();
+    mock.timers.tick(30_000);
+    assert.strictEqual(harness.api.setUpdateBubbleProgress({ percent: 42, message: "42% downloaded" }), true);
+    assert.strictEqual(bubble.isVisible(), false);
+    assert.deepStrictEqual(replayPage(bubble), { mode: "downloading", message: "42% downloaded", percent: 42 });
+    assert.equal(settled, false, "suspended time must not consume the auto-close budget");
+
+    // Manual Hide stacks on top of the fullscreen suspension.
+    harness.setPetHidden(true);
+    harness.api.resumeFromFullscreen();
+    assert.strictEqual(harness.api.setUpdateBubbleProgress({ percent: 100, message: "100% downloaded" }), true);
+    assert.strictEqual(bubble.isVisible(), false, "manual Hide keeps the presentation suspended");
+    assert.deepStrictEqual(replayPage(bubble), { mode: "downloading", message: "100% downloaded", percent: 100 });
+    assert.equal(settled, false);
+
+    harness.setPetHidden(false);
+    harness.api.syncVisibility(false);
+    assert.strictEqual(bubble.isVisible(), true);
+    assert.deepStrictEqual(replayPage(bubble), { mode: "downloading", message: "100% downloaded", percent: 100 });
+
+    // A stale Hide can flip petHidden without going through the suspend call.
+    harness.setPetHidden(true);
+    assert.strictEqual(harness.api.setUpdateBubbleProgress({ percent: 60, message: "60% downloaded" }), true);
+    assert.strictEqual(bubble.isVisible(), true, "progress must not change the window visibility either way");
+    assert.deepStrictEqual(replayPage(bubble), { mode: "downloading", message: "60% downloaded", percent: 60 });
+
+    mock.timers.tick(4_999);
+    assert.equal(settled, false);
+    mock.timers.tick(1);
+    assert.deepStrictEqual(await pending, { action: "later", source: "autoClose" });
+  });
+
+  it("starts the auto-close countdown when a download bubble created under manual Hide is shown", async () => {
+    mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    mock.timers.setTime(100_000);
+    const harness = createHarness();
+    harness.setPetHidden(true);
+    const pending = harness.api.showUpdateBubble(downloadingPayload());
+    const bubble = harness.api.getBubbleWindow();
+    let settled = false;
+    pending.then(() => { settled = true; });
+    assert.strictEqual(bubble.isVisible(), false);
+
+    assert.strictEqual(harness.api.setUpdateBubbleProgress({ percent: 100, message: "100% downloaded" }), true);
+    assert.strictEqual(bubble.isVisible(), false);
+    mock.timers.tick(30_000);
+    assert.equal(settled, false, "hidden time must not consume the auto-close budget");
+
+    harness.setPetHidden(false);
+    harness.api.syncVisibility(false);
+    assert.strictEqual(bubble.isVisible(), true);
+    assert.deepStrictEqual(replayPage(bubble), { mode: "downloading", message: "100% downloaded", percent: 100 });
+
+    mock.timers.tick(8_999);
+    assert.strictEqual(bubble.isVisible(), true);
+    assert.equal(settled, false);
+    mock.timers.tick(1);
+    assert.deepStrictEqual(await pending, { action: "later", source: "autoClose" });
+    mock.timers.tick(250);
+    assert.strictEqual(bubble.isVisible(), false);
+  });
+
+  it("replays the latest progress when the renderer finishes loading", async () => {
+    FakeBrowserWindow.startLoading = true;
+    const harness = createHarness();
+    harness.api.showUpdateBubble(downloadingPayload());
+    const bubble = harness.api.getBubbleWindow();
+
+    assert.strictEqual(harness.api.setUpdateBubbleProgress({ percent: 42, message: "42% downloaded" }), true);
+    assert.deepStrictEqual(progressMessages(bubble), []);
+
+    bubble.finishLoad();
+    const shows = bubble.sent.filter((message) => message.channel === "update-bubble-show");
+    assert.ok(shows.length > 0);
+    for (const show of shows) {
+      assert.strictEqual(show.payload.message, "42% downloaded");
+      assert.deepStrictEqual(show.payload.progress, { percent: 42 });
+    }
+    assert.deepStrictEqual(progressMessages(bubble), []);
+    harness.api.cleanup();
+  });
 });
