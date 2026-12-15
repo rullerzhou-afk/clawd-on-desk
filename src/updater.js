@@ -10,6 +10,30 @@ const RELEASES_LATEST_URL = "https://github.com/rullerzhou-afk/clawd-on-desk/rel
 const APT_GUIDE_URL = "https://apt.clawdondesk.com/";
 const DEPENDENCY_INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
 const UPDATE_ERROR_DETAIL_MAX_LENGTH = 8 * 1024;
+// Whole-package downloads report about once per second. At exactly 1000 ms the
+// two sides' clocks can differ by a millisecond, which would drop every other
+// event and refresh the UI every two seconds instead.
+const DOWNLOAD_PROGRESS_MIN_INTERVAL_MS = 900;
+
+// electron-updater reports `percent` on every progress event. `transferred` /
+// `total` is only a fallback for events that lack the field. No implicit
+// coercion: a string or missing field means "no progress" rather than a guess.
+function normalizeDownloadPercent(progress) {
+  let value = null;
+  if (!progress || typeof progress !== "object") return null;
+  if (typeof progress.percent === "number" && Number.isFinite(progress.percent)) {
+    value = progress.percent;
+  } else if (
+    typeof progress.transferred === "number" && Number.isFinite(progress.transferred)
+    && typeof progress.total === "number" && Number.isFinite(progress.total)
+    && progress.total > 0
+    && progress.transferred >= 0
+  ) {
+    value = (progress.transferred / progress.total) * 100;
+  }
+  if (!Number.isFinite(value)) return null;
+  return Math.min(100, Math.max(0, Math.floor(value)));
+}
 
 const UPDATE_ERROR_COPY = Object.freeze({
   NETWORK_OFFLINE: {
@@ -318,6 +342,9 @@ function initUpdater(ctx, deps = {}) {
   // a bubble closing must not discard it or invent a persisted installer path.
   // Discard this record when the updater reports an error.
   let downloadedUpdate = null;
+  // Time of the last accepted download-progress event for the current download.
+  // null until the first event of a download is accepted.
+  let lastDownloadProgressAt = null;
   let readyPrompt = null;
   let readyPromptGeneration = 0;
   let overlayKind = null;
@@ -342,6 +369,7 @@ function initUpdater(ctx, deps = {}) {
     updateStatus = stateName;
     const next = { state: stateName };
     if (details.version) next.version = String(details.version);
+    if (stateName === "downloading" && Number.isInteger(details.percent)) next.percent = details.percent;
     if (details.error) next.error = { ...details.error };
     updateCheckSnapshot = Object.freeze(next);
     if (typeof ctx.onUpdateCheckStatusChanged === "function") {
@@ -625,7 +653,7 @@ function initUpdater(ctx, deps = {}) {
   }
 
   function showInfoBubble(mode, title, message, extra = {}) {
-    return showBubble({
+    const payload = {
       mode,
       title,
       message,
@@ -635,7 +663,16 @@ function initUpdater(ctx, deps = {}) {
       defaultAction: extra.defaultAction != null ? extra.defaultAction : null,
       lang: ctx.lang || "en",
       requireAction: !!extra.requireAction,
-    });
+    };
+    if (Object.hasOwn(extra, "progress")) payload.progress = extra.progress;
+    return showBubble(payload);
+  }
+
+  // Menus are rebuilt from the published snapshot, so the rebuild has to follow
+  // the error publish or the tray keeps the pre-error label and stays disabled.
+  function publishUpdateError(report) {
+    publishUpdateCheckSnapshot("error", { error: report });
+    rebuildMenus();
   }
 
   async function showErrorBubble(detailOrReport, messageOverride = null) {
@@ -645,7 +682,7 @@ function initUpdater(ctx, deps = {}) {
     const report = candidate.code && candidate.copyText
       ? candidate
       : buildUpdateErrorReport(candidate.error || candidate.reason || candidate.detail, candidate);
-    publishUpdateCheckSnapshot("error", { error: report });
+    publishUpdateError(report);
     pulseState("error");
     const suggestionLabel = t("updateErrorSuggestionLabel", "Repair suggestion (for reference only):");
     return showBubble({
@@ -1351,7 +1388,7 @@ function initUpdater(ctx, deps = {}) {
       if (manual) {
         void showErrorBubble(report);
       } else {
-        publishUpdateCheckSnapshot("error", { error: report });
+        publishUpdateError(report);
       }
       return getUpdateCheckSnapshot();
     }
@@ -1463,10 +1500,13 @@ function initUpdater(ctx, deps = {}) {
         publishUpdateCheckSnapshot("downloading", { version: info.version });
         setOverlay("downloading");
         rebuildMenus();
+        // A new download starts its own throttle window.
+        lastDownloadProgressAt = null;
         await showInfoBubble(
           "downloading",
-          t("updateDownloading", "Downloading Update..."),
-          t("updateDownloading", "Downloading Update...")
+          t("updating", "Updating..."),
+          t("updatePreparing", "Preparing Update..."),
+          { version: info.version, progress: { percent: null } }
         );
         if (downloadedUpdate || installRequested) return;
         autoUpdater.downloadUpdate();
@@ -1486,6 +1526,33 @@ function initUpdater(ctx, deps = {}) {
         version: info.version,
         onPrimary,
       });
+    });
+
+    // Differential downloads report once per range with no throttling of their
+    // own, so several events can arrive within a few milliseconds.
+    autoUpdater.on("download-progress", (progress) => {
+      if (updateStatus !== "downloading") return;
+      // Defensive: every current path out of downloading also changes updateStatus.
+      if (downloadedUpdate || installRequested) return;
+      const percent = normalizeDownloadPercent(progress);
+      if (percent === null || percent === updateCheckSnapshot.percent) return;
+      const at = now();
+      // A negative gap means the system clock moved backwards; drop only
+      // gaps inside the throttle window so progress is not held back.
+      if (
+        lastDownloadProgressAt !== null
+        && percent !== 100
+        && at - lastDownloadProgressAt >= 0
+        && at - lastDownloadProgressAt < DOWNLOAD_PROGRESS_MIN_INTERVAL_MS
+      ) return;
+      lastDownloadProgressAt = at;
+      const message = t("updateDownloadProgress", "{percent}% downloaded")
+        .replace("{percent}", String(percent));
+      publishUpdateCheckSnapshot("downloading", { version: updateCheckSnapshot.version, percent });
+      rebuildMenus();
+      if (typeof ctx.setUpdateBubbleProgress === "function") {
+        ctx.setUpdateBubbleProgress({ percent, message });
+      }
     });
 
     autoUpdater.on("update-not-available", async () => {
@@ -1638,7 +1705,7 @@ function initUpdater(ctx, deps = {}) {
       if (manual) {
         void showErrorBubble(report);
       } else {
-        publishUpdateCheckSnapshot("error", { error: report });
+        publishUpdateError(report);
       }
       return getUpdateCheckSnapshot();
     }
@@ -1707,7 +1774,7 @@ function initUpdater(ctx, deps = {}) {
       if (manual) {
         void showErrorBubble(report);
       } else {
-        publishUpdateCheckSnapshot("error", { error: report });
+        publishUpdateError(report);
       }
       return getUpdateCheckSnapshot();
     }
@@ -1735,7 +1802,7 @@ function initUpdater(ctx, deps = {}) {
       if (manual) {
         void showErrorBubble(report);
       } else {
-        publishUpdateCheckSnapshot("error", { error: report });
+        publishUpdateError(report);
       }
     }
     return getUpdateCheckSnapshot();
@@ -1746,9 +1813,11 @@ function initUpdater(ctx, deps = {}) {
       case "checking":
         return t("checkingForUpdates", "Checking for Updates...");
       case "downloading":
-        return getRepoRoot()
-          ? t("updating", "Updating...")
-          : t("updateDownloading", "Downloading Update...");
+        if (getRepoRoot()) return t("updating", "Updating...");
+        return Number.isInteger(updateCheckSnapshot.percent)
+          ? t("updateDownloadingPercent", "Downloading Update... {percent}%")
+            .replace("{percent}", String(updateCheckSnapshot.percent))
+          : t("updatePreparing", "Preparing Update...");
       case "ready":
         return t("updateReady", "Update Ready");
       default:
@@ -1798,6 +1867,7 @@ module.exports.__test = {
   formatVersionForMessage,
   isUpdate404Error,
   classifyUpdateError,
+  normalizeDownloadPercent,
   sanitizeUpdateErrorDetail,
   shouldPromptNativeArm64,
   UPDATE_ERROR_DETAIL_MAX_LENGTH,

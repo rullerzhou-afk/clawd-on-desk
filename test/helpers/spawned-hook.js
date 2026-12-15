@@ -66,6 +66,9 @@ function createSpawnedHookHarness(options = {}) {
     for (const key of [
       "CLAUDE_CONFIG_DIR",
       "CODEX_HOME",
+      // A parent Codex Desktop session would make transcript-less fixture
+      // sessions look ephemeral. Tests that need it can opt in via runEnv.
+      "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
       "COPILOT_HOME",
       "GROK_HOOK_EVENT",
       "HERMES_HOME",
