@@ -392,7 +392,7 @@ CodeBuddy 状态同步（Claude Code 兼容 hook，command）：
   普通工具的 session trust 复用现有两步确认/coordinator；问题/计划不自动回答，身份/进程/会话/gate 变化撤权。
   协议、版本/平台支持、反馈顺序和真实验收见 docs/guides/codebuddy-native-interactions.md。
   精确同 SID/client/transcript/generation/活 PID 的重复 IDE SessionStart 保留卡片、receipt 和退役历史；新回合/身份变化/SessionEnd 撤权。
-  macOS CLI/IDE、Windows CLI/IDE 与 Linux CLI 已有真实原生交互验收；仅 IDE client 的精确 2.185.0 合约获支持，新 Windows UserCN 包实测 hook 2.188.1 属原已审阅族，冻结源码的答题/反馈/信任与 App 退出回归通过。
+  macOS CLI/IDE、Windows CLI/IDE 与 Linux CLI 已有真实原生交互验收；仅 IDE client 的 2.185.0、2.190.0 和仅 CLI 的 2.191.3 按精确版本支持，新 Windows UserCN 包实测 hook 2.188.1 属原已审阅族，冻结源码的答题/反馈/信任与 App 退出回归通过。
   Linux 官方旧 IDE 缺 reviewed conversation bridge，私有 auth/导航未验收；不能把 CLI 或 protocol 测试扩写成该 IDE 支持。
   Windows 点击时从深层 agent-harness.exe 路径向上定位安装目录；harness 退出而 sourcePid 仍活时，
   会话按普通会话超时退场，不立即删除。

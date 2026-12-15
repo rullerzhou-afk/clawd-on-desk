@@ -50,6 +50,30 @@ Electron 41.10.4. `npm run audit:assets` reported zero errors and zero warnings.
 The new hook helpers are included in the Remote SSH dependency closure, while
 remote native interaction remains disabled. `git diff --check` was clean.
 
+## macOS client-specific checks, 2026-12-16
+
+The Insiders IDE (5.2.0.46642179) emitted hook runtime 2.190.0. With the
+previous version check, the isolated conversation reached a native question
+but neither Start nor prompt started a worker. CLI 2.191.3 likewise had a
+pending plan in its transcript but did not start a worker. The two reviewed
+versions are accepted only for the clients that emitted them.
+
+Eight separate private-profile runs used the actual CLI and IDE, Electron
+permission controls and a deterministic loopback model. On each client:
+
+- Question answers and separately submitted plan feedback appeared in the
+  respective next model requests.
+- Approval completed the exact plan request and returned a native receipt.
+- One tool card and one trust confirmation produced two tool results without
+  another prompt. All four runs ended with zero grants, pending cards, worker
+  claims and private runtime files.
+
+The initial CLI 2.189.0 probe also revealed that a separate config directory
+does not isolate the CLI's automatic npm update. The 2.191.3 matrix used a
+private CLI copy and npm prefix with the updater disabled. The macOS IDE
+only published its bridge when retested under a short private output path.
+Neither result extends coverage to other CLI/IDE pairings or platforms.
+
 ## Linux CLI and desktop validation
 
 On 2026-12-07, a real TencentOS Server 4 x86_64 host used CLI runtime 2.189.0

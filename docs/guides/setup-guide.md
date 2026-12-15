@@ -102,8 +102,8 @@ interactions, and uncertain delivery remain in CodeBuddy. See
 runtime versions, platform verification, and lifecycle details.
 
 macOS CLI/IDE, Windows CLI/IDE and Linux CLI have real native-interaction
-validation. Exactly runtime 2.185.0 is accepted for the IDE client after
-reviewed contract checks. The Windows UserCN app 5.0.0.45672353 reports hook
+validation. IDE-only runtime exceptions are 2.185.0 and 2.190.0. CLI-only
+support includes exactly 2.191.3. The Windows UserCN app 5.0.0.45672353 reports hook
 runtime 2.188.1 and passed selected frozen-source regressions. The tested
 official Linux IDE lacks the reviewed bridge, and Linux
 session navigation remains unverified; CLI results do not establish IDE

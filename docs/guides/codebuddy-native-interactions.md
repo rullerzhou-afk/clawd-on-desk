@@ -42,10 +42,10 @@ make a choice on behalf of the user in those cases.
 Native compatibility is checked using the **hook runtime version**, which is
 different from the IDE's displayed application version. The current reviewed
 contracts accept runtime `2.188.x` from `2.188.1` and `2.189.x` from `2.189.0`.
-The frozen source also accepts exactly `2.185.0` with the
-`CodeBuddyIDE` client marker after private native-contract checks. That
-exception does not accept a CLI or another `2.185` patch. Unknown versions
-keep using CodeBuddy's native controls; tracking continues.
+Three additional versions have been verified for one client only: IDE
+`2.185.0` and `2.190.0`, and CLI `2.191.3`. Each exception requires the
+exact runtime and client. Other combinations keep native controls in
+CodeBuddy while session tracking continues.
 
 | Feature | Local CLI | Local IDE | Remote SSH / WSL |
 | --- | --- | --- | --- |
@@ -66,6 +66,7 @@ Real-consumer validation is recorded by carrier and platform:
 | --- | --- | --- |
 | macOS CLI | `2.189.0` | Questions, plan approval/feedback, tool trust and uncertain receipts through visible Electron controls. |
 | macOS IDE | `2.188.1` | Questions, plan approval/feedback and tool trust through the real conversation bridge and visible Electron controls. |
+| macOS CLI and IDE Insiders | `2.191.3` (CLI), `2.190.0` (IDE) | Separate private-profile runs with real Electron controls for questions, plan approval, plan feedback and session trust. |
 | Windows CLI | `2.189.0` | Core native interactions through ConPTY and visible Electron controls in the interactive desktop session; the detached worker continues after its command hook exits. |
 | Linux CLI | `2.189.0` | Five visible core cases, DND/opt-out/handoff and lifecycle cleanup, plus remote state/ordinary HTTP approval regression. Old CLI `2.146.0` retains its native question. |
 | Windows IDE, earlier runtime | Exact `2.185.0` IDE client | Reviewed client-specific exception: private first/follow-up questions, plan approval/feedback, native Allow/Deny, trust and app-exit checks passed. |

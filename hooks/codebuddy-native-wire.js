@@ -13,11 +13,11 @@ const MAX_BODY_BYTES = 256 * 1024;
 const NATIVE_TOOL_APPROVAL_NAMES = new Set(["Bash", "Read", "Write", "Edit", "Glob", "Grep", "PowerShell"]);
 
 function supportedVersion(version, client) {
-  // The Windows IDE ships an independent 2.185.0 hook runtime. Its exact native
-  // contract has been exercised; that exception does not authorize the CLI or
-  // another 2.185 patch. Keep the established 2.188/2.189 ranges unchanged.
+  // Independently reviewed runtimes only authorize their own carrier, not
+  // the other client or adjacent patches.
   return typeof version === "string" && (/^2\.(188\.[1-9]\d*|189\.(0|[1-9]\d*))$/.test(version)
-    || (client === "CodeBuddyIDE" && version === "2.185.0"));
+    || (client === "CLI" && version === "2.191.3")
+    || (client === "CodeBuddyIDE" && (version === "2.185.0" || version === "2.190.0")));
 }
 
 function prepareNativeRequest(data) {
