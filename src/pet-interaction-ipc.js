@@ -268,13 +268,16 @@ function registerPetInteractionIpc(options = {}) {
   on("pause-cursor-polling", () => {
     setIdlePaused(true);
   });
-  on("resume-from-reaction", () => {
+  on("resume-from-reaction", (_event, request) => {
     setIdlePaused(false);
     if (isMiniTransitioning()) return;
+    // Only a drag's resume can be a previous gesture's late one. A click
+    // reaction's resume must deliver the state, whatever the press recorded.
+    const fromDrag = !!request && request.fromDrag === true;
     // Only a press that has not started dragging can hold the lock while the
     // renderer ends the previous drag; then the resume must deliver the state.
     // Once it has started, the resume is the previous gesture's late one.
-    if (isDragLocked() && dragPoseStartedPress === dragLockHolderPress) return;
+    if (fromDrag && isDragLocked() && dragPoseStartedPress === dragLockHolderPress) return;
     sendToRenderer("state-change", getCurrentState(), getCurrentSvg(), { resumeFromReaction: true });
   });
   on("released-pose-fallback", (_event, request) => {
@@ -338,9 +341,12 @@ function registerPetInteractionIpc(options = {}) {
 
   on("start-drag-reaction", (_event, direction) => {
     const normalized = direction === "left" || direction === "right" ? direction : null;
-    if (isDragLocked()) dragPoseStartedPress = dragLockHolderPress;
-    if (requestDragReaction) requestDragReaction(normalized);
-    else sendToRenderer("start-drag-reaction", normalized);
+    // Record the press only once a drag pose is really on its way, so a theme
+    // without a drag asset cannot make main drop a click reaction's resume.
+    const issued = requestDragReaction
+      ? !!requestDragReaction(normalized)
+      : sendToRenderer("start-drag-reaction", normalized);
+    if (issued && isDragLocked()) dragPoseStartedPress = dragLockHolderPress;
   });
   on("end-drag-reaction", () => endDragPoseAfterGesture());
   on("play-click-reaction", (_event, svg, duration) => {

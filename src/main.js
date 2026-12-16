@@ -1845,17 +1845,36 @@ function requestClickReaction(file, duration) {
 // The renderer's released-pose fallback (a lost state reply, or media that
 // failed) swaps its file itself, without a visual request, so the projection
 // would keep naming the drag pose and its hit box. The renderer names the file
-// it drew; only its two fallback targets are accepted.
+// it is loading; only its two fallback targets are accepted.
+//
+// Accept it only while the released drag pose is still main's latest intent.
+// A renderer load failure leaves it so: the pending request is cleared and the
+// drag pose stays committed. A lost state reply stays pending instead, and the
+// projection's own settlement timeout re-requests it. Any newer intent has
+// either a request in flight or another visual committed.
 function requestReleasedPoseFallbackVisual(file) {
   if (typeof file !== "string" || !file || _mini.getMiniMode() || _mini.getMiniTransitioning()) return false;
-  const state = _state.getCurrentState();
-  if (file === _state.getCurrentSvg()) {
-    return !!requestDisplayedVisual(state, file, { logicalState: state, source: "state" });
-  }
+  if (petWindowRuntime.isDragLocked()) return false;
+  const snapshot = displayedVisualProjection?.getSnapshot();
+  if (!snapshot || snapshot.requested) return false;
   const theme = getActiveTheme();
+  if (!isThemeDragReactionVisual(snapshot.committed, theme)) return false;
+  const state = _state.getCurrentState();
+  // Known limit: a mirrored variant, a low-power static substitute or an
+  // idle-animation file is refused here; the projection then keeps the drag
+  // file until the next state change, as before.
+  if (file === _state.getCurrentSvg()) {
+    return !!requestDisplayedVisual(state, file, { logicalState: state });
+  }
   const initialIdleFile = getIdleVisualChoice() || (theme && theme.states && theme.states.idle?.[0]);
   if (file !== initialIdleFile) return false;
-  return !!requestDisplayedVisual("idle", file, { logicalState: state, source: "state" });
+  return !!requestDisplayedVisual("idle", file, { logicalState: state });
+}
+
+function isThemeDragReactionVisual(visual, theme) {
+  const drag = theme?.reactions?.drag;
+  return !!(drag && visual?.source === "reaction" && visual.themeId === theme._id
+    && visual.file && [drag.file, drag.fileLeft, drag.fileRight].includes(visual.file));
 }
 
 // state.js has already recorded the new logical state. Do not supersede a
@@ -1864,9 +1883,11 @@ function requestReleasedPoseFallbackVisual(file) {
 // the animation, a settlement callback) and skips this filter. That includes
 // resume-from-reaction carrying { resumeFromReaction: true }: the drag lock it
 // sees may already belong to the next press, which never ends a drag, so
-// nothing else would deliver the state. A resume from an earlier gesture that
-// arrives after that press has started dragging never gets this far: the
-// resume-from-reaction handler in pet-interaction-ipc.js drops it.
+// nothing else would deliver the state. A drag's resume from an earlier
+// gesture is dropped by the resume-from-reaction handler in
+// pet-interaction-ipc.js while the lock is still held by a press that has
+// started its drag pose; one that arrives after that press has released is
+// not dropped, and reaches this filter as an explicit request.
 function keepHeldDragForRefresh(state, file) {
   if (!isWin || !["idle", "working", "thinking"].includes(state)
       || !petWindowRuntime.isDragLocked() || doNotDisturb || pendingPermissions.length
@@ -1876,10 +1897,7 @@ function keepHeldDragForRefresh(state, file) {
 
   const snapshot = displayedVisualProjection?.getSnapshot();
   const active = snapshot?.requested || snapshot?.committed;
-  const theme = getActiveTheme();
-  const drag = theme?.reactions?.drag;
-  return !!(drag && active?.source === "reaction" && active.themeId === theme._id
-    && active.file && [drag.file, drag.fileLeft, drag.fileRight].includes(active.file));
+  return isThemeDragReactionVisual(active, getActiveTheme());
 }
 
 function sendToRenderer(channel, ...args) {

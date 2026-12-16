@@ -804,6 +804,18 @@ describe("renderer directional drag reactions (#620)", () => {
       assert.strictEqual(h.api.currentDisplayedState, "working");
     });
 
+    it("marks the drag's resume so main can tell it from a click reaction's", () => {
+      const h = dragging();
+      const resumes = () => h.electronCalls.filter((call) => call.name === "resumeFromReaction").map((call) => call.args);
+      h.electronHandlers.onEndDragReaction();
+      assert.deepStrictEqual(resumes(), [[true]]);
+      h.electronHandlers.onPlayClickReaction("tap.svg", 1000);
+      const reactionTimer = h.activeTimers().find((timer) => timer.ms === 1000);
+      reactionTimer.cleared = true;
+      reactionTimer.callback();
+      assert.deepStrictEqual(resumes(), [[true], []]);
+    });
+
     it("keeps one release check when a new drag starts and ends before the first fires", () => {
       const h = dragging();
       h.electronHandlers.onEndDragReaction();
@@ -4034,6 +4046,13 @@ describe("renderer deep sleep on AC (#1449)", () => {
       assert.deepStrictEqual(
         harness.sentToMain.filter((entry) => entry.channel === "released-pose-fallback").map((entry) => entry.args),
         [[{ file: "rest.svg" }], [{ file: null }]]
+      );
+      harness.electronAPI.resumeFromReaction(true);
+      harness.electronAPI.resumeFromReaction(1);
+      harness.electronAPI.resumeFromReaction();
+      assert.deepStrictEqual(
+        harness.sentToMain.filter((entry) => entry.channel === "resume-from-reaction").map((entry) => entry.args),
+        [[{ fromDrag: true }], [{ fromDrag: false }], [{ fromDrag: false }]]
       );
     } finally {
       harness.restore();

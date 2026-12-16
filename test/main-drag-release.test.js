@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { registerPetInteractionIpc } = require("../src/pet-interaction-ipc");
+const { createDisplayedVisualProjection } = require("../src/displayed-visual-projection");
 
 // Runs the real onStrandedDragLockReleased hook body from main.js (plus the
 // finishStrandedDragGesture helper it uses) with the given globals; returns
@@ -421,6 +422,71 @@ function heldPoseHarness() {
   return { ctx, requests, projection, current, send: (...args) => ctx.sendToRenderer("state-change", ...args) };
 }
 
+// The fallback guard runs against a real projection, so a superseded request
+// and a committed visual behave as they do in the app.
+function fallbackHarness() {
+  const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
+  const from = main.indexOf("function inferVisualSource(");
+  const to = main.indexOf("function sendToHitWin(", from);
+  assert.ok(from >= 0 && to > from);
+  const theme = {
+    _id: "test",
+    states: { idle: ["rest.svg"], notification: ["notify.svg"], working: ["work.svg"] },
+    reactions: { drag: { file: "held.svg", fileLeft: "left.svg" } },
+  };
+  const current = { name: "working", file: "work.svg" };
+  const delivered = [];
+  const ctx = {
+    isWin: true, doNotDisturb: false, pendingPermissions: [], roamHeadingLeft: false, petOnRightSide: false,
+    companionPets: { syncs: 0, scheduleSync() { this.syncs++; } },
+    getActiveTheme: () => theme,
+    getIdleVisualChoice: () => null,
+    collectRequiredAssetFiles: () => ["rest.svg", "notify.svg", "work.svg", "held.svg", "left.svg", "click.svg"],
+    _state: {
+      getCurrentState: () => current.name, getCurrentSvg: () => current.file,
+      isSettingsPreviewVisual: () => false, resolveHitBoxForSvg: () => ({ width: 100, height: 100 }),
+    },
+    petWindowRuntime: { isDragLocked: () => true, isPetEffectivelyHidden: () => false },
+    _mini: { getMiniMode: () => false, getMiniEdge: () => "right", getMiniTransitioning: () => false },
+    themeRuntime: { isReloadInProgress: () => false },
+    getNearestWorkArea: () => ({ x: 0, y: 0, width: 1000, height: 800 }),
+    getPetWindowBounds: () => ({ x: 100, y: 100, width: 100, height: 100 }),
+    syncPetScreenSide: () => {},
+    resolveMirroredFile: (_theme, file) => file,
+    isVisualMirrored: () => false,
+    sendRawToRenderer: (channel, ...args) => { delivered.push({ channel, args }); return true; },
+  };
+  vm.runInNewContext(main.slice(from, to), ctx);
+  // Start from the drag pose the release left behind.
+  ctx.displayedVisualProjection = createDisplayedVisualProjection({ deadlineMs: 1000 });
+  ctx.requestDragReaction("left");
+  settleLast(delivered, ctx.displayedVisualProjection);
+  // The user has let go by the time the renderer's fallback arrives.
+  ctx.petWindowRuntime.isDragLocked = () => false;
+  return {
+    ctx, theme, current, delivered,
+    projection: ctx.displayedVisualProjection,
+    request: (file) => ctx.requestReleasedPoseFallbackVisual(file),
+    settle: () => settleLast(delivered, ctx.displayedVisualProjection),
+  };
+}
+
+function settleLast(delivered, projection) {
+  const last = delivered[delivered.length - 1];
+  assert.ok(last && last.args[0] && typeof last.args[0].visualGeneration === "number", "the last delivered payload is a visual request");
+  const payload = last.args[0];
+  return projection.settle({
+    visualGeneration: payload.visualGeneration,
+    themeId: payload.themeId,
+    displayState: payload.displayState,
+    requestedFile: payload.file,
+    outcome: "swapped",
+    channel: "object",
+    verified: true,
+    actualFile: payload.file,
+  });
+}
+
 // The real onRenderProcessGone handler from main.js, run on a fake context.
 function loadCrashRecovery(overrides = {}) {
   const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
@@ -596,34 +662,90 @@ test("main gives the interaction IPC the real drag lock for the late-resume guar
   );
 });
 
-test("a released-pose fallback is requested only for the current state's file or the theme's initial idle", () => {
-  const h = heldPoseHarness();
-  const request = (file) => h.ctx.requestReleasedPoseFallbackVisual(file);
+test("a released-pose fallback is requested only while the released drag pose is still main's latest intent", () => {
+  // The renderer sends the fallback when it swaps on its own. A newer intent
+  // that reached main first would be superseded by it, so refuse then.
+  const h = fallbackHarness();
+  const snapshot = () => h.projection.getSnapshot();
+  assert.equal(snapshot().requested, null);
+  assert.equal(snapshot().committed.file, "left.svg", "the drag pose is what the release left committed");
 
-  assert.equal(request("work.svg"), true, "stage one redraws the current state's file");
-  assert.deepStrictEqual(
-    h.requests.map(({ state, file, options }) => ({ state, file, ...options })),
-    [{ state: "working", file: "work.svg", logicalState: "working", source: "state" }],
-  );
-  assert.equal(request("rest.svg"), true, "stage two redraws the theme's initial idle file");
-  assert.deepStrictEqual(
-    h.requests.map(({ state, file, options }) => ({ state, file, ...options })),
-    [
-      { state: "working", file: "work.svg", logicalState: "working", source: "state" },
-      { state: "idle", file: "rest.svg", logicalState: "working", source: "state" },
-    ],
-  );
+  assert.equal(h.request("work.svg"), true, "stage one redraws the current state's file");
+  let last = h.delivered[h.delivered.length - 1];
+  assert.equal(last.channel, "state-change");
+  assert.equal(last.args[0].file, "work.svg");
+  assert.equal(last.args[0].displayState, "working", "stage one is requested as the current state");
+  assert.equal(last.args[0].logicalState, "working");
+  assert.deepEqual({ ...snapshot().requested }, { ...snapshot().requested, file: "work.svg", source: "state" });
+  h.settle();
+  assert.equal(snapshot().committed.file, "work.svg", "the fallback request commits");
 
-  assert.equal(request("held.svg"), false, "the drag pose itself is refused");
-  assert.equal(request("click.svg"), false, "any other theme file is refused");
-  assert.equal(request(null), false);
-  assert.equal(h.requests.length, 2, "a refused file issues nothing");
-  h.ctx._mini.getMiniMode = () => true;
-  assert.equal(request("rest.svg"), false, "mini mode keeps its own visual");
-  h.ctx._mini.getMiniMode = () => false;
-  h.ctx._mini.getMiniTransitioning = () => true;
-  assert.equal(request("rest.svg"), false, "a mini transition is not interrupted");
-  assert.equal(h.requests.length, 2);
+  // A newer intent leaves a request in flight or a non-drag visual committed.
+  const refused = fallbackHarness();
+  refused.ctx.petWindowRuntime.isDragLocked = () => true;
+  assert.equal(refused.request("work.svg"), false, "refused while a new press holds the lock");
+  assert.equal(refused.delivered.length, 1, "a refused fallback issues nothing");
+
+  const notified = fallbackHarness();
+  notified.ctx.sendToRenderer("state-change", "notification", "notify.svg");
+  assert.equal(notified.request("work.svg"), false, "refused while a newer request is in flight");
+  assert.equal(notified.delivered.length, 2, "only the notification was delivered");
+
+  const clicked = fallbackHarness();
+  clicked.ctx.requestClickReaction("click.svg", 500);
+  clicked.settle();
+  assert.equal(clicked.request("work.svg"), false, "refused once a click reaction is committed");
+  assert.equal(clicked.delivered.length, 2);
+
+  const stated = fallbackHarness();
+  stated.ctx.sendToRenderer("state-change", "working", "work.svg");
+  stated.settle();
+  assert.equal(stated.request("work.svg"), false, "refused once a state visual is committed");
+
+  const reset = fallbackHarness();
+  reset.projection.reset({ themeId: "test", logicalState: "working" });
+  assert.equal(reset.request("work.svg"), false, "refused after the projection was reset");
+});
+
+test("a released-pose fallback is refused for other files and while mini mode or a mini transition owns the visual", () => {
+  // Everything else would be accepted here: the drag reaction is committed,
+  // nothing is in flight and the lock is free.
+  const h = fallbackHarness();
+  const visualRequests = () => h.delivered.filter((entry) => entry.channel !== "pet-screen-side").length;
+  assert.equal(h.request("click.svg"), false, "another theme file is refused");
+  assert.equal(h.request("held.svg"), false, "the drag file itself is refused");
+  assert.equal(h.request(null), false);
+  assert.equal(h.request("rest.svg"), true, "the theme's initial idle is accepted, so the refusals above come from the target check");
+  assert.equal(visualRequests(), 2, "only the accepted fallback issued a request");
+
+  for (const mini of [{ getMiniMode: () => true }, { getMiniTransitioning: () => true }]) {
+    const m = fallbackHarness();
+    Object.assign(m.ctx._mini, mini);
+    assert.equal(m.request("rest.svg"), false, "mini mode keeps its own visual");
+    assert.equal(m.request("work.svg"), false, "a mini transition is not interrupted");
+    assert.equal(m.delivered.length, 1, "a refused fallback issues nothing");
+  }
+});
+
+test("a released-pose fallback can also redraw the theme's initial idle file", () => {
+  // Stage two names the idle file main would choose too: the user's pick, or
+  // the theme's default when there is none.
+  for (const [choice, accepted, other] of [
+    [null, "rest.svg", "picked.svg"],
+    ["picked.svg", "picked.svg", "rest.svg"],
+  ]) {
+    const h = fallbackHarness();
+    h.ctx.getIdleVisualChoice = () => choice;
+    assert.equal(h.request(accepted), true, "stage two redraws the idle file main would choose");
+    const last = h.delivered[h.delivered.length - 1];
+    assert.equal(last.channel, "state-change");
+    assert.equal(last.args[0].file, accepted);
+    assert.equal(last.args[0].displayState, "idle");
+    assert.equal(last.args[0].source, "idle-animation");
+    const delivered = h.delivered.length;
+    assert.equal(h.request(other), false, "the other idle file is refused");
+    assert.equal(h.delivered.length, delivered, "a refused fallback issues nothing");
+  }
 });
 
 test("a held drag still allows decisions, transitions, previews and explicit requests", () => {

@@ -2445,8 +2445,9 @@ function watchReleasedPose() {
       releaseCheck = setTimeout(check, RELEASE_CHECK_MS);
     }
     swapToFile(target, target === _initialIdleSvg ? "idle" : currentState);
-    // This swap carries no visual request. Ask main to request the file now
-    // drawn, so its projection and hit box leave the drag pose too.
+    // This swap carries no visual request. Ask main to request the file this
+    // swap is loading (it commits only once its media is verified), so main's
+    // projection and hit box leave the drag pose too.
     window.electronAPI.requestReleasedPoseFallback(target);
   }
   releaseCheck = setTimeout(check, RELEASE_CHECK_MS);
@@ -2471,7 +2472,9 @@ function endDragReaction() {
       && [endedFile, _dragSvg, _dragSvgs.left, _dragSvgs.right].includes(currentDisplayedSvg)) {
     watchReleasedPose();
   }
-  window.electronAPI.resumeFromReaction();
+  // Mark it as a drag's resume: main may drop a previous drag's late one, but
+  // never a click reaction's.
+  window.electronAPI.resumeFromReaction(true);
 }
 
 // --- Generic swap function: handles both <object> and <img> channels ---

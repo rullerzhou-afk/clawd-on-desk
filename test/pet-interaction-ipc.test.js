@@ -117,6 +117,7 @@ function createHarness(overrides = {}) {
     setLowPowerIdlePaused: (value) => calls.push(["setLowPowerIdlePaused", value]),
     refreshLowPowerVisual: () => calls.push(["refreshLowPowerVisual"]),
     requestReleasedPoseFallback: overrides.requestReleasedPoseFallback,
+    requestDragReaction: overrides.requestDragReaction,
     isReactionVisualActive: () => state.reactionVisualActive === true,
     revealSessionHud: () => calls.push(["revealSessionHud"]),
     statPath: async (p) => {
@@ -348,13 +349,48 @@ test("resume-from-reaction from an earlier gesture is dropped once the holding p
   falling = false;
   finishGravityFall(false, null);
   ipcMain.send("start-drag-reaction", "left");
-  ipcMain.send("resume-from-reaction");
+  ipcMain.send("resume-from-reaction", { fromDrag: true });
 
   assert.deepStrictEqual(stateChanges(), []);
   assert.ok(calls.some(([name, value]) => name === "setIdlePaused" && value === false), "cursor polling still resumes");
 
   ipcMain.send("drag-lock", false, undefined, 7);
+  ipcMain.send("resume-from-reaction", { fromDrag: true });
+  assert.deepStrictEqual(stateChanges(), [
+    ["sendToRenderer", "state-change", "idle", "idle.svg", { resumeFromReaction: true }],
+  ]);
+});
+
+test("a click reaction's resume is delivered even when a drag press holds the lock", () => {
+  // Only a drag's late resume can replace a new drag pose, so only that one is
+  // dropped. endReaction() sends its resume without the drag mark.
+  const { ipcMain, calls } = createHarness();
+  const stateChanges = () => calls.filter(([, channel]) => channel === "state-change");
+
+  ipcMain.send("drag-lock", true, "mouse", 1);
+  ipcMain.send("start-drag-reaction", "left");
   ipcMain.send("resume-from-reaction");
+  ipcMain.send("resume-from-reaction", { fromDrag: "yes" });
+
+  assert.deepStrictEqual(stateChanges(), [
+    ["sendToRenderer", "state-change", "idle", "idle.svg", { resumeFromReaction: true }],
+    ["sendToRenderer", "state-change", "idle", "idle.svg", { resumeFromReaction: true }],
+  ]);
+});
+
+test("a start that issued no drag pose does not make the press a drag for the resume guard", () => {
+  // A theme without a drag asset for the direction: main answers nothing, the
+  // renderer never enters a drag pose, and the resume that follows (from the
+  // click reaction still playing) must still deliver the state.
+  const issued = [];
+  const { ipcMain, calls } = createHarness({ requestDragReaction: (direction) => issued.push(direction) && null });
+  const stateChanges = () => calls.filter(([, channel]) => channel === "state-change");
+
+  ipcMain.send("drag-lock", true, "mouse", 1);
+  ipcMain.send("start-drag-reaction", "left");
+  ipcMain.send("resume-from-reaction", { fromDrag: true });
+
+  assert.deepStrictEqual(issued, ["left"]);
   assert.deepStrictEqual(stateChanges(), [
     ["sendToRenderer", "state-change", "idle", "idle.svg", { resumeFromReaction: true }],
   ]);

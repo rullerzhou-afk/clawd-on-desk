@@ -76,7 +76,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   reportSoundPlaybackError: (payload) => ipcRenderer.send("sound-playback-error", payload),
   // Render window → main (cursor polling control during reactions)
   pauseCursorPolling: () => ipcRenderer.send("pause-cursor-polling"),
-  resumeFromReaction: () => ipcRenderer.send("resume-from-reaction"),
+  resumeFromReaction: (fromDrag) => ipcRenderer.send("resume-from-reaction", { fromDrag: fromDrag === true }),
   notifyPetVisualReady: () => ipcRenderer.send("pet-visual-ready"),
   notifyPetVisualSettled: (payload) => {
     if (!payload || typeof payload !== "object") return;
