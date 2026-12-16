@@ -2412,6 +2412,8 @@ function startDragReaction(requestOrDirection, legacyDirection) {
 // The normal state reply owns the next pose. Only recover if the released
 // drag is still on screen after the reply was lost or its media failed.
 const RELEASE_CHECK_MS = 250;
+// One object load and its image fallback, with room to spare.
+const RELEASE_CHECK_WAITS = Math.ceil(3 * SWAP_LOAD_FALLBACK_MS / RELEASE_CHECK_MS);
 let releaseCheck = null;
 
 function cancelReleaseCheck() {
@@ -2420,15 +2422,15 @@ function cancelReleaseCheck() {
 }
 
 function watchReleasedPose() {
-  const pose = clawdEl;
   const file = currentDisplayedSvg;
   let retried = false;
-  // Allow time for an object load and its image fallback. Never replace
-  // an in-flight request, even when the wait budget expires.
-  let waits = Math.ceil(3 * SWAP_LOAD_FALLBACK_MS / RELEASE_CHECK_MS);
+  // Never replace an in-flight request, even when the wait budget expires.
+  let waits = RELEASE_CHECK_WAITS;
   function check() {
     releaseCheck = null;
-    if (isReacting || isDragReacting || pose !== clawdEl || file !== currentDisplayedSvg
+    // Judged by what is drawn, not by element: an accessory change or a
+    // display-scale reload can re-render the same drag file as a new element.
+    if (isReacting || isDragReacting || file !== currentDisplayedSvg
         || currentDisplayedState !== null) return;
     if (pendingNext) {
       if (waits-- > 0) releaseCheck = setTimeout(check, RELEASE_CHECK_MS);
@@ -2438,9 +2440,15 @@ function watchReleasedPose() {
     if (!target) return;
     if (target !== _initialIdleSvg) {
       retried = true;
+      // The second stage waits for its own load.
+      waits = RELEASE_CHECK_WAITS;
       releaseCheck = setTimeout(check, RELEASE_CHECK_MS);
     }
     swapToFile(target, target === _initialIdleSvg ? "idle" : currentState);
+    // This swap carries no visual request. Ask main to request the file this
+    // swap is loading (it commits only once its media is verified), so main's
+    // projection and hit box leave the drag pose too.
+    window.electronAPI.requestReleasedPoseFallback(target);
   }
   releaseCheck = setTimeout(check, RELEASE_CHECK_MS);
 }
@@ -2464,7 +2472,9 @@ function endDragReaction() {
       && [endedFile, _dragSvg, _dragSvgs.left, _dragSvgs.right].includes(currentDisplayedSvg)) {
     watchReleasedPose();
   }
-  window.electronAPI.resumeFromReaction();
+  // Mark it as a drag's resume: main may drop a previous drag's late one, but
+  // never a click reaction's.
+  window.electronAPI.resumeFromReaction(true);
 }
 
 // --- Generic swap function: handles both <object> and <img> channels ---

@@ -76,7 +76,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   reportSoundPlaybackError: (payload) => ipcRenderer.send("sound-playback-error", payload),
   // Render window → main (cursor polling control during reactions)
   pauseCursorPolling: () => ipcRenderer.send("pause-cursor-polling"),
-  resumeFromReaction: () => ipcRenderer.send("resume-from-reaction"),
+  resumeFromReaction: (fromDrag) => ipcRenderer.send("resume-from-reaction", { fromDrag: fromDrag === true }),
   notifyPetVisualReady: () => ipcRenderer.send("pet-visual-ready"),
   notifyPetVisualSettled: (payload) => {
     if (!payload || typeof payload !== "object") return;
@@ -96,6 +96,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   requestLowPowerVisualRefresh: (request) => ipcRenderer.send("low-power-visual-refresh", {
     state: request && typeof request.state === "string" ? request.state : null,
     file: request && typeof request.file === "string" ? request.file : null,
+  }),
+  requestReleasedPoseFallback: (file) => ipcRenderer.send("released-pose-fallback", {
+    file: typeof file === "string" ? file : null,
   }),
   reportSystemWakeStatus: (payload) => ipcRenderer.send("system-wake-status", payload),
   reportAccessoryMirror: (mirrored) => ipcRenderer.send("accessory-mirror", !!mirrored),

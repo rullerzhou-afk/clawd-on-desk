@@ -66,7 +66,9 @@ function createHarness(overrides = {}) {
     refreshIdleVisualAfterDrag: overrides.refreshIdleVisualAfterDrag,
     settleVisual: (event, payload) => calls.push(["settleVisual", event.sender, payload]),
     recoverVisiblePetAfterRendererLoad: (event) => calls.push(["recoverVisiblePetAfterRendererLoad", event.sender]),
-    setDragLocked: (value, delta) => calls.push(["setDragLocked", value, ...(delta ? [delta] : [])]),
+    // Mirrors main: the runtime lock follows every setDragLocked the module asks for.
+    setDragLocked: (value, delta) => { state.dragLocked = value; calls.push(["setDragLocked", value, ...(delta ? [delta] : [])]); },
+    isDragLocked: overrides.isDragLocked || (() => state.dragLocked === true),
     onDragWatchdogStart: overrides.onDragWatchdogStart,
     onDragLockAcquired: overrides.onDragLockAcquired,
     setMouseOverPet: (value) => calls.push(["setMouseOverPet", value]),
@@ -114,6 +116,8 @@ function createHarness(overrides = {}) {
     focusSession: (sessionId, options) => calls.push(["focusSession", sessionId, options]),
     setLowPowerIdlePaused: (value) => calls.push(["setLowPowerIdlePaused", value]),
     refreshLowPowerVisual: () => calls.push(["refreshLowPowerVisual"]),
+    requestReleasedPoseFallback: overrides.requestReleasedPoseFallback,
+    requestDragReaction: overrides.requestDragReaction,
     isReactionVisualActive: () => state.reactionVisualActive === true,
     revealSessionHud: () => calls.push(["revealSessionHud"]),
     statPath: async (p) => {
@@ -176,6 +180,7 @@ test("pet interaction IPC registers owned channels and disposes them", () => {
     "pet-visual-ready",
     "pet-visual-settled",
     "play-click-reaction",
+    "released-pose-fallback",
     "resume-from-reaction",
     "show-context-menu",
     "start-drag-reaction",
@@ -324,6 +329,97 @@ test("resume-from-reaction flags its state-change so main cannot drop it as a he
     ["sendToRenderer", "state-change", "thinking", "think.svg", { resumeFromReaction: true }],
   ]);
   assert.strictEqual(dragLocked(), true, "the resume arrives while the catching press still holds the lock");
+});
+
+test("resume-from-reaction from an earlier gesture is dropped once the holding press has started dragging", () => {
+  // Catch, then drag at once: the new drag's start-drag-reaction reaches main
+  // before the renderer's late resume. Its state-change would cancel the new
+  // drag pose; this drag's own end sends a fresh resume.
+  let falling = true;
+  let finishGravityFall;
+  const { ipcMain, calls } = createHarness({
+    isGravityFalling: () => falling,
+    setGravityFallEndHandler: (handler) => { finishGravityFall = handler; },
+  });
+  const stateChanges = () => calls.filter(([, channel]) => channel === "state-change");
+
+  ipcMain.send("drag-end", true);
+  ipcMain.send("end-drag-reaction");
+  ipcMain.send("drag-lock", true);
+  falling = false;
+  finishGravityFall(false, null);
+  ipcMain.send("start-drag-reaction", "left");
+  ipcMain.send("resume-from-reaction", { fromDrag: true });
+
+  assert.deepStrictEqual(stateChanges(), []);
+  assert.ok(calls.some(([name, value]) => name === "setIdlePaused" && value === false), "cursor polling still resumes");
+
+  ipcMain.send("drag-lock", false, undefined, 7);
+  ipcMain.send("resume-from-reaction", { fromDrag: true });
+  assert.deepStrictEqual(stateChanges(), [
+    ["sendToRenderer", "state-change", "idle", "idle.svg", { resumeFromReaction: true }],
+  ]);
+});
+
+test("a click reaction's resume is delivered even when a drag press holds the lock", () => {
+  // Only a drag's late resume can replace a new drag pose, so only that one is
+  // dropped. endReaction() sends its resume without the drag mark.
+  const { ipcMain, calls } = createHarness();
+  const stateChanges = () => calls.filter(([, channel]) => channel === "state-change");
+
+  ipcMain.send("drag-lock", true, "mouse", 1);
+  ipcMain.send("start-drag-reaction", "left");
+  ipcMain.send("resume-from-reaction");
+  ipcMain.send("resume-from-reaction", { fromDrag: "yes" });
+
+  assert.deepStrictEqual(stateChanges(), [
+    ["sendToRenderer", "state-change", "idle", "idle.svg", { resumeFromReaction: true }],
+    ["sendToRenderer", "state-change", "idle", "idle.svg", { resumeFromReaction: true }],
+  ]);
+});
+
+test("a start that issued no drag pose does not make the press a drag for the resume guard", () => {
+  // A theme without a drag asset for the direction: main answers nothing, the
+  // renderer never enters a drag pose, and the resume that follows (from the
+  // click reaction still playing) must still deliver the state.
+  const issued = [];
+  const { ipcMain, calls } = createHarness({ requestDragReaction: (direction) => issued.push(direction) && null });
+  const stateChanges = () => calls.filter(([, channel]) => channel === "state-change");
+
+  ipcMain.send("drag-lock", true, "mouse", 1);
+  ipcMain.send("start-drag-reaction", "left");
+  ipcMain.send("resume-from-reaction", { fromDrag: true });
+
+  assert.deepStrictEqual(issued, ["left"]);
+  assert.deepStrictEqual(stateChanges(), [
+    ["sendToRenderer", "state-change", "idle", "idle.svg", { resumeFromReaction: true }],
+  ]);
+});
+
+test("resume-from-reaction still reaches a normal release and a later press that has not started dragging", () => {
+  const { ipcMain, calls } = createHarness();
+  const stateChanges = () => calls.filter(([, channel]) => channel === "state-change");
+  const expected = ["sendToRenderer", "state-change", "idle", "idle.svg", { resumeFromReaction: true }];
+
+  ipcMain.send("drag-lock", true, "mouse", 1);
+  ipcMain.send("start-drag-reaction", "left");
+  ipcMain.send("drag-lock", false, "mouse", 1);
+  ipcMain.send("resume-from-reaction");
+  ipcMain.send("drag-lock", true, "mouse", 2);
+  ipcMain.send("resume-from-reaction");
+
+  assert.deepStrictEqual(stateChanges(), [expected, expected]);
+});
+
+test("released-pose-fallback hands main only a file name", () => {
+  const seen = [];
+  const { ipcMain } = createHarness({ requestReleasedPoseFallback: (file) => seen.push(file) });
+
+  ipcMain.send("released-pose-fallback", { file: "rest.svg", extra: 1 });
+  ipcMain.send("released-pose-fallback", { file: 7 });
+  ipcMain.send("released-pose-fallback", null);
+
+  assert.deepStrictEqual(seen, ["rest.svg"]);
 });
 
 test("pet interaction IPC relays only supported drag directions", () => {
