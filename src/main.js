@@ -611,6 +611,9 @@ const _settingsController = createSettingsController({
       return removeFromWsl(distro, { agentId, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath });
     },
     cleanupIntegrations: async (options = {}) => {
+      // About cleanup removes every tool, so a startup sync still waiting on its
+      // Node lookup would only re-register what this is about to remove.
+      _server.cancelStartupIntegrationSync();
       // Claude hooks + statusline unregister as one queue task, awaited here so
       // it settles (and any in-flight repair drains) before the generic cleaner
       // runs. hooks/cleanup-integrations.js records this precomputed result
@@ -6933,8 +6936,17 @@ if (!gotTheLock) {
     try { startUpdateScheduler(); } catch (err) { updateLog(`scheduler start failed: ${err && err.message}`); }
 
     // Deferred so any startup Codex hook sync has settled before we read the
-    // on-disk hook state; unref'd so it never blocks a fast quit.
-    const codexHookNudgeTimer = setTimeout(maybeNudgeCodexHookHealth, 4000);
+    // on-disk hook state; unref'd so it never blocks a fast quit. The startup
+    // sync now waits on an async Node lookup, so give it a bounded wait.
+    const codexHookNudgeTimer = setTimeout(() => {
+      const startupSyncCap = new Promise((resolve) => {
+        const cap = setTimeout(resolve, 15_000);
+        if (cap && typeof cap.unref === "function") cap.unref();
+      });
+      void Promise.race([_server.whenStartupIntegrationsSynced(), startupSyncCap]).then(() => {
+        if (!isQuitting) maybeNudgeCodexHookHealth();
+      });
+    }, 4000);
     if (codexHookNudgeTimer && typeof codexHookNudgeTimer.unref === "function") codexHookNudgeTimer.unref();
   });
 
