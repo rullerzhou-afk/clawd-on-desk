@@ -92,7 +92,7 @@ describe("CodeBuddy IDE Windows PID cache", () => {
       [...getB1aAgentConfig("codebuddy").agentNames].sort(),
       [...CODEBUDDY_AGENT_NAMES.win].sort(),
     );
-    assert.equal(CODEBUDDY_AGENT_NAMES.mac.has("agent-harness"), false, "POSIX resolution is unchanged");
+    assert.equal(CODEBUDDY_AGENT_NAMES.mac.has("agent-harness"), true, "the IDE's POSIX harness is a lifecycle owner");
   });
 });
 

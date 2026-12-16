@@ -190,6 +190,7 @@ describe("PR #1386 follow-up: CodeBuddy hook metadata", () => {
       client: "CodeBuddyIDE",
     }, {});
     assert.deepEqual(body, {
+      hook_source: "codebuddy-hook",
       codebuddy_client: "CodeBuddyIDE",
       session_title: "分辨率分别是？",
       session_title_from_prompt: true,
@@ -201,11 +202,13 @@ describe("PR #1386 follow-up: CodeBuddy hook metadata", () => {
     assert.deepEqual(attachSessionMetadata("UserPromptSubmit", {
       session_title: "正式标题", prompt: "ignored", client: "CLI",
     }, {}), {
+      hook_source: "codebuddy-hook",
       codebuddy_client: "CLI",
       session_title: "正式标题",
       session_title_from_prompt: false,
     });
     assert.deepEqual(attachSessionMetadata("Stop", { client: "CLI" }, {}), {
+      hook_source: "codebuddy-hook",
       codebuddy_client: "CLI",
     });
   });

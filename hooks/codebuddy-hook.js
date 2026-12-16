@@ -16,6 +16,8 @@ const {
   applyOrcaPaneKey,
   processAlive,
 } = require("./shared-process");
+const { startNativeInteractionWorker } = require("./codebuddy-native-interactions");
+const { createNativeHandoffRequest, encode: encodeNativeHandoff, readNativeHandoffResponse } = require("./codebuddy-native-handoff");
 
 // CodeBuddy hook event → { state, event } for the Clawd state machine
 const HOOK_MAP = {
@@ -103,6 +105,7 @@ function resolveSessionTitle(payload, event) {
 // client: "CodeBuddyIDE" while a bare CLI reports "CLI"; the marker is kept
 // sticky by the state machine so later tool/Stop events keep the focus carrier.
 function attachSessionMetadata(hookName, payload, body) {
+  body.hook_source = "codebuddy-hook";
   const codebuddyClient = payload && typeof payload.client === "string"
     ? payload.client.trim()
     : "";
@@ -115,7 +118,36 @@ function attachSessionMetadata(hookName, payload, body) {
   if (payload && typeof payload.transcript_path === "string" && payload.transcript_path.trim()) {
     body.transcript_path = payload.transcript_path.trim();
   }
+  if (typeof payload?.model === "string" && payload.model.trim()) body.model = payload.model.trim();
+  if (typeof payload?.generation_id === "string") body.codebuddy_generation_id = payload.generation_id;
+  if (typeof payload?.tool_name === "string") body.tool_name = payload.tool_name;
+  if (typeof payload?.tool_use_id === "string") body.tool_use_id = payload.tool_use_id;
   return body;
+}
+
+// Probe only the executable/script position. A prompt, option value or cwd
+// mentioning CodeBuddy must not turn an unrelated Node process into an agent.
+function isCodebuddyAgentCommandLine(command) {
+  if (typeof command !== "string" || (command.match(/"/g) || []).length % 2) return false;
+  const tokens = (command.match(/"[^"]*"|\S+/g) || []).map(token => token.replace(/^"|"$/g, ""));
+  const basename = value => value.replace(/\\/g, "/").split("/").pop().toLowerCase();
+  if (!tokens.length) return false;
+  if (/^codebuddy(\.exe)?$/.test(basename(tokens[0]))) return true;
+  if (!/^node(\.exe)?$/.test(basename(tokens[0]))) return false;
+  const valueOptions = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader",
+    "-C", "--conditions", "--title", "--env-file", "--input-type", "--disable-warning"]);
+  for (let index = 1; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (["-e", "--eval", "-p", "--print", "-"].includes(token)
+      || /^(-e|--eval=|-p|--print=)/.test(token)) return false;
+    if (valueOptions.has(token)) { index++; continue; }
+    if (token === "--") { tokens.splice(index, 1); index--; continue; }
+    if (token.startsWith("-")) continue;
+    const script = token.replace(/\\/g, "/").toLowerCase();
+    return /\/@tencent-ai\/codebuddy-code\/(bin|dist)\/codebuddy(\.js)?$/.test(script)
+      || /^codebuddy(\.c?js|\.mjs)?$/.test(basename(script));
+  }
+  return false;
 }
 
 const config = getPlatformConfig({
@@ -139,8 +171,8 @@ const config = getPlatformConfig({
 // anchoring is unchanged.
 const CODEBUDDY_AGENT_NAMES = Object.freeze({
   win: new Set(["codebuddy.exe", "agent-harness.exe"]),
-  mac: new Set(["codebuddy"]),
-  linux: new Set(["codebuddy"]),
+  mac: new Set(["codebuddy", "agent-harness"]),
+  linux: new Set(["codebuddy", "agent-harness"]),
 });
 let runtimeContext = Object.freeze({
   identity: { ok: false, reason: "not-observed", port: null, ownerPid: null },
@@ -148,6 +180,7 @@ let runtimeContext = Object.freeze({
 });
 const resolve = createPidResolver({
   agentNames: CODEBUDDY_AGENT_NAMES,
+  agentCmdlineCheck: isCodebuddyAgentCommandLine,
   platformConfig: config,
   readRuntimeIdentity: () => runtimeContext.identity,
 });
@@ -284,7 +317,25 @@ function run() {
           legacyCacheSource: pidMetadata.cacheSource || "none",
         };
       }
-      postStateToRunningServer(JSON.stringify(body), postOptions, () => {
+      const nativeHandoff = authoritativeProcessChain && !body.host && !body.wsl_sourced && !body.wsl_distro
+        && !body.headless ? createNativeHandoffRequest(payload, runtimeObservation, process.pid) : null;
+      if (nativeHandoff) postOptions.codebuddyNativeHandoff = encodeNativeHandoff(nativeHandoff);
+      postStateToRunningServer(JSON.stringify(body), postOptions, async (ok, confirmedPort, rawHandoff) => {
+        if (ok && !remote && ((hookName === "Notification" && payload.notification_type === "permission_prompt")
+          || (["SessionStart", "UserPromptSubmit"].includes(hookName) && payload.client === "CodeBuddyIDE"))) {
+          try {
+            let nativeMetadata = body;
+            let nativeAuthority;
+            if (authoritativeProcessChain && payload.client === "CodeBuddyIDE") {
+              const currentRuntime = readWindowsProcessChainHookContext("codebuddy").observation;
+              const effective = readNativeHandoffResponse(rawHandoff, nativeHandoff, currentRuntime, confirmedPort, processAlive);
+              nativeMetadata = effective ? { ...body, ...effective.metadata } : null;
+              nativeAuthority = effective?.authority;
+            }
+            if (nativeMetadata) await startNativeInteractionWorker(payload, nativeMetadata,
+              nativeAuthority ? { nativeAuthority } : undefined);
+          } catch {}
+        }
         finish(outLine);
       });
     })
@@ -297,6 +348,7 @@ if (require.main === module) {
 
 module.exports = {
   CODEBUDDY_AGENT_NAMES,
+  isCodebuddyAgentCommandLine,
   normalizeTitle,
   extractPromptTitle,
   resolveSessionTitle,

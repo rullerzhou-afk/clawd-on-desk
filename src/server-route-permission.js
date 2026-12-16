@@ -9,6 +9,7 @@ const {
 const {
   CLAWD_SERVER_HEADER,
   CLAWD_SERVER_ID,
+  CLAWD_AGENT_ID_HEADER,
   CLAWD_HOOK_PID_HEADER,
   CLAWD_LEGACY_PROCESS_CACHE_HEADER,
   CLAWD_PROCESS_INSTANCE_HEADER,
@@ -902,6 +903,7 @@ function handlePermissionPost(req, res, options) {
       && Object.prototype.hasOwnProperty.call(data, "permission_event");
     const hookIdentity = resolveHookAgentId(data, {
       customAgentIds: typeof ctx.getCustomAgentIds === "function" ? ctx.getCustomAgentIds() : [],
+      headerAgentId: requestHeaders[CLAWD_AGENT_ID_HEADER.toLowerCase()],
     });
     // Lifecycle cleanup is not a new PermissionRequest. Do not even construct a
     // request recorder for it, otherwise a no-op completion can appear in the
@@ -958,10 +960,16 @@ function handlePermissionPost(req, res, options) {
       // "default" fallbacks below back into the eligibility decision.
       rawSessionId: data.session_id,
       profileId: trustedProfileId,
-      hookSource: data.hook_source,
+      hookSource: data.hook_source || (agentId === "codebuddy" && hookIdentity.source === "header" ? "codebuddy-http" : undefined),
       codexOriginator: data.codex_originator,
       codexSource: data.codex_source,
       agentPid: automationAgentPid,
+      codebuddyClient: data.client || data.codebuddy_client,
+      transcriptPath: data.transcript_path,
+      host: data.host,
+      wslDistro: data.wsl_distro || (wslSourced ? "wsl" : null),
+      headless: data.headless,
+      session: agentId === "codebuddy" ? ctx.sessions.get(resolveSessionIdentity(data.session_id, trustedProfileId).sessionId) : undefined,
     });
     const resolvePermissionSession = (value, fallback) => codexProfile
       ? codexProfileIdentity(value, codexProfile, fallback)
@@ -3140,6 +3148,8 @@ function handlePermissionPost(req, res, options) {
 }
 
 module.exports = {
+  settlePermissionReview,
+  REVIEW_CANCELLED,
   MAX_PERMISSION_BODY_BYTES,
   mapOpencodeV2ShellResource,
   shouldBypassCCBubble,

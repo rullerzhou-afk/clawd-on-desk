@@ -1,6 +1,7 @@
 "use strict";
 
 const { isOpencodeFamily } = require("../agents/opencode-family");
+const { NATIVE_TOOL_APPROVAL_NAMES } = require("../hooks/codebuddy-native-wire");
 
 const PERMISSION_AUTOMATION_MODE = Object.freeze({
   OFF: "off",
@@ -224,6 +225,26 @@ function classifyPermissionInteraction({
     return makeInteraction(INTERACTION_INTENT.NOTIFICATION, {
       nativeFallback: eventKind === "native-question",
     });
+  }
+
+  // Granted only by the validated native CodeBuddy ingress. Ordinary HTTP
+  // PermissionRequest names do not inherit this response protocol.
+  if (eventKind === "codebuddy-native" && trustedAgentId === "codebuddy") {
+    if (trustedToolName === "AskUserQuestion") {
+      return makeInteraction(INTERACTION_INTENT.HUMAN_QUESTION, {
+        answerQuestions: true, nativeFallback: true,
+      });
+    }
+    if (trustedToolName === "ExitPlanMode") {
+      return makeInteraction(INTERACTION_INTENT.PLAN_REVIEW, {
+        allowDeny: true, planFeedback: true, nativeFallback: true,
+      });
+    }
+    if (NATIVE_TOOL_APPROVAL_NAMES.has(trustedToolName)) {
+      return makeInteraction(INTERACTION_INTENT.TOOL_APPROVAL, { autoTools: true, unattended: true,
+        allowDeny: true, nativeFallback: true });
+    }
+    return makeInteraction(INTERACTION_INTENT.UNKNOWN, { nativeFallback: true });
   }
 
   // Only the reviewed local question ingress may grant this capability.
