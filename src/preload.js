@@ -97,6 +97,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
     state: request && typeof request.state === "string" ? request.state : null,
     file: request && typeof request.file === "string" ? request.file : null,
   }),
+  requestReleasedPoseFallback: (file) => ipcRenderer.send("released-pose-fallback", {
+    file: typeof file === "string" ? file : null,
+  }),
   reportSystemWakeStatus: (payload) => ipcRenderer.send("system-wake-status", payload),
   reportAccessoryMirror: (mirrored) => ipcRenderer.send("accessory-mirror", !!mirrored),
 });

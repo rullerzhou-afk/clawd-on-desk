@@ -398,7 +398,7 @@ function heldPoseHarness() {
   const from = main.indexOf("function resolveDragReactionFile(");
   const to = main.indexOf("function sendToHitWin(", from);
   assert.ok(from >= 0 && to > from);
-  const theme = { _id: "test", reactions: { drag: { file: "held.svg", fileLeft: "left.svg" } } };
+  const theme = { _id: "test", states: { idle: ["rest.svg"] }, reactions: { drag: { file: "held.svg", fileLeft: "left.svg" } } };
   const current = { name: "working", file: "work.svg" };
   const projection = { requested: { themeId: theme._id, source: "reaction", file: "left.svg" } };
   const requests = [];
@@ -406,6 +406,7 @@ function heldPoseHarness() {
     isWin: true, doNotDisturb: false, pendingPermissions: [],
     companionPets: { syncs: 0, scheduleSync() { this.syncs++; } },
     getActiveTheme: () => theme,
+    getIdleVisualChoice: () => null,
     _state: {
       getCurrentState: () => current.name, getCurrentSvg: () => current.file,
       isSettingsPreviewVisual: () => false,
@@ -582,6 +583,47 @@ test("resume-from-reaction after a caught fall reaches the projection under the 
   assert.deepEqual(h.requests, [
     { state: "thinking", file: "think.svg", options: { resumeFromReaction: true } },
   ]);
+});
+
+test("main gives the interaction IPC the real drag lock for the late-resume guard", () => {
+  const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
+  const start = main.indexOf("registerPetInteractionIpc({");
+  assert.ok(start >= 0, "missing pet interaction IPC registration");
+  const options = main.slice(start, main.indexOf("\n  });", start));
+  assert.ok(
+    options.includes("isDragLocked: () => petWindowRuntime.isDragLocked(),"),
+    "the resume handler must see the runtime lock, not a module-local copy",
+  );
+});
+
+test("a released-pose fallback is requested only for the current state's file or the theme's initial idle", () => {
+  const h = heldPoseHarness();
+  const request = (file) => h.ctx.requestReleasedPoseFallbackVisual(file);
+
+  assert.equal(request("work.svg"), true, "stage one redraws the current state's file");
+  assert.deepStrictEqual(
+    h.requests.map(({ state, file, options }) => ({ state, file, ...options })),
+    [{ state: "working", file: "work.svg", logicalState: "working", source: "state" }],
+  );
+  assert.equal(request("rest.svg"), true, "stage two redraws the theme's initial idle file");
+  assert.deepStrictEqual(
+    h.requests.map(({ state, file, options }) => ({ state, file, ...options })),
+    [
+      { state: "working", file: "work.svg", logicalState: "working", source: "state" },
+      { state: "idle", file: "rest.svg", logicalState: "working", source: "state" },
+    ],
+  );
+
+  assert.equal(request("held.svg"), false, "the drag pose itself is refused");
+  assert.equal(request("click.svg"), false, "any other theme file is refused");
+  assert.equal(request(null), false);
+  assert.equal(h.requests.length, 2, "a refused file issues nothing");
+  h.ctx._mini.getMiniMode = () => true;
+  assert.equal(request("rest.svg"), false, "mini mode keeps its own visual");
+  h.ctx._mini.getMiniMode = () => false;
+  h.ctx._mini.getMiniTransitioning = () => true;
+  assert.equal(request("rest.svg"), false, "a mini transition is not interrupted");
+  assert.equal(h.requests.length, 2);
 });
 
 test("a held drag still allows decisions, transitions, previews and explicit requests", () => {

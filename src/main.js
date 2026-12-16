@@ -1842,13 +1842,31 @@ function requestClickReaction(file, duration) {
   });
 }
 
+// The renderer's released-pose fallback (a lost state reply, or media that
+// failed) swaps its file itself, without a visual request, so the projection
+// would keep naming the drag pose and its hit box. The renderer names the file
+// it drew; only its two fallback targets are accepted.
+function requestReleasedPoseFallbackVisual(file) {
+  if (typeof file !== "string" || !file || _mini.getMiniMode() || _mini.getMiniTransitioning()) return false;
+  const state = _state.getCurrentState();
+  if (file === _state.getCurrentSvg()) {
+    return !!requestDisplayedVisual(state, file, { logicalState: state, source: "state" });
+  }
+  const theme = getActiveTheme();
+  const initialIdleFile = getIdleVisualChoice() || (theme && theme.states && theme.states.idle?.[0]);
+  if (file !== initialIdleFile) return false;
+  return !!requestDisplayedVisual("idle", file, { logicalState: state, source: "state" });
+}
+
 // state.js has already recorded the new logical state. Do not supersede a
 // physical drag with a routine state refresh: a two-argument state-change
 // without options. A state-change with options is an explicit request (restart
-// the animation, a settlement callback, or resume-from-reaction carrying
-// { resumeFromReaction: true }) and skips this filter. The resume request
-// must skip it: the drag lock it sees may already belong to the next press,
-// which never ends a drag, so nothing else would deliver the state.
+// the animation, a settlement callback) and skips this filter. That includes
+// resume-from-reaction carrying { resumeFromReaction: true }: the drag lock it
+// sees may already belong to the next press, which never ends a drag, so
+// nothing else would deliver the state. A resume from an earlier gesture that
+// arrives after that press has started dragging never gets this far: the
+// resume-from-reaction handler in pet-interaction-ipc.js drops it.
 function keepHeldDragForRefresh(state, file) {
   if (!isWin || !["idle", "working", "thinking"].includes(state)
       || !petWindowRuntime.isDragLocked() || doNotDisturb || pendingPermissions.length
@@ -6007,6 +6025,7 @@ function createWindow() {
     },
     requestDragReaction,
     requestClickReaction,
+    requestReleasedPoseFallback: requestReleasedPoseFallbackVisual,
     refreshIdleVisualAfterDrag,
     settleVisual: (event, payload) => {
       if (
@@ -6031,6 +6050,7 @@ function createWindow() {
       }
       petWindowRuntime.setDragLocked(value, releaseDelta);
     },
+    isDragLocked: () => petWindowRuntime.isDragLocked(),
     onDragWatchdogStart: (drag) => dragWatchdog.onDragStart(drag),
     onDragWatchdogMove: () => dragWatchdog.onDragMove(),
     onDragWatchdogEnd: () => dragWatchdog.disarm(),

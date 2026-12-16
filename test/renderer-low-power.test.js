@@ -685,6 +685,135 @@ describe("renderer directional drag reactions (#620)", () => {
       timer.callback();
     }
 
+    function runReleaseChecks(h, count) {
+      for (let i = 0; i < count; i++) {
+        const timer = h.activeTimers().find(t => t.ms === 250);
+        if (!timer) return i;
+        timer.cleared = true;
+        timer.callback();
+      }
+      return count;
+    }
+
+    function failBothChannels(h) {
+      h.api.pendingNext.listeners.get("error")();
+      h.api.pendingNext.listeners.get("error")();
+      assert.strictEqual(h.api.pendingNext, null, "both channels gave up");
+    }
+
+    const fallbackRequests = (h) => h.electronCalls
+      .filter((call) => call.name === "requestReleasedPoseFallback")
+      .map((call) => call.args[0]);
+
+    it("asks main to request the file each fallback stage draws", () => {
+      // The fallback swaps without a visual request, so main's projection would
+      // keep the drag pose's hit box. Main's request for the drawn file joins
+      // the swap that is already loading and settles normally.
+      const h = dragging();
+      h.electronHandlers.onEndDragReaction();
+      h.electronHandlers.onStateChange("thinking", "think.svg");
+      failBothChannels(h);
+      runReleaseTimer(h);
+      assert.strictEqual(h.api.pendingSvgFile, "think.svg");
+      assert.deepStrictEqual(fallbackRequests(h), ["think.svg"]);
+      h.electronHandlers.onStateChange({
+        themeId: null, logicalState: "working", displayState: "thinking", file: "think.svg",
+        source: "state", visualGeneration: 41,
+      });
+      assert.strictEqual(h.api.pendingNext.__clawdVisualRequest?.visualGeneration, 41);
+
+      failBothChannels(h);
+      runReleaseTimer(h);
+      assert.strictEqual(h.api.pendingSvgFile, "rest.svg");
+      assert.deepStrictEqual(fallbackRequests(h), ["think.svg", "rest.svg"]);
+      h.electronHandlers.onStateChange({
+        themeId: null, logicalState: "working", displayState: "idle", file: "rest.svg",
+        source: "state", visualGeneration: 42,
+      });
+      loadPending(h);
+      assert.strictEqual(h.api.currentDisplayedState, "idle");
+      const settled = h.electronCalls.filter((call) => call.name === "notifyPetVisualSettled").at(-1).args[0];
+      assert.strictEqual(settled.visualGeneration, 42);
+      assert.strictEqual(settled.outcome, "swapped");
+      assert.strictEqual(settled.actualFile, "rest.svg");
+    });
+
+    it("leaves the drag pose even when main does not request the fallback file", () => {
+      const h = dragging();
+      h.electronHandlers.onEndDragReaction();
+      runReleaseTimer(h);
+      loadPending(h);
+      assert.strictEqual(h.api.currentDisplayedState, "working");
+      assert.deepStrictEqual(fallbackRequests(h), ["work.svg"]);
+    });
+
+    it("gives each fallback stage its own wait budget", () => {
+      const h = dragging();
+      h.electronHandlers.onEndDragReaction();
+      h.electronHandlers.onStateChange("thinking", "think.svg");
+      // The state reply spends nearly all of one budget before it fails.
+      runReleaseChecks(h, 30);
+      failBothChannels(h);
+      runReleaseTimer(h);
+      assert.strictEqual(h.api.pendingSvgFile, "think.svg", "the first fallback starts");
+      // Its own load then outlasts what a shared budget had left.
+      runReleaseChecks(h, 10);
+      failBothChannels(h);
+      runReleaseTimer(h);
+      assert.strictEqual(h.api.pendingSvgFile, "rest.svg", "the initial idle still gets its turn");
+    });
+
+    it("still recovers when the same drag file is re-rendered as a new element", () => {
+      // An accessory change or a display-scale reload re-renders the released
+      // drag file through the other media channel while the reply is missing.
+      const h = makeDirectionalHarness({ idleFollowSvg: "rest.svg", rendering: { svgChannel: "img" } });
+      h.electronHandlers.onStateChange("working", "work.svg");
+      loadPending(h);
+      h.electronHandlers.onStartDragReaction("left");
+      loadPending(h);
+      assert.strictEqual(h.api.clawdEl.tagName, "IMG");
+      h.electronHandlers.onEndDragReaction();
+      h.api.swapToFile("drag-directional.svg", h.api.currentDisplayedState, true);
+      loadPending(h);
+      assert.strictEqual(h.api.clawdEl.tagName, "OBJECT");
+      runReleaseTimer(h);
+      assert.strictEqual(h.api.pendingSvgFile, "work.svg");
+    });
+
+    it("never replaces a newer, different pose drawn after the release", () => {
+      const h = dragging();
+      h.electronHandlers.onEndDragReaction();
+      h.api.swapToFile("other.svg", null, true);
+      loadPending(h);
+      runReleaseTimer(h);
+      assert.strictEqual(h.api.pendingSvgFile, null);
+      assert.strictEqual(h.api.currentDisplayedSvg, "other.svg");
+    });
+
+    it("keeps a same-file state load that is in flight when the drag ends", () => {
+      // A Kimi permission pulse reloads the displayed drag file under the
+      // current state. That load is a state reply, not a late drag load.
+      const h = dragging();
+      h.electronHandlers.onKimiPermissionPulse();
+      const pending = h.api.pendingNext;
+      assert.strictEqual(h.api.pendingSvgFile, "drag-directional.svg");
+      assert.strictEqual(pending.__clawdPendingState, "working");
+      h.electronHandlers.onEndDragReaction();
+      assert.strictEqual(h.api.pendingNext, pending, "the state load is not cancelled");
+      loadPending(h);
+      assert.strictEqual(h.api.currentDisplayedState, "working");
+    });
+
+    it("keeps one release check when a new drag starts and ends before the first fires", () => {
+      const h = dragging();
+      h.electronHandlers.onEndDragReaction();
+      assert.strictEqual(h.activeTimers().filter(t => t.ms === 250).length, 1);
+      h.electronHandlers.onStartDragReaction("right");
+      loadPending(h);
+      h.electronHandlers.onEndDragReaction();
+      assert.strictEqual(h.activeTimers().filter(t => t.ms === 250).length, 1);
+    });
+
     it("discards a late drag load without replacing the previous pose", () => {
       const h = makeDirectionalHarness();
       const previous = h.api.clawdEl;
@@ -3891,6 +4020,20 @@ describe("renderer deep sleep on AC (#1449)", () => {
       assert.deepStrictEqual(
         harness.sentToMain.filter((entry) => entry.channel === "low-power-visual-refresh").map((entry) => entry.args),
         [[{ state: "sleeping", file: CLOUDLING_SVG }], [{ state: null, file: null }]]
+      );
+    } finally {
+      harness.restore();
+    }
+  });
+
+  it("preload sends the released-pose fallback as a bare file name", () => {
+    const harness = loadPreloadWithElectron();
+    try {
+      harness.electronAPI.requestReleasedPoseFallback("rest.svg");
+      harness.electronAPI.requestReleasedPoseFallback(7);
+      assert.deepStrictEqual(
+        harness.sentToMain.filter((entry) => entry.channel === "released-pose-fallback").map((entry) => entry.args),
+        [[{ file: "rest.svg" }], [{ file: null }]]
       );
     } finally {
       harness.restore();
