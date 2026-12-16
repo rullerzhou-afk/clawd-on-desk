@@ -1274,6 +1274,63 @@ describe("registerCopilotHooks", () => {
     assert.ok(settings.hooks.permissionRequest[0].bash.includes("/usr/local/bin/node"));
     assert.strictEqual(settings.hooks.permissionRequest[0].timeoutSec, PERMISSION_TIMEOUT_SEC);
   });
+
+  describe("startup node lookup", () => {
+    // Windows fixture whose Node lookup always misses: the fake execPath is
+    // not node.exe and where.exe returns nothing, so the command falls back
+    // to bare "node". accessSync/execFileSync count how far the lookup went.
+    function windowsLookup() {
+      const lookups = { checks: 0, whereCalls: 0 };
+      return {
+        lookups,
+        options: {
+          env: {},
+          platform: "win32",
+          execPath: "C:\\apps\\Clawd on Desk.exe",
+          accessSync: () => {
+            lookups.checks += 1;
+            throw new Error("not found");
+          },
+          execFileSync: () => {
+            lookups.whereCalls += 1;
+            return "";
+          },
+        },
+      };
+    }
+
+    function registerWithLookup(extraOptions) {
+      const { homeDir, hooksPath } = makeTempHomeWithCopilot();
+      const { lookups, options } = windowsLookup();
+      registerCopilotHooks({ silent: true, homeDir, hookScript: "/srv/clawd/hooks/copilot-hook.js", ...options, ...extraOptions });
+      return { lookups, settings: readJson(hooksPath) };
+    }
+
+    it("startup node lookup: a non-empty nodeBin skips the Node lookup", () => {
+      const { lookups, settings } = registerWithLookup({ nodeBin: "/shared/node" });
+
+      assert.deepStrictEqual(lookups, { checks: 0, whereCalls: 0 });
+      assert.ok(settings.hooks.sessionStart[0].bash.includes("/shared/node"));
+    });
+
+    it("startup node lookup: a missing, null or empty nodeBin still looks the Node path up", () => {
+      const expected = registerWithLookup({ nodeBin: "node" }).settings;
+
+      for (const nodeBin of [undefined, null, ""]) {
+        const { lookups, settings } = registerWithLookup({ nodeBin });
+        assert.strictEqual(lookups.whereCalls, 1, `nodeBin=${JSON.stringify(nodeBin)}`);
+        assert.deepStrictEqual(settings, expected, `nodeBin=${JSON.stringify(nodeBin)}`);
+      }
+    });
+
+    it("startup node lookup: remote installs keep the process Node and skip the lookup", () => {
+      const { lookups, settings } = registerWithLookup({ remote: true });
+
+      assert.deepStrictEqual(lookups, { checks: 0, whereCalls: 0 });
+      assert.ok(settings.hooks.sessionStart[0].bash.includes("CLAWD_REMOTE=1 "));
+      assert.ok(settings.hooks.sessionStart[0].bash.includes(process.execPath.replace(/"/g, '\\"')));
+    });
+  });
 });
 
 it("issue #1316: Windows remote Copilot keeps native env, Node and script paths quoted", () => {
