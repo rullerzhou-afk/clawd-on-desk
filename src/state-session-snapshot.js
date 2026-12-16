@@ -17,6 +17,7 @@ const {
 const { bareCodexSessionId, readCodexThreadName, readCodexThreadNames } = require("../hooks/codex-session-index");
 const { isWslSourced } = require("./remote-process-metadata");
 const { normalizePlanProgress } = require("../hooks/codex-plan-progress");
+const { RECENT_EVENT_LIMIT } = require("./state-session-events");
 
 // ── Session source derivation ────────────────────────────────────────
 
@@ -572,6 +573,13 @@ function buildSessionSnapshotEntry(id, session, sessionAliases = {}, options = {
       rawEvent,
       at: Number.isFinite(eventAt) ? eventAt : 0,
     } : null,
+    // Scalar-only history. Tool contents and internal completion flags remain
+    // private; consumers can inspect the same eight-event runtime tail.
+    recentEvents: recentEvents.slice(-RECENT_EVENT_LIMIT).map(entry => ({
+      rawEvent: normalizeTitle(entry && entry.event),
+      state: normalizeTitle(entry && entry.state),
+      at: Number.isFinite(entry && entry.at) ? entry.at : null,
+    })),
     // Lifecycle flag for the Dashboard "Mark read" button visibility (PR2).
     // ackedAt stays internal — only the boolean reaches renderers.
     requiresCompletionAck: !!(session && session.requiresCompletionAck === true),
@@ -835,6 +843,7 @@ function sessionSnapshotSignature(snapshot) {
       lastEventLabelKey: entry.lastEvent ? entry.lastEvent.labelKey : null,
       lastEventRawEvent: entry.lastEvent ? entry.lastEvent.rawEvent : null,
       lastEventAt: entry.lastEvent ? entry.lastEvent.at : null,
+      recentEvents: entry.recentEvents,
       requiresCompletionAck: !!entry.requiresCompletionAck,
       sessionAutomationMode: entry.sessionAutomationMode,
       sessionAutomationGrantId: entry.sessionAutomationGrantId,

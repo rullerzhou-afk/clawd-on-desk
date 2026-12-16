@@ -98,6 +98,8 @@ Settings 注册的自定义 HTTP Agent 是独立模型：`customApplications` �
 - `docs/guides/codex-wsl-clarification.md`：Codex / WSL 路径与 Node 说明
 - `docs/guides/guide-remote-ssh.md`：Remote SSH 用户流程、Codespaces 单会话 transport 与共享主机边界
 - `docs/guides/telegram-approval.md` / `docs/guides/feishu-lark-remote-approval.md`：远程审批设置与失败回退语义
+- `docs/guides/external-session-api.md`：脚本/小屏设备独立 WS 协议、能力开关、快照/增量与审批回退
+- `docs/project/external-session-api.md`：改外部 WS、交互授权、设置或小屏桌宠前先读；包括跨通道回退、身份约束及 Electron 验收
 - `docs/guides/roam-fence.md`：自由漫游与可选围栏
 - `docs/project/core-files.md`：`src/`、`agents/`、`hooks/` 各文件的职责表；查某个文件负责什么之前先读
 - `docs/project/remote-ssh.md`：改 Remote SSH（`src/remote-ssh-*.js`、`hooks/remote-ssh-stdio-bridge.js`、`src/remote-ssh-deploy.js` 的 `HOOK_FILES`）之前先读

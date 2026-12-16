@@ -23,6 +23,7 @@ function freezeTuple(value) {
       : value.hitBox || null,
     source: value.source,
     visualGeneration: value.visualGeneration,
+    ...(value.restartAnimation === true ? { restartAnimation: true } : {}),
   });
 }
 
@@ -49,6 +50,14 @@ function createDisplayedVisualProjection(options = {}) {
   let consecutiveNoAck = 0;
   let rendererReloadUsed = false;
   const terminals = new Map();
+  const subscribers = new Set();
+
+  function notifySubscribers() {
+    // Only semantic visual settlements/resets, never animation frames. Avoid
+    // snapshot work entirely when no optional consumer has subscribed.
+    if (!subscribers.size) return;
+    for (const listener of subscribers) { try { listener(); } catch {} }
+  }
 
   function notifyLogicalSettlement(entry, status, detail = null, visual = null) {
     if (!entry || typeof entry.onLogicalSettlement !== "function") return;
@@ -269,6 +278,7 @@ function createDisplayedVisualProjection(options = {}) {
     recoveryRequests = 0;
     rememberTerminal(nextTuple.visualGeneration, "committed", ack.outcome);
     onCommit(committed, ack);
+    notifySubscribers();
     notifyLogicalSettlement(settledRequest, "committed", ack.outcome, committed);
     return { accepted: true, status: "committed", committed };
   }
@@ -326,10 +336,12 @@ function createDisplayedVisualProjection(options = {}) {
       rememberTerminal(superseded.visualGeneration, "superseded", detail);
       notifyLogicalSettlement(superseded, "superseded", detail);
     }
+    notifySubscribers();
   }
 
   function dispose() {
     clearPendingTimer();
+    subscribers.clear();
     const failed = requested;
     requested = null;
     if (failed) {
@@ -343,6 +355,11 @@ function createDisplayedVisualProjection(options = {}) {
     settle,
     failCurrent,
     getSnapshot,
+    subscribe(listener) {
+      if (typeof listener !== "function") throw new TypeError("visual listener required");
+      subscribers.add(listener);
+      return () => subscribers.delete(listener);
+    },
     getTerminal,
     refreshHitBoxes,
     reset,

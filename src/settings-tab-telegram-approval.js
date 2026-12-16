@@ -752,6 +752,7 @@
 
   function renderLanBody(parent) {
     parent.appendChild(buildMobileChannelCard());
+    if (root.ClawdSettingsTabExternalApi) parent.appendChild(root.ClawdSettingsTabExternalApi.buildChannelCard());
   }
 
   function refreshRuntimeStatus(payload) {
