@@ -298,6 +298,16 @@ function handleStatePost(req, res, options) {
         res.end();
         return;
       }
+      // Older CodeBuddy hooks may report startup notifications without a
+      // session. They must not create a shared default conversation or feed
+      // its completion/notification state into the session UI.
+      if (agentIdentity.agentId === "codebuddy"
+        && !hasExplicitPermissionLifecycleSessionIdentity(data.session_id, "codebuddy")) {
+        recordRequestHookEvent.droppedUnsupported();
+        res.writeHead(200, { [CLAWD_SERVER_HEADER]: CLAWD_SERVER_ID });
+        res.end("ok");
+        return;
+      }
       let { state, svg, session_id, event } = data;
       let display_svg;
       if (data.display_svg === null) display_svg = null;
@@ -1156,8 +1166,8 @@ function handleStatePost(req, res, options) {
         // Decision lifecycle for events outside the PostToolUse/Stop block:
         // UserPromptSubmit = user typed feedback in plan TUI ("Tell Claude what to
         // change"); PreToolUse(non-ExitPlanMode) = Claude started executing after
-        // plan approval. SessionEnd is authoritative and clears both plan and
-        // human-question entries without inventing a user decision.
+        // plan approval. SessionEnd is authoritative and clears all pending
+        // approvals, including ordinary tools, without inventing a decision.
         if (hasExplicitPermissionLifecycleSession && event === "SessionEnd") {
           // A main-thread SessionEnd is authoritative for the whole agent
           // session and must clear requests from every subagent. A SessionEnd
@@ -1166,9 +1176,7 @@ function handleStatePost(req, res, options) {
           const sessionEndPending = subagentId
             ? pendingForSource()
             : pendingForSessionAgent();
-          for (const stale of sessionEndPending.filter((entry) => (
-            isDecisionInteraction(entry.interaction)
-          ))) {
+          for (const stale of sessionEndPending) {
             ctx.resolvePermissionEntry(
               stale,
               "no-decision",

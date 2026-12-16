@@ -18,6 +18,12 @@
 const { describe, it } = require("node:test");
 const assert = require("node:assert");
 const Module = require("node:module");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { createSessionFocusRuntime } = require("../src/session-focus-runtime");
+const { inspectTerminalFocusAvailability } = require("../src/terminal-focus-availability");
+const { getSessionFocusCandidate, getSessionFocusWtHwnd, mergeSessionFocusEntry } = require("../src/session-focus");
 
 // ── Mock electron before requiring permission.js (same seam as
 // permission-plan-feedback.test.js) ──
@@ -136,7 +142,77 @@ function makePermEntry(res, overrides = {}) {
   return entry;
 }
 
+function mainPermissionFocusBridge(runtime, sessions, pendingPermissions, effects) {
+  const source = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
+  const begin = source.indexOf("  capturePermissionFocus:");
+  const end = source.indexOf("  getSettingsSnapshot:", begin);
+  const focusBegin = source.indexOf("function focusTerminalSession(");
+  const focusEnd = source.indexOf("function hideDashboardSession(", focusBegin);
+  assert.ok(begin >= 0 && end > begin && focusBegin >= 0 && focusEnd > focusBegin);
+  const context = vm.createContext({ _sessionFocusRuntime: runtime, sessions, pendingPermissions,
+    process: { platform: "darwin" }, getSessionFocusCandidate, getSessionFocusWtHwnd, mergeSessionFocusEntry,
+    getPendingPermissionFocusEntry: () => null, focusLog: () => {},
+    focusTerminalWindow: request => { effects.push(request); return true; } });
+  vm.runInContext("this.permissionFocus = {" + source.slice(begin, end) + "};\n"
+    + source.slice(focusBegin, focusEnd), context);
+  return context.permissionFocus;
+}
+
 describe("go-to-terminal wire semantics (issue #689)", () => {
+  for (const [agentId, flags] of [["claude-code", {}], ["codebuddy", {}],
+    ["qwen-code", { isQwenCode: true }], ["codex", { isCodex: true }]]) {
+    it(agentId + ": preserves permission-only navigation through actual disposal and main focus", async t => {
+      const sessions = new Map(), effects = [], requests = [];
+      let queries = 0, capturedOptions, pendingPermissions, bridge;
+      const runtime = createSessionFocusRuntime({ getSessions: () => sessions, osPlatform: "darwin",
+        inspectTerminals: entries => inspectTerminalFocusAvailability(entries, { platform: "darwin",
+          execFile(_command, _args, _options, callback) {
+            queries++; callback(null, "101 100 node\n100 901 zsh\n901 1 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal");
+          }, resolveTmuxBin: () => "", buildTmuxSocketArgs: () => [],
+        }), findRunningCodeBuddyApp: async () => null });
+      const res = createMockResponse(), bubble = makeFakeBubble();
+      const entry = makePermEntry(res, { ...flags, agentId, bubble,
+        sourcePid: 901, agentPid: 101, cwd: "/tmp/project", pidChain: [101, 100, 901] });
+      const ctx = makeCtx({ sessions,
+        capturePermissionFocus(perm, focusEntry) {
+          assert.equal(pendingPermissions.includes(perm), true, "capture must precede pending removal");
+          return bridge.capturePermissionFocus(perm, focusEntry);
+        },
+        focusTerminalForSession(sessionId, options) {
+          assert.equal(pendingPermissions.includes(entry), false, "focus must follow pending removal");
+          assert.ok(res.destroyed || res.writableEnded, "native hook must already be unblocked");
+          capturedOptions = options;
+          const request = bridge.focusTerminalForSession(sessionId, options);
+          requests.push(request);
+          return request;
+        } });
+      const permission = initPermission(ctx);
+      pendingPermissions = permission.pendingPermissions;
+      bridge = mainPermissionFocusBridge(runtime, sessions, pendingPermissions, effects);
+      t.after(() => { runtime.dispose(); permission.cleanup(); });
+      pendingPermissions.push(entry);
+      assert.equal(bridge.capturePermissionFocus({ ...entry }, {
+        id: entry.sessionId, agentId, sourcePid: 901, agentPid: 101,
+      }), null, "an unowned copy of a pending entry cannot issue a focus handoff");
+      permission.handleDecide(makeEventFor(bubble), "deny-and-focus");
+      assert.equal(requests.length, 1);
+      assert.ok(capturedOptions.focusHandoff, "the pending owner passed an opaque single-use handoff");
+      assert.equal(await requests[0], true);
+      assert.equal(effects.length, 1);
+      assert.equal(effects[0].sourcePid, 901);
+      assert.equal(queries, 1, "the handoff still verifies the live terminal");
+      assert.equal(sessions.size, 0, "an approval must not manufacture a session row");
+      if (res.captured.body) {
+        const body = JSON.parse(res.captured.body);
+        assert.equal(body.hookSpecificOutput?.decision?.behavior, undefined, "Go to Terminal supplies no permission decision");
+      }
+      permission.handleDecide(makeEventFor(bubble), "deny-and-focus");
+      assert.equal(requests.length, 1, "a stale bubble cannot issue another navigation request");
+      assert.equal(await bridge.focusTerminalForSession(entry.sessionId, capturedOptions), false);
+      assert.equal(effects.length, 1, "the original handoff cannot be replayed");
+    });
+  }
+
   it("destroys the CC hook socket without a decision and focuses the terminal", () => {
     const ctx = makeCtx();
     const perm = initPermission(ctx);

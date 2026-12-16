@@ -136,7 +136,9 @@ for (const layout of [
   assert.ok(begin >= 0 && end > begin);
   const requests = [], calls = [], pending = [];
   const context = { sessions: h.state.sessions, process: { platform: "darwin" },
+    _sessionFocusRuntime: { getAvailability: () => null },
     mergeSessionFocusEntry, getSessionFocusTarget, focusLog: () => {},
+    getSessionFocusCandidate: require("../src/session-focus").getSessionFocusCandidate,
     focusTerminalSession: () => { throw new Error("not a terminal"); },
     focusCodexThreadTarget: () => { throw new Error("no URI restoration"); },
     focusProcessAppWindow(request) {

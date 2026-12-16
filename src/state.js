@@ -6,6 +6,7 @@ try { ({ screen } = require("electron")); } catch { screen = null; }
 const { isLocalApprovalReminderSession, isTerminalWaitSession, isBlockingPermissionEntry } = require("./approval-reminder-session");
 const { mergeCodexClientEphemeral } = require("./codex-session-persistence");
 const { normalizePlanProgress } = require("../hooks/codex-plan-progress");
+const { isNonUserPromptText } = require("../hooks/codebuddy-session-title");
 const {
   createStatePriorityConstants,
   getStatePriority,
@@ -1522,6 +1523,7 @@ function buildSessionSnapshot() {
     pendingPermissionSessionIds: new Set((ctx.pendingPermissions || [])
       .filter(Boolean).map((entry) => entry.sessionId)),
     focusHostPlatform: ctx.focusHostPlatform || process.platform,
+    getSessionFocusAvailability: ctx.getSessionFocusAvailability,
     isProcessAlive,
     accountQuota: accountQuota.snapshot({ mergeSources: ctx.quotaMergeSources === true }),
     sessionAutomationRecords: typeof ctx.getSessionAutomationRecords === "function"
@@ -2653,12 +2655,21 @@ function mergeSessionProcessMetadata(existing, incoming = {}, options = {}) {
 const FIRST_WINS_TITLE_AGENT_IDS = new Set(["traecode", "minimax", "kiro-desktop", "codebuddy"]);
 
 function resolveIncomingSessionTitle(existing, agentId, incomingTitle, incomingFromPrompt = false) {
-  const normalized = normalizeTitle(incomingTitle);
+  let normalized = normalizeTitle(incomingTitle);
   const existingTitle = (existing && existing.sessionTitle) || null;
   const existingFromPrompt = existingTitle
     ? !!(existing && existing.sessionTitleFromPrompt)
     : false;
   const fromPrompt = incomingFromPrompt === true;
+  if (agentId === "codebuddy") {
+    if (fromPrompt && isNonUserPromptText(normalized)) normalized = null;
+    // An older hook may have claimed /model bookkeeping as the first prompt.
+    // Repair only that prompt-derived wrapper; real first prompts and formal
+    // titles keep their established first-wins semantics.
+    if (existingFromPrompt && isNonUserPromptText(existingTitle)) {
+      return { title: normalized, fromPrompt: fromPrompt && !!normalized };
+    }
+  }
   // A prompt-derived fallback (Claude Code's UserPromptSubmit first line) must
   // not displace a formal title. Prompt still wins over an earlier prompt.
   if (fromPrompt && existingTitle && !existingFromPrompt) {
@@ -3536,6 +3547,15 @@ function updateSession(sessionId, state, event, opts = {}) {
   if (AWAITING_ACTIVITY_AGENTS.has(srcAgentId)) {
     base.awaitingActivity = SESSION_START_EVENTS.has(event)
       && !hasLivePendingPermissionForSession(sessionId, srcAgentId);
+  }
+  // CodeBuddy cards keep their first-observed ordering across subsequent
+  // prompt/tool/Stop/Notification updates. This timestamp is server-owned;
+  // the hook cannot supply it and it does not affect activity/expiry clocks.
+  if (srcAgentId === "codebuddy") {
+    base.firstSeenAt = existing && Number.isFinite(existing.firstSeenAt) && existing.firstSeenAt > 0
+      ? existing.firstSeenAt
+      : existing && Number.isFinite(existing.updatedAt) && existing.updatedAt > 0
+        ? existing.updatedAt : Date.now();
   }
   if (preserveCompletionAck) base.requiresCompletionAck = true;
   // #862: every branch below rebuilds the session object from `base`; carry the

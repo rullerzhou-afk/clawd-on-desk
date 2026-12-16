@@ -224,8 +224,8 @@ async function statOrNull(fsApi, filePath) {
 }
 
 // The conversation route is a build capability. Keep one entry per app so an
-// app update cannot leave stale keys behind; a hit requires both mtimes and the
-// currently read urlProtocol to match, so a replaced or edited app is rechecked.
+// app update cannot leave stale keys behind; a hit requires the product and
+// main-process bundle mtimes and the currently read urlProtocol to match.
 const codeBuddyRouteCache = new Map();
 const CODEBUDDY_URL_SCHEME_RE = /^[a-z][a-z0-9+.-]{0,63}$/;
 
@@ -234,12 +234,12 @@ const CODEBUDDY_URL_SCHEME_RE = /^[a-z][a-z0-9+.-]{0,63}$/;
 async function inspectCodeBuddyApp(appPath, appRoot, pathApi, fsApi) {
   const productPath = pathApi.join(appRoot, "product.json");
   const mainPath = pathApi.join(appRoot, "out", "main.js");
+  const launcherPath = pathApi.join(appRoot, "out", "mainImpl.js");
+  const splitPath = pathApi.join(appRoot, "out", "vs", "code", "electron-main", "main.js");
   // Stat before reading so an update between the two cannot pair a stale
   // protocol with fresh mtimes.
-  const [productStat, mainStat] = await Promise.all([
-    statOrNull(fsApi, productPath),
-    statOrNull(fsApi, mainPath),
-  ]);
+  const mtimes = await Promise.all([productPath, mainPath, launcherPath, splitPath]
+    .map(async filePath => (await statOrNull(fsApi, filePath))?.mtimeMs ?? null));
   let product;
   try {
     product = JSON.parse(await fsApi.promises.readFile(productPath, "utf8"));
@@ -249,12 +249,9 @@ async function inspectCodeBuddyApp(appPath, appRoot, pathApi, fsApi) {
   if (!isCodeBuddyProduct(product)) return null;
 
   const urlProtocol = typeof product.urlProtocol === "string" ? product.urlProtocol.trim() : "";
-  const productMtimeMs = productStat ? productStat.mtimeMs : null;
-  const mainMtimeMs = mainStat ? mainStat.mtimeMs : null;
   const cached = codeBuddyRouteCache.get(appPath);
   if (cached
-    && cached.productMtimeMs === productMtimeMs
-    && cached.mainMtimeMs === mainMtimeMs
+    && mtimes.every((mtime, i) => mtime === cached.mtimes[i])
     && cached.urlProtocol === urlProtocol) {
     return { bundlePath: appPath, urlScheme: cached.urlScheme };
   }
@@ -262,8 +259,19 @@ async function inspectCodeBuddyApp(appPath, appRoot, pathApi, fsApi) {
   let urlScheme = null;
   try {
     const main = await fsApi.promises.readFile(mainPath, "utf8");
-    if (CODEBUDDY_URL_SCHEME_RE.test(urlProtocol) && main.includes("/conversation/open")) {
-      urlScheme = urlProtocol;
+    if (CODEBUDDY_URL_SCHEME_RE.test(urlProtocol)) {
+      if (main.includes("/conversation/open")) {
+        urlScheme = urlProtocol;
+      } else if (/\bimport\(\s*["']\.\/mainImpl\.js["']\s*\)/.test(main)) {
+        // Split builds load the Electron main bundle through mainImpl.js.
+        // Check the actual import chain, not a dormant file left by an update.
+        // Never resolve arbitrary paths from the bundle or execute its code.
+        const launcher = await fsApi.promises.readFile(launcherPath, "utf8");
+        if (/\bimport\(\s*["']\.\/vs\/code\/electron-main\/main\.js["']\s*\)/.test(launcher)
+          && (await fsApi.promises.readFile(splitPath, "utf8")).includes("/conversation/open")) {
+          urlScheme = urlProtocol;
+        }
+      }
     }
   } catch {
     // A temporary failure only downgrades this click to app activation. Do not
@@ -271,7 +279,7 @@ async function inspectCodeBuddyApp(appPath, appRoot, pathApi, fsApi) {
     // result of a concurrent successful read.
     return { bundlePath: appPath, urlScheme: null };
   }
-  codeBuddyRouteCache.set(appPath, { productMtimeMs, mainMtimeMs, urlProtocol, urlScheme });
+  codeBuddyRouteCache.set(appPath, { mtimes, urlProtocol, urlScheme });
   return { bundlePath: appPath, urlScheme };
 }
 
@@ -395,6 +403,36 @@ function getWindowsImagePathReader() {
   return defaultWindowsImagePathReader;
 }
 
+// In-process enumeration for the availability poll. A periodic PowerShell
+// query can flash a delegated Windows Terminal console even with windowsHide.
+// K32EnumProcesses needs no named structs or persistent process handles.
+function createWindowsProcessIdReader({ koffi } = {}) {
+  let enumerate;
+  try {
+    const ffi = koffi || require("koffi");
+    enumerate = ffi.load("kernel32.dll").func("bool __stdcall K32EnumProcesses(_Out_ uint32 *lpidProcess, uint32 cb, _Out_ uint32 *lpcbNeeded)");
+  } catch { return null; }
+  return () => {
+    try {
+      const pids = new Uint32Array(16384), needed = [0];
+      if (!enumerate(pids, pids.byteLength, needed)) return null;
+      const bytes = Number(needed[0]);
+      // Equal to capacity can mean truncation; do not select a single edition
+      // from an incomplete table when another CodeBuddy may have been omitted.
+      if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes >= pids.byteLength || bytes % 4) return null;
+      return Array.from(pids.subarray(0, bytes / 4)).filter(value => pid(value));
+    } catch { return null; }
+  };
+}
+
+let defaultWindowsProcessIdReader;
+function getWindowsProcessIdReader() {
+  if (defaultWindowsProcessIdReader === undefined) {
+    defaultWindowsProcessIdReader = process.platform === "win32" ? createWindowsProcessIdReader() : null;
+  }
+  return defaultWindowsProcessIdReader;
+}
+
 function queryWindowsImagesWithPowerShell(candidates, execFile) {
   return new Promise((resolve) => {
     try {
@@ -446,9 +484,81 @@ function findCodeBuddyWindowsApp(pids, { execFile, fs: fsApi = fs, readImagePath
   });
 }
 
+// Remote IDE hooks have no desktop PID. Discover only currently running local
+// CodeBuddy apps, verify product/route support just as for local sessions, and
+// refuse ambiguity rather than guessing Stable versus Insiders.
+function uniqueCodeBuddyConversationApp(apps) {
+  const capable = apps.filter(app => app && app.urlScheme);
+  return capable.length > 1 ? { ambiguous: true } : capable[0] || null;
+}
+
+function findRunningCodeBuddyMacApp({ execFile, fs: fsApi = fs, signal } = {}) {
+  const output = new Promise(resolve => {
+    try {
+      execFile("ps", ["-ww", "-axo", "pid=,comm="],
+        { timeout: 1000, encoding: "utf8", maxBuffer: 2 * 1024 * 1024, env: { ...process.env, LC_ALL: "C" }, signal },
+        (error, stdout) => resolve(error ? "" : stdout));
+    } catch { resolve(""); }
+  });
+  return output.then(async stdout => {
+    const bundles = new Set();
+    for (const line of String(stdout || "").split(/\r?\n/)) {
+      const match = line.match(/^\s*\d+\s+(.+)$/);
+      const image = match && match[1];
+      const bundle = codeBuddyBundlePathFromImage(image);
+      if (bundle && /codebuddy/i.test(bundle) && image.startsWith(bundle + "/Contents/MacOS/")) bundles.add(bundle);
+    }
+    const apps = await Promise.all([...bundles].map(bundle => inspectCodeBuddyBundle(bundle, fsApi)));
+    return uniqueCodeBuddyConversationApp(apps);
+  });
+}
+
+function findRunningCodeBuddyWindowsApp({ execFile, fs: fsApi = fs, signal,
+  readProcessIds = null, readImagePath = null, requireNative = false } = {}) {
+  const hasNativeReader = typeof readProcessIds === "function" && typeof readImagePath === "function";
+  if (requireNative && !hasNativeReader) return Promise.resolve(null);
+  const script = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false",
+    "foreach ($p in Get-Process | Where-Object { $_.ProcessName -like 'CodeBuddy*' }) {",
+    "  if ($p.Path) { [Console]::Out.WriteLine(([string]$p.Id) + [char]9 + $p.Path) }",
+    "}",
+  ].join("\n");
+  const output = hasNativeReader ? Promise.resolve().then(() => {
+    const images = [];
+    let processIds;
+    try { processIds = readProcessIds(); } catch { return ""; }
+    if (!Array.isArray(processIds) || processIds.length > 16384 || signal?.aborted) return "";
+    for (const value of processIds) {
+      const processId = pid(value);
+      if (!processId) continue;
+      let image;
+      try { image = readImagePath(processId); } catch { continue; }
+      if (typeof image === "string" && /^codebuddy.*\.exe$/i.test(win32.basename(image))) images.push(processId + "\t" + image);
+    }
+    return images.join("\n");
+  }) : new Promise(resolve => {
+    try {
+      execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script],
+        { timeout: 3000, windowsHide: true, encoding: "utf8", maxBuffer: 128 * 1024, signal },
+        (error, stdout) => resolve(error ? "" : stdout));
+    } catch { resolve(""); }
+  });
+  return output.then(async stdout => {
+    const directories = new Map();
+    for (const line of String(stdout || "").split(/\r?\n/)) {
+      const match = line.match(/^\s*\d+\t(.+)$/);
+      const directory = codeBuddyWindowsAppDirFromImage(match && match[1]);
+      if (directory) directories.set(directory.toLowerCase(), directory);
+    }
+    const apps = await Promise.all([...directories.values()].map(directory =>
+      inspectCodeBuddyApp(directory, win32.join(directory, "resources", "app"), win32, fsApi)));
+    return uniqueCodeBuddyConversationApp(apps);
+  });
+}
+
 // Activate the verified bundle with one argv value, no shell. A successful
-// submission is not a confirmed foreground change (same contract as Codex
-// app activation), so callers must branch on `submitted`.
+// submission is not a confirmed foreground change, so callers check submitted.
 function openCodeBuddyMacApp(bundlePath, { execFile } = {}) {
   return new Promise((resolve) => {
     try {
@@ -466,10 +576,14 @@ function openCodeBuddyMacApp(bundlePath, { execFile } = {}) {
 module.exports = {
   CODEBUDDY_URL_SCHEME_RE,
   createWindowsImagePathReader,
+  createWindowsProcessIdReader,
   focusProcessAppWindow,
   findCodeBuddyMacApp,
   findCodeBuddyWindowsApp,
+  findRunningCodeBuddyMacApp,
+  findRunningCodeBuddyWindowsApp,
   getWindowsImagePathReader,
+  getWindowsProcessIdReader,
   openCodeBuddyMacApp,
   windowsProcessAppScript,
   macCodexProcessTarget,

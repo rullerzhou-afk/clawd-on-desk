@@ -248,11 +248,11 @@ function focusUnavailableTooltip(session) {
   return t(focusUnavailableReasonKey(session));
 }
 
-function showSessionFeedback(sessionId, message) {
+function showSessionFeedback(sessionId, feedback) {
   if (sessionActionFeedbackTimer) clearTimeout(sessionActionFeedbackTimer);
   sessionActionFeedback = {
     sessionId,
-    message,
+    ...feedback,
     expiresAt: Date.now() + SESSION_ACTION_FEEDBACK_MS,
   };
   render();
@@ -263,9 +263,11 @@ function showSessionFeedback(sessionId, message) {
   }, SESSION_ACTION_FEEDBACK_MS);
 }
 
-function sessionFeedbackText(sessionId, now) {
-  if (!sessionActionFeedback || sessionActionFeedback.sessionId !== sessionId) return "";
-  return sessionActionFeedback.expiresAt > now ? sessionActionFeedback.message : "";
+function sessionFeedbackText(session, now) {
+  if (!sessionActionFeedback || sessionActionFeedback.sessionId !== session.id || sessionActionFeedback.expiresAt <= now) return "";
+  // Discovery can finish during the feedback interval. Use the latest snapshot
+  // for focus hints, but retain the original error from a folder operation.
+  return sessionActionFeedback.type === "focus" ? focusUnavailableTooltip(session) : sessionActionFeedback.message;
 }
 
 function openFolderFailureText(result) {
@@ -279,7 +281,7 @@ function createRowForSession(session, now) {
   const row = document.createElement("div");
   row.className = "row";
   const canFocus = session.canFocus === true;
-  const feedbackText = sessionFeedbackText(session.id, now);
+  const feedbackText = sessionFeedbackText(session, now);
   if (!canFocus) {
     row.classList.add("row-unfocusable");
     row.title = focusUnavailableTooltip(session);
@@ -395,7 +397,7 @@ function createRowForSession(session, now) {
           console.warn("open session folder threw:", err);
         }
         pendingFolderSessions.delete(session.id);
-        if (feedbackMessage) showSessionFeedback(session.id, feedbackMessage);
+        if (feedbackMessage) showSessionFeedback(session.id, { type: "folder", message: feedbackMessage });
         else render();
       });
       right.appendChild(openFolder);
@@ -480,7 +482,7 @@ function createRowForSession(session, now) {
       render();
       window.sessionHudAPI.focusSession(session.id);
     } else {
-      showSessionFeedback(session.id, focusUnavailableTooltip(session));
+      showSessionFeedback(session.id, { type: "focus" });
     }
     // Fire-and-forget: the row click's primary intent is focus / unread
     // dismissal. ack failure shouldn't block the UI — the next snapshot
@@ -541,7 +543,8 @@ function render() {
   for (const sessionId of pendingFolderSessions) {
     if (!currentIds.has(sessionId)) pendingFolderSessions.delete(sessionId);
   }
-  if (sessionActionFeedback && !currentIds.has(sessionActionFeedback.sessionId)) {
+  if (sessionActionFeedback && (!currentIds.has(sessionActionFeedback.sessionId)
+    || (sessionActionFeedback.type === "focus" && sessions.some(s => s.id === sessionActionFeedback.sessionId && s.canFocus)))) {
     if (sessionActionFeedbackTimer) clearTimeout(sessionActionFeedbackTimer);
     sessionActionFeedbackTimer = null;
     sessionActionFeedback = null;

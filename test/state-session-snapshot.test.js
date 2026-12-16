@@ -691,6 +691,26 @@ describe("state-session-snapshot builder", () => {
     assert.match(sessionSnapshotSignature(snapshot), /g-orphan/);
   });
 
+  it("uses CodeBuddy first-seen times for list order while summary selection follows activity", () => {
+    const sessions = new Map([
+      ["cb-ide", session("working", { agentId: "codebuddy", host: "CVM", firstSeenAt: 1000, updatedAt: 9000 })],
+      ["cb-cli", session("idle", { agentId: "codebuddy", host: "CVM", firstSeenAt: 2000, updatedAt: 3000 })],
+      ["other", session("working", { agentId: "claude-code", updatedAt: 4000 })],
+    ]);
+    const before = buildSessionSnapshot(sessions);
+    assert.deepEqual(before.orderedIds, ["other", "cb-cli", "cb-ide"]);
+    assert.deepEqual(before.groups.find(g => g.host === "CVM").ids, ["cb-cli", "cb-ide"]);
+    assert.equal(before.lastSessionId, "cb-ide");
+    assert.equal(before.hudLastSessionId, "cb-ide");
+    sessions.get("cb-cli").updatedAt = 12000;
+    const after = buildSessionSnapshot(sessions);
+    assert.deepEqual(after.orderedIds, before.orderedIds);
+    assert.equal(after.lastSessionId, "cb-cli");
+    assert.equal(after.hudLastSessionId, "cb-cli");
+    sessions.get("other").updatedAt = 1500;
+    assert.deepEqual(buildSessionSnapshot(sessions).orderedIds, ["cb-cli", "other", "cb-ide"], "other agents retain activity ordering");
+  });
+
   it("builds ordered dashboard/menu groups and HUD summary with injected deps", () => {
     const sessions = new Map([
       ["old-working", session("working", {

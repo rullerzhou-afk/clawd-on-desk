@@ -15,3 +15,7 @@ This document holds the Remote SSH constraints that were previously embedded in 
 ### Hermes Agent
 
 - Hermes Agent 的 Remote SSH 部署是 `secureDeploy` 内的 `hermes-files` → `install-hermes` 两个阶段，复用同一条 serialized transport、deploy lease、fencing 与所有权检查，没有独立的 Hermes SSH deployer：secure 模式由每个托管 `plugins/clawd-on-desk/` 内的 plugin-local marker `clawd-ssh-secure-v1` latch，latch 后 identity 必须在每次 state/probe/permission 请求时重新读取（禁止 `(mtime,size)` 缓存），且不得发送任何远端 PID / 进程树 metadata；plugin 资产走独立 staging 目录，清理只 `rm -f` 精确文件再 `rmdir`，禁止 `rm -rf`；`REMOTE_IDENTITY_STEP_NAMES` 保持冻结的 8 步不变，不得加入 `installHermes`；Clawd 绝不自动重启 Hermes gateway，托管模块被替换时只报告需要手动重启
+
+### CodeBuddy
+
+- CodeBuddy 的 Remote SSH 部署（`install-codebuddy`）只在 POSIX `account-default` 且远端有 `~/.codebuddy` 时运行，跑在 Claude 权限回读之后、Hermes 之前，不进入 `REMOTE_IDENTITY_STEP_NAMES`。远端形态是 `"<node>" "<hooksDir>/codebuddy-hook.js" --clawd-ssh-remote` 加带部署 nonce 的权限 URL；hook 由该参数自读同目录的 identity，远程时不做进程树遍历。远程注册和卸载的所有权都按命令 token 判断：必须是 Clawd 的精确命令形态，且脚本 realpath 等于部署目录里的 `codebuddy-hook.js`，只出现脚本名或运行别处同名脚本的命令不碰；卸载只删 nonce 和端口都等于当前 identity 的权限 URL，identity 不可读时失败而不是猜。回读校验比较 hook 里 Node 与部署 Node 的 realpath，并按 profile 的权限传输要求恰好 1 个（path/query）或 0 个（native）托管权限 hook

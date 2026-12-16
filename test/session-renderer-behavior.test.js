@@ -145,6 +145,8 @@ function translations() {
     sessionFocusUnavailableWebui: "WebUI sessions do not have a local terminal window.",
     sessionFocusUnavailableMissingTerminalInfo: "This session did not provide terminal window information.",
     sessionFocusUnavailableCodexProfile: "Switch to this profile in Codex before opening the session.",
+    sessionFocusCodeBuddyAmbiguous: i18n.en.sessionFocusCodeBuddyAmbiguous,
+    sessionFocusCheckingWindow: i18n.en.sessionFocusCheckingWindow,
     sessionOpenFolderFailed: "Could not open folder: {reason}",
     sessionOpenFolderUnavailable: "This folder is no longer available.",
     sessionJustNow: "now",
@@ -319,7 +321,7 @@ async function loadHud(sessions, openResult = { status: "ok" }) {
   };
 }
 
-test("Dashboard renders local/remote/webui reasons and only local folder action", async () => {
+test("Dashboard explains unavailable local/remote/webui targets without showing jump actions", async () => {
   const { root } = await loadDashboard([
     session("local"),
     session("remote", { sourceType: "ssh", host: "host" }),
@@ -335,10 +337,30 @@ test("Dashboard renders local/remote/webui reasons and only local folder action"
   const cards = byClass(root, "card");
   const jumpButtons = (card) => descendants(card)
     .filter((el) => el.tagName === "BUTTON" && el.textContent === "Jump");
-  assert.deepStrictEqual(jumpButtons(cards[0]).map((button) => button.disabled), [true]);
+  assert.deepStrictEqual(jumpButtons(cards[0]), []);
   assert.deepStrictEqual(jumpButtons(cards[1]), []);
-  assert.deepStrictEqual(jumpButtons(cards[2]).map((button) => button.disabled), [true]);
+  assert.deepStrictEqual(jumpButtons(cards[2]), []);
   assert.strictEqual(byClass(root, "open-folder-button").length, 1);
+});
+
+test("Dashboard and HUD reflect local IDE discovery while a remote session stays open", async () => {
+  const checking = session("remote-ide", { sourceType: "ssh", host: "host", agentId: "codebuddy",
+    codebuddyClient: "CodeBuddyIDE", focusUnavailableReason: "local-frontend-unconfirmed" });
+  const dashboard = await loadDashboard([checking]);
+  const hud = await loadHud([checking]);
+  await byClass(hud.root, "row-unfocusable")[0].dispatch("click");
+  assert.strictEqual(byClass(hud.root, "session-inline-feedback")[0].textContent, i18n.en.sessionFocusCheckingWindow);
+
+  const ambiguous = { ...checking, focusUnavailableReason: "local-frontend-codebuddy-ambiguous" };
+  dashboard.pushSnapshot({ sessions: [ambiguous], groups: [{ host: "host", ids: [checking.id] }] });
+  hud.pushSnapshot([ambiguous]);
+  const reason = i18n.en.sessionFocusCodeBuddyAmbiguous;
+  assert.strictEqual(byClass(dashboard.root, "focus-unavailable-reason")[0].textContent, reason);
+  assert.strictEqual(byClass(hud.root, "row-unfocusable")[0].title, reason);
+  assert.strictEqual(byClass(hud.root, "session-inline-feedback")[0].textContent, reason);
+
+  hud.pushSnapshot([{ ...checking, canFocus: true, focusUnavailableReason: null }]);
+  assert.strictEqual(byClass(hud.root, "session-inline-feedback").length, 0);
 });
 
 test("HUD and Dashboard render context usage with a percentage alone", async () => {

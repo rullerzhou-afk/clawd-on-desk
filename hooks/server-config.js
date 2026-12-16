@@ -5,6 +5,7 @@ const path = require("path");
 
 const CLAWD_SERVER_ID = "clawd-on-desk";
 const CLAWD_SERVER_HEADER = "x-clawd-server";
+const CLAWD_AGENT_ID_HEADER = "X-Clawd-Agent-Id";
 const DEFAULT_SERVER_PORT = 23333;
 const SERVER_PORT_COUNT = 5;
 const SERVER_PORTS = Array.from({ length: SERVER_PORT_COUNT }, (_, i) => DEFAULT_SERVER_PORT + i);
@@ -1421,6 +1422,7 @@ module.exports = {
   resolveInstallServerPort,
   APPIMAGE_HOOK_MARKER_FILE,
   CLAWD_SERVER_HEADER,
+  CLAWD_AGENT_ID_HEADER,
   CLAWD_SERVER_ID,
   CODEX_AUTO_START_GATE_FILENAME,
   CODEX_AUTO_START_GATE_VERSION,

@@ -2,6 +2,16 @@
 
 const { CODEX_THREAD_ID_RE, getCodexThreadId } = require("./codex-thread-id");
 const { isCodexDesktopOriginator } = require("../hooks/codex-originator");
+const CODEBUDDY_CONVERSATION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+function isRemoteCodeBuddyIdeSession(entry) {
+  return !!entry && entry.agentId === "codebuddy" && entry.codebuddyClient === "CodeBuddyIDE"
+    && !!(entry.host || (entry.profileId && entry.profileId !== "local"))
+    && !entry.headless && !entry.wslDistro && entry.platform !== "wsl" && entry.platform !== "webui"
+    && !(typeof entry.host === "string" && entry.host.startsWith("wsl:"))
+    && typeof entry.rawSessionId === "string" && entry.rawSessionId.toLowerCase() !== "default"
+    && CODEBUDDY_CONVERSATION_ID_RE.test(entry.rawSessionId);
+}
 
 function normalizeString(value) {
   return typeof value === "string" ? value.trim() : "";
@@ -95,20 +105,48 @@ function getSessionFocusWtHwnd(session) {
   return session ? session.wtHwnd : undefined;
 }
 
-function getSessionFocusTarget(entry, options = {}) {
-  if (!entry || !entry.id) return { canFocus: false, type: null, url: null };
+// Shared metadata projection; callers retain their carrier-specific fields
+// and identity checks. This does not verify a frontend or authorize a jump.
+function buildSessionFocusEntry(source, id) {
+  if (!source || typeof source !== "object" || !id) return null;
+  const entry = { id, agentId: source.agentId || null };
+  if (source.headless === true) entry.headless = true;
+  for (const field of ["sourcePid", "cwd", "agentPid", "pidChain", "tmuxSocket", "tmuxClient", "orcaPaneKey",
+    "host", "platform", "model", "codexOriginator", "codexSource", "codexProfileId"]) {
+    if (source[field]) entry[field] = source[field];
+  }
+  return entry;
+}
+
+// Classify the navigation mechanism without doing process or application I/O.
+// The main-process availability owner verifies targets that need a live frontend.
+function getSessionFocusCandidate(entry, options = {}) {
+  if (!entry || !entry.id || entry.headless || entry.startupRecovered || entry.state === "sleeping") {
+    return { canFocus: false, type: null, url: null };
+  }
   if (entry.agentId === "codex" && entry.codexProfileId
     && entry.codexProfileId !== "default") {
     return { canFocus: false, type: null, url: null, reason: "codex-profile-not-active" };
   }
   if (entry.platform === "webui") return { canFocus: false, type: null, url: null };
 
+  // The agent runs remotely, but CodeBuddy's conversation route locates the
+  // local IDE/Agents window by its raw conversation ID. No remote PID is used.
+  if (isRemoteCodeBuddyIdeSession(entry)) {
+    const platform = normalizeOsPlatform(options) || process.platform;
+    if (platform === "darwin" || platform === "win32") {
+      return { canFocus: true, type: "codebuddy-ide", url: null };
+    }
+  }
+
   // Orca forwards its local pane identity into managed SSH PTYs. That key can
   // target the local Orca UI without treating the remote process PID as local.
   // Keep the exception narrow: supported host OS, strict pane-key shape, and
-  // terminal focus only. Every other remote session remains unfocusable.
+  // terminal focus only. Other remote sessions remain unfocusable.
   const hasOrcaPaneTarget = hasSupportedOrcaPaneTarget(entry, options);
-  if (entry.host && !hasOrcaPaneTarget) return { canFocus: false, type: null, url: null };
+  if ((entry.host || (entry.profileId && entry.profileId !== "local")) && !hasOrcaPaneTarget) {
+    return { canFocus: false, type: null, url: null };
+  }
   if (hasOrcaPaneTarget) return { canFocus: true, type: "terminal", url: null };
 
   // Ahead of the Codex Desktop deep link for the same reason as Orca: the pane id
@@ -164,6 +202,29 @@ function getSessionFocusTarget(entry, options = {}) {
   return { canFocus: false, type: null, url: null };
 }
 
+function needsSessionFocusAvailability(entry, options = {}, candidate = getSessionFocusCandidate(entry, options)) {
+  if (!candidate.canFocus) return false;
+  if (candidate.type === "codebuddy-ide" && isRemoteCodeBuddyIdeSession(entry)) return true;
+  const platform = normalizeOsPlatform(options) || process.platform;
+  return candidate.type === "terminal" && (platform === "darwin" || platform === "linux")
+    && !hasSupportedOrcaPaneTarget(entry, options) && !hasSupportedHerdrPaneTarget(entry, options);
+}
+
+function getSessionFocusTarget(entry, options = {}) {
+  const candidate = getSessionFocusCandidate(entry, options);
+  if (!needsSessionFocusAvailability(entry, options, candidate)) return candidate;
+  const lookup = options.getSessionFocusAvailability;
+  // Raw local entries remain usable by the pure classifier's existing callers.
+  // Runtime snapshots and clicks supply the availability lookup. Remote IDE
+  // navigation always requires positive local evidence, including at startup.
+  if (typeof lookup !== "function" && !isRemoteCodeBuddyIdeSession(entry)) return candidate;
+  const availability = typeof lookup === "function" ? lookup(entry) : null;
+  return availability && availability.canFocus === true ? candidate : {
+    canFocus: false, type: null, url: null,
+    reason: availability && availability.reason || "local-frontend-unconfirmed",
+  };
+}
+
 // A Codex Desktop deep link can select the application window, but the OS
 // foreground check cannot prove which of its conversations owns the composer.
 // Direct Send must therefore keep Desktop out of the paste path even when the
@@ -216,6 +277,7 @@ function getDirectSendFocusTarget(entry, options = {}) {
 
 function isFocusableLocalHudSession(entry, options = {}) {
   return !!entry
+    && entry.canFocus !== false
     && getSessionFocusTarget(entry, options).canFocus
     && !entry.headless
     && entry.state !== "sleeping"
@@ -230,30 +292,46 @@ function getFocusableLocalHudSessionIds(snapshot, options = {}) {
     .map((entry) => entry.id);
 }
 
+const CODEX_EPHEMERAL_FOCUS_FIELDS = new Set(["sourcePid", "agentPid", "pidChain", "agentId", "codexOriginator",
+  "host", "wslDistro", "platform", "orcaPaneKey", "herdrPaneId", "herdrSocket"]);
+const LIVE_SESSION_FOCUS_FIELDS = [...CODEX_EPHEMERAL_FOCUS_FIELDS,
+  "tmuxSocket", "tmuxClient", "wtHwnd", "editor", "ghosttyTerminalId", "rawSessionId", "profileId",
+  "headless", "codebuddyClient", "codexSource", "codexProfileId", "dshCarrier", "claudeEntrypoint"];
+
 function mergeSessionFocusEntry(session, fallback, id) {
   const entry = { ...(session || {}), ...(fallback || {}), id };
-  // A stale permission/notification snapshot cannot undo live persistence facts.
-  if (session && typeof session.codexClientEphemeral === "boolean") {
-    entry.codexClientEphemeral = session.codexClientEphemeral;
-  }
-  if (session && entry.codexClientEphemeral === true) {
-    for (const field of ["sourcePid", "agentPid", "pidChain", "agentId", "codexOriginator", "host", "wslDistro", "platform", "orcaPaneKey", "herdrPaneId", "herdrSocket"]) {
-      entry[field] = session[field];
+  // Live navigation identity outranks an older notification/approval snapshot.
+  if (session) {
+    if (Object.hasOwn(session, "codexClientEphemeral") || typeof session.codexClientEphemeral === "boolean") {
+      entry.codexClientEphemeral = session.codexClientEphemeral;
+    }
+    for (const field of LIVE_SESSION_FOCUS_FIELDS) {
+      // Temporary Codex threads must also clear missing live targets instead
+      // of reviving process/pane data from an older fallback entry.
+      if (Object.hasOwn(session, field)
+        || (entry.codexClientEphemeral === true && CODEX_EPHEMERAL_FOCUS_FIELDS.has(field))) {
+        entry[field] = session[field];
+      }
     }
   }
   return entry;
 }
 
 module.exports = {
+  CODEBUDDY_CONVERSATION_ID_RE,
+  isRemoteCodeBuddyIdeSession,
+  buildSessionFocusEntry,
   mergeSessionFocusEntry,
   getCodexThreadId,
   getCodexThreadUrl,
   getDirectSendFocusTarget,
   getFocusableLocalHudSessionIds,
+  getSessionFocusCandidate,
   getSessionFocusTarget,
   getSessionFocusWtHwnd,
   hasLinuxTabTarget,
   isDshDesktopSession,
   isFocusableLocalHudSession,
   isKdeWaylandSession,
+  needsSessionFocusAvailability,
 };

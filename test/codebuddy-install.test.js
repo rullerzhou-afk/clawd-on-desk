@@ -348,6 +348,84 @@ describe("CodeBuddy hook installer", () => {
     ]);
   });
 
+  it("repairs mixed flat and nested duplicate approvals without touching foreign hooks", () => {
+    const owned = { type: "http", url: "http://127.0.0.1:23333/permission", timeout: 60 };
+    const foreign = { name: "clawd", type: "http", url: "https://other.example/permission" };
+    const custom = { type: "http", name: CLAWD_PERMISSION_HOOK_NAME, url: "https://custom.example/permission",
+      timeout: 42, headers: { "X-Keep": "value" } };
+    for (const mode of ["preserve", "local", "custom"]) {
+      const settingsPath = makeTempSettingsFile({ hooks: { PermissionRequest: [
+        { matcher: "", hooks: [owned, foreign, owned] }, custom, owned, foreign,
+      ] } });
+      const permissionTarget = mode === "custom" ? { mode, url: "https://new.example/permission" } : { mode };
+      const options = { silent: true, settingsPath, permissionTarget, nodeBin: process.execPath, port: 23335 };
+      registerCodeBuddyHooks(options);
+      const entries = readJson(settingsPath).hooks.PermissionRequest;
+      assert.equal(entries[0].matcher, "");
+      const hooks = entries.flatMap(entry => entry.hooks || [entry]);
+      assert.deepStrictEqual(hooks.filter(h => h.name === "clawd"), [foreign, foreign]);
+      const remaining = hooks.filter(h => h.name !== "clawd");
+      assert.equal(remaining.length, 1, mode);
+      if (mode === "preserve") assert.deepStrictEqual(remaining[0], custom);
+      if (mode === "local") assert.equal(remaining[0].url, "http://127.0.0.1:23335/permission");
+      if (mode === "custom") assert.equal(remaining[0].url, permissionTarget.url);
+      const before = fs.readFileSync(settingsPath, "utf8");
+      registerCodeBuddyHooks(options);
+      assert.equal(fs.readFileSync(settingsPath, "utf8"), before);
+    }
+  });
+
+  it("keeps global coverage when a scoped approval appears first", () => {
+    const local = { type: "http", url: "http://127.0.0.1:23333/permission" };
+    const foreign = { type: "http", url: "https://other.example/permission" };
+    for (const matcher of ["", "*"]) {
+      const settingsPath = makeTempSettingsFile({ hooks: { PermissionRequest: [
+        { matcher: "Read", hooks: [local, foreign] },
+        { matcher, hooks: [{ ...local, timeout: 42 }] },
+      ] } });
+      registerCodeBuddyHooks({ settingsPath, silent: true, nodeBin: process.execPath, port: 23334,
+        permissionTarget: { mode: "local" } });
+      const entries = readJson(settingsPath).hooks.PermissionRequest;
+      assert.deepStrictEqual(entries[0], { matcher: "Read", hooks: [foreign] });
+      assert.equal(entries.length, 2);
+      assert.equal(entries[1].matcher, matcher);
+      assert.equal(entries[1].hooks[0].timeout, 42);
+      assert.equal(entries[1].hooks[0].url, "http://127.0.0.1:23334/permission");
+    }
+  });
+
+  it("keeps different tool matchers and never promotes a scoped custom endpoint to global", () => {
+    const local = { type: "http", url: "http://127.0.0.1:23333/permission" };
+    const custom = { type: "http", name: CLAWD_PERMISSION_HOOK_NAME, url: "https://custom.example/permission" };
+    const settingsPath = makeTempSettingsFile({ hooks: { PermissionRequest: [
+      { matcher: "Read", hooks: [local, local] }, { matcher: "Bash", hooks: [local, custom] },
+    ] } });
+    const options = { settingsPath, silent: true, nodeBin: process.execPath, port: 23334 };
+    registerCodeBuddyHooks(options);
+    const config = readJson(settingsPath);
+    assert.deepStrictEqual(config.hooks.PermissionRequest.map(e => [e.matcher, e.hooks.map(h => h.url)]), [
+      ["Read", ["http://127.0.0.1:23334/permission"]], ["Bash", [custom.url]],
+    ]);
+    config.hooks.PermissionRequest.unshift(local);
+    fs.writeFileSync(settingsPath, JSON.stringify(config));
+    registerCodeBuddyHooks(options);
+    const entries = readJson(settingsPath).hooks.PermissionRequest;
+    assert.equal(entries.length, 2);
+    assert.equal(entries[0].url, "http://127.0.0.1:23334/permission");
+    assert.deepStrictEqual(entries[1], { matcher: "Bash", hooks: [custom] });
+  });
+
+  it("persists duplicate cleanup even when the first approval is already current", () => {
+    const settingsPath = makeTempSettingsFile({});
+    const options = { settingsPath, silent: true, port: 23335, nodeBin: process.execPath };
+    registerCodeBuddyHooks(options);
+    const config = readJson(settingsPath);
+    config.hooks.PermissionRequest.push(config.hooks.PermissionRequest[0]);
+    fs.writeFileSync(settingsPath, JSON.stringify(config));
+    registerCodeBuddyHooks(options);
+    assert.equal(readJson(settingsPath).hooks.PermissionRequest.length, 1);
+  });
+
   it("preserves a custom URL owned by the versioned marker on bare/default registration", () => {
     const customHook = {
       name: CLAWD_PERMISSION_HOOK_NAME,
@@ -466,7 +544,8 @@ describe("CodeBuddy hook installer", () => {
     let hook = readJson(settingsPath).hooks.PermissionRequest[0].hooks[0];
     assert.ok(__test.isManagedPermissionUrl(hook.url));
     assert.strictEqual(hook.timeout, 30);
-    assert.deepStrictEqual(hook.headers, { "x-keep": "yes" });
+    // The local endpoint gets the agent header next to the user's own header.
+    assert.deepStrictEqual(hook.headers, { "x-keep": "yes", "X-Clawd-Agent-Id": "codebuddy" });
 
     registerCodeBuddyHooks({
       silent: true,
@@ -477,7 +556,64 @@ describe("CodeBuddy hook installer", () => {
     hook = readJson(settingsPath).hooks.PermissionRequest[0].hooks[0];
     assert.strictEqual(hook.url, "https://new.example/permission");
     assert.strictEqual(hook.timeout, 30);
+    // A custom URL should not inherit the managed endpoint's routing header.
     assert.deepStrictEqual(hook.headers, { "x-keep": "yes" });
+  });
+
+  it("names CodeBuddy in a header on the local permission hook, including an upgraded one", () => {
+    const fresh = makeTempSettingsFile({});
+    registerCodeBuddyHooks({ silent: true, settingsPath: fresh, nodeBin: "/usr/local/bin/node" });
+    assert.deepStrictEqual(readJson(fresh).hooks.PermissionRequest[0].hooks[0].headers, {
+      "X-Clawd-Agent-Id": "codebuddy",
+    });
+
+    // A hook written before the header existed is repaired once, and a stale
+    // value under another spelling is replaced instead of duplicated.
+    const upgraded = makeTempSettingsFile({
+      hooks: {
+        PermissionRequest: [{
+          matcher: "",
+          hooks: [{
+            name: CLAWD_PERMISSION_HOOK_NAME,
+            type: "http",
+            url: "http://127.0.0.1:23333/permission",
+            timeout: 600,
+            headers: { "x-clawd-agent-id": "claude-code", authorization: "keep" },
+          }],
+        }],
+      },
+    });
+    const first = registerCodeBuddyHooks({ silent: true, settingsPath: upgraded, nodeBin: "/usr/local/bin/node" });
+    assert.strictEqual(first.added, CODEBUDDY_HOOK_EVENTS.length);
+    const hook = readJson(upgraded).hooks.PermissionRequest[0].hooks[0];
+    assert.deepStrictEqual(hook.headers, { authorization: "keep", "X-Clawd-Agent-Id": "codebuddy" });
+    const before = fs.readFileSync(upgraded, "utf8");
+    registerCodeBuddyHooks({ silent: true, settingsPath: upgraded, nodeBin: "/usr/local/bin/node" });
+    assert.strictEqual(fs.readFileSync(upgraded, "utf8"), before);
+  });
+
+  it("keeps file permissions and writes through a symlinked settings.json", { skip: process.platform === "win32" }, () => {
+    const privateFile = makeTempSettingsFile({ env: { EXAMPLE_TOKEN: "synthetic" } });
+    fs.chmodSync(privateFile, 0o600);
+    const previousUmask = process.umask(0o022);
+    try {
+      registerCodeBuddyHooks({ silent: true, settingsPath: privateFile, nodeBin: "/usr/local/bin/node" });
+      assert.strictEqual(fs.statSync(privateFile).mode & 0o777, 0o600);
+      unregisterCodeBuddyHooks({ silent: true, settingsPath: privateFile });
+      assert.strictEqual(fs.statSync(privateFile).mode & 0o777, 0o600);
+    } finally {
+      process.umask(previousUmask);
+    }
+
+    const target = makeTempSettingsFile({ env: { EXAMPLE_SETTING: "keep" } });
+    const link = path.join(path.dirname(makeTempSettingsFile({})), "linked-settings.json");
+    fs.symlinkSync(target, link);
+    registerCodeBuddyHooks({ silent: true, settingsPath: link, nodeBin: "/usr/local/bin/node" });
+    assert.strictEqual(fs.lstatSync(link).isSymbolicLink(), true);
+    assert.ok(readJson(target).hooks.PreToolUse);
+    unregisterCodeBuddyHooks({ silent: true, settingsPath: link });
+    assert.strictEqual(fs.lstatSync(link).isSymbolicLink(), true);
+    assert.strictEqual(readJson(target).hooks.PreToolUse, undefined);
   });
 
   it("unregister removes versioned-marker custom URLs but keeps legacy-name foreign URLs", () => {

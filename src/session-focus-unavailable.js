@@ -10,6 +10,16 @@
     if (session && session.codexProfileId && session.codexProfileId !== "default") {
       return "sessionFocusUnavailableCodexProfile";
     }
+    // A remote CodeBuddy conversation can still open in a local IDE. Explain
+    // the local check before falling back to the generic remote-terminal text.
+    switch (session?.focusUnavailableReason) {
+      case "local-frontend-codebuddy-ambiguous": return "sessionFocusCodeBuddyAmbiguous";
+      case "local-frontend-codebuddy-not-found": return "sessionFocusCodeBuddyNotFound";
+      case "local-frontend-unconfirmed": return "sessionFocusCheckingWindow";
+      case "local-frontend-query-failed": return "sessionFocusWindowCheckFailed";
+      case "local-frontend-not-found": return "sessionFocusTerminalNotFound";
+      case "local-frontend-tmux-client-not-found": return "sessionFocusTmuxNotAttached";
+    }
     if (session && (
       (session.sourceType && session.sourceType !== "local")
       || (session.host && session.host !== "local")
