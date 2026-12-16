@@ -884,6 +884,11 @@ window.electronAPI.onThemeConfig((newConfig) => {
   clearAllAccessoryRuntimes({ clearAsset: true });
   initWithConfig(newConfig);
   applyPetTintToAllMedia();
+  if (!currentDisplayedSvg) {
+    currentIdleSvg = _initialIdleSvg;
+    firstFrameAttempts = 0;
+    scheduleFirstFrameRecovery();
+  }
 });
 
 window.electronAPI.onViewportOffset((offsetY) => {
@@ -1838,6 +1843,7 @@ if (window.electronAPI && typeof window.electronAPI.onPetHiddenChange === "funct
     document.documentElement.classList.toggle("pet-hidden", next);
     if (petHidden === next) return;
     petHidden = next;
+    if (!next) scheduleFirstFrameRecovery();
     if (next) {
       for (const slotName of ACCESSORY_SLOT_NAMES) cancelAccessoryFollow(slotName);
       cancelJugglingFrontLoop();
@@ -2488,6 +2494,38 @@ let swapVisibilityRescueTimer = null;
 let petVisualReadyNotified = false;
 currentIdleSvg = currentDisplayedSvg;
 
+// The initial <object> is connected and opaque but has no data. A cancelled
+// first load or a failed image fallback can leave it there indefinitely.
+// Only retry before the first commit and never compete with a newer swap.
+function isEmptyInitialSvg(object) {
+  try {
+    const root = object.contentDocument?.documentElement;
+    return root?.localName === "svg" && root.childElementCount === 0;
+  } catch {
+    // A load event may precede DOM access in Chromium.
+    return false;
+  }
+}
+
+let firstFrameTimer = null;
+let firstFrameAttempts = 0;
+function scheduleFirstFrameRecovery() {
+  if (currentDisplayedSvg || petHidden || pendingNext || firstFrameAttempts >= 3 || firstFrameTimer !== null) return;
+  const token = activeSwapToken;
+  const timer = setTimeout(() => {
+    if (firstFrameTimer !== timer) return;
+    firstFrameTimer = null;
+    if (currentDisplayedSvg || petHidden || pendingNext || token !== activeSwapToken
+        || isReacting || isDragReacting) return;
+    const attempt = firstFrameAttempts++;
+    const requested = currentIdleSvg || _initialIdleSvg;
+    const fallback = tc.idleFallbackSvg || _idleFollowSvg;
+    const file = attempt === 0 ? requested : attempt === 1 ? _idleFollowSvg : fallback;
+    if (file) swapToFile(file, file === requested && currentState ? currentState : "idle");
+  }, 350);
+  firstFrameTimer = timer;
+}
+
 function notifyPetVisualReadyOnce() {
   if (petVisualReadyNotified) return;
   if (!window.electronAPI || typeof window.electronAPI.notifyPetVisualReady !== "function") return;
@@ -2911,6 +2949,7 @@ function scheduleSwapVisibilityRescue(token, file, state) {
       return;
     }
 
+    if (!currentDisplayedSvg) return;
     if (forceVisiblePetElement(clawdEl)) return;
     forceImageChannelReload(file, state);
   }, getSwapVisibilityRescueDelay(file));
@@ -3011,6 +3050,10 @@ function swapToFile(file, state, useObjectChannel, options = {}) {
     return;
   }
 
+  if (firstFrameTimer !== null) {
+    clearTimeout(firstFrameTimer);
+    firstFrameTimer = null;
+  }
   const swapToken = ++activeSwapToken;
   cancelPendingSwap("superseded", { retainedRequest: visualRequest });
 
@@ -3057,6 +3100,12 @@ function swapToFile(file, state, useObjectChannel, options = {}) {
         next.offsetHeight; // force reflow to trigger transition
       } else {
         next.style.transition = "none";
+      }
+      if (!currentDisplayedSvg && isEmptyInitialSvg(next)) {
+        // The image channel may also report load for the same empty SVG.
+        cancelPendingSwap("empty-initial-svg");
+        scheduleFirstFrameRecovery();
+        return;
       }
       if (isDragReacting && currentDragSvg === file && usesDirectionalDragBridge(file)) {
         applyDirectionalDragToObject(next, currentDragDirection, { warn: true });
@@ -3226,6 +3275,7 @@ function swapToFile(file, state, useObjectChannel, options = {}) {
         verified: false,
       });
       if (typeof options.onError === "function") options.onError(reason);
+      scheduleFirstFrameRecovery();
     };
     next.addEventListener("error", () => failImageSwap("image-load-error"), { once: true });
     // Cache-bust query param: Chromium reuses the SVG document (and its CSS
