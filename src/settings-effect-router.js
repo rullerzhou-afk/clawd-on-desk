@@ -483,6 +483,9 @@ function createSettingsEffectRouter(options = {}) {
     try {
       for (const bw of BrowserWindow.getAllWindows()) {
         if (!bw.isDestroyed() && bw.webContents && !bw.webContents.isDestroyed()) {
+          // A crashed render process cannot receive the message, and Electron
+          // logs "Render frame was disposed" for the attempt.
+          if (typeof bw.webContents.isCrashed === "function" && bw.webContents.isCrashed()) continue;
           bw.webContents.send("settings-changed", {
             changes,
             snapshot: settingsController.getSnapshot(),

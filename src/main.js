@@ -1207,21 +1207,71 @@ function setAccessoryMirrored(mirrored) {
   syncHitWin();
 }
 
+// A forced release asks the hit window to end the gesture first; this is how
+// long main waits for its reply before finishing the gesture itself. A live
+// window answers within a frame or two (the reply is its own IPC handler's
+// synchronous stop), a stalled one never does. A reply that arrives later is
+// harmless: main skips a late drag-end as already finished, a late
+// end-drag-reaction is held while the pet is still falling, and otherwise
+// ends a pose that has already ended. Such a late message cannot land on a
+// newer gesture: IPC from one renderer arrives in order, so the reply
+// precedes anything a later press in that document sends.
+const STRANDED_DRAG_FINISH_GRACE_MS = 80;
+let petInteractionIpc = null;
+let strandedDragFinishTimer = null;
+// The press that held the drag lock when the hit window last began loading a
+// document. did-start-loading fires before any script of the new document can
+// press, so a lock still held by this press at did-finish-load is a gesture
+// stranded by the previous document.
+let hitLoadStartedHolderPress = null;
+
+// The hit window is told to end the gesture first; when it does not answer in
+// time (stalled, or its document was replaced), main finishes the gesture the
+// way its drag-end would have. The drag id names the gesture, so a window that
+// did answer cannot have the same gesture finished twice; and the finish is
+// bound to the press that held the lock when main asked, so a press that
+// arrived since (a new document after a reload) keeps its own gesture.
+function finishStrandedDragGesture(dragId) {
+  if (strandedDragFinishTimer) clearTimeout(strandedDragFinishTimer);
+  const holderPress = petInteractionIpc.currentDragLockHolderPress();
+  strandedDragFinishTimer = setTimeout(() => {
+    strandedDragFinishTimer = null;
+    // Nothing is left to finish for a closing app or a destroyed pet window.
+    if (isQuitting || !win || win.isDestroyed()) return;
+    try {
+      petInteractionIpc.finishDragGestureOnBehalf(dragId, holderPress);
+    } catch (err) {
+      safeConsoleError("Clawd: stranded drag finish failed:", err && err.message);
+    }
+  }, STRANDED_DRAG_FINISH_GRACE_MS);
+}
+
 const petWindowRuntime = createPetWindowRuntime({
   // Every stranded-lock release entry (bring to primary display, send to
   // display, manual hide) funnels through releaseStrandedDragLock and hence
   // through this hook: one full cross-process cleanup instead of each caller
   // reimplementing it.
-  onStrandedDragLockReleased: (dragId) => {
+  onStrandedDragLockReleased: (dragId, { finishGesture, documentReplaced } = {}) => {
     dragWatchdog.disarm();
     idlePaused = false;
     mouseOverPet = false;
-    // A stalled input window may never acknowledge its forced release.
-    if (isWin) sendRawToRenderer("end-drag-reaction");
     // An alive renderer with a phantom capture (its isDragging still true
     // because the closing event was swallowed) drops it through the normal
     // stop path, so gesture state, drag reaction and the input gate unwind.
-    sendToHitWin("force-drag-release", dragId);
+    // After the document was replaced, a drag may already be running in the
+    // new one and an id-less release would stop it: only a release by the old
+    // drag's own id goes out then. Without a usable id the hit window is left
+    // alone and main's own finish below ends the gesture.
+    if (!documentReplaced || Number.isFinite(dragId)) sendToHitWin("force-drag-release", dragId);
+    // The watchdog's stranded release and the reload recovery: a stalled input
+    // window, or one whose document was replaced mid-drag, never answers, so
+    // main finishes the gesture itself (final clamp, drop, drag pose ends
+    // after landing). The user-invoked releases (bring to primary display,
+    // send to display, hide) place the pet on purpose and only free the lock;
+    // on Windows the drag pose ends at once, since a stalled hit window may
+    // never answer the release.
+    if (finishGesture) finishStrandedDragGesture(dragId);
+    else if (isWin) sendRawToRenderer("end-drag-reaction");
   },
   screen,
   isWin,
@@ -1301,7 +1351,7 @@ const dragWatchdog = createWinDragWatchdog({
   isWin,
   logError: safeConsoleError,
   onStrandedRelease: (dragId) => {
-    if (petWindowRuntime.releaseStrandedDragLock(dragId)) petWindowRuntime.syncHitWin();
+    if (petWindowRuntime.releaseStrandedDragLock(dragId, { finishGesture: true })) petWindowRuntime.syncHitWin();
   },
 });
 
@@ -5853,39 +5903,72 @@ function createWindow() {
       const hitConfig = themeRuntime.getHitRendererConfig();
       rendererConfigChannel.setHitConfig(hitConfig);
       sendToHitWin("theme-config", hitConfig);
+      // A drag whose pointerup was lost in the previous document still holds
+      // main's lock, and nothing in the new one knows about it. Like the
+      // watchdog and the crash recovery, this is Windows only. The watchdog
+      // covers the case it armed for (mouse, first read already down); every
+      // other drag is released through the watchdog's own entry, so it gets
+      // the same cleanup (watchdog disarmed, hover and idle flags reset, hit
+      // window told to drop) and the same finish on main's behalf. The press
+      // captured when this load began is the stranded gesture's; a press that
+      // took the lock since (a fresh press in the new document) owns its own
+      // gesture, which main leaves alone. The release goes out by the old
+      // drag's own id, since the new document may already be dragging.
+      if (isWin && !dragWatchdog.isArmed() && petWindowRuntime.isDragLocked()
+        && petInteractionIpc.currentDragLockHolderPress() === hitLoadStartedHolderPress) {
+        petWindowRuntime.releaseStrandedDragLock(petInteractionIpc.currentDragLockDragId(), {
+          finishGesture: true,
+          documentReplaced: true,
+        });
+      }
       if (themeRuntime.isReloadInProgress()) return;
       syncHitStateAfterLoad();
     },
     onRenderProcessGone: (details, ownedHitWin) => {
       if (isQuitting || ownedHitWin !== hitWin) return;
       safeConsoleError("hitWin renderer crashed:", details.reason);
-      const interrupted = isWin && petWindowRuntime.isDragLocked();
-      dragWatchdog.disarm();
-      petWindowRuntime.setDragLocked(false);
-      petWindowRuntime.clearDragSnapshot();
-      idlePaused = false;
-      mouseOverPet = false;
+      // The reload must not depend on any cleanup step before it: a hit window
+      // without a document takes no input at all.
       try {
+        const interrupted = isWin && petWindowRuntime.isDragLocked();
+        dragWatchdog.disarm();
+        petWindowRuntime.setDragLocked(false);
+        petWindowRuntime.clearDragSnapshot();
+        idlePaused = false;
+        mouseOverPet = false;
         // The input renderer cannot send drag-end after a crash. Loose drag
-        // bounds can put the whole hit area in a gap between offset displays.
-        if (interrupted && !_mini.getMiniMode() && !_mini.getMiniTransitioning()) {
-          sendToRenderer("end-drag-reaction");
-          const bounds = getPetWindowBounds();
-          const target = bounds && computeFinalDragBounds(bounds, getEffectiveCurrentPixelSize());
-          if (target && (target.x !== bounds.x || target.y !== bounds.y)) {
-            applyPetWindowBounds(target);
-            flushRuntimeStateToPrefs();
+        // bounds can put the whole hit area in a gap between offset displays, and
+        // a pet released in mid-air has to fall. Main finishes the gesture the
+        // way the hit window's drag-end would have, as a step of its own so a
+        // throw there is logged and the reload below still runs.
+        const recoverStep = (label, step) => {
+          try {
+            step();
+          } catch (err) {
+            safeConsoleError(`Could not ${label} after input renderer loss:`, err.message);
           }
-          syncHitWin();
-          syncDisplayedVisualGeometry();
-          repositionAnchoredFloatingSurfaces();
+        };
+        if (interrupted) {
+          if (_mini.getMiniMode() || _mini.getMiniTransitioning()) {
+            // Mini owns the window now; only the pose has to go.
+            recoverStep("end the drag pose", () => sendToRenderer("end-drag-reaction"));
+          } else {
+            recoverStep("restore pet position", () => petInteractionIpc.finishDragGestureOnBehalf());
+          }
         }
-      } catch (err) {
-        safeConsoleError("Could not restore pet position after input renderer loss:", err.message);
       } finally {
-        petWindowRuntime.reloadWindowWebContents(ownedHitWin, { crashKey: "hitWin", details });
+        try {
+          petWindowRuntime.reloadWindowWebContents(ownedHitWin, { crashKey: "hitWin", details });
+        } catch (err) {
+          safeConsoleError("Could not reload hitWin after render-process-gone:", err.message);
+        }
       }
     },
+  });
+  // Registered after the first load has begun, which is fine: nothing can
+  // hold the drag lock before the first document has loaded.
+  hitWin.webContents.on("did-start-loading", () => {
+    hitLoadStartedHolderPress = petInteractionIpc.currentDragLockHolderPress();
   });
 
   // Issue #690 plan §4.3.9: these replace (not supplement) the previous
@@ -5904,7 +5987,7 @@ function createWindow() {
 
   syncSessionHudVisibility();
 
-  registerPetInteractionIpc({
+  const petInteractionIpcHandle = registerPetInteractionIpc({
     ipcMain,
     showContextMenu: (event) => showPetContextMenu(event),
     moveWindowForDrag: () => moveWindowForDrag(),
@@ -5996,6 +6079,7 @@ function createWindow() {
     openTerminalAt: (dir) => openTerminalAt(dir),
     dropLog: (message) => console.log(`Clawd: ${message}`),
   });
+  petInteractionIpc = petInteractionIpcHandle;
 
   registerPermissionIpc({
     ipcMain,
@@ -6820,6 +6904,11 @@ if (!gotTheLock) {
     quotaNotificationIpc.dispose();
     companionPets?.dispose();
     isQuitting = true;
+    // A stranded-drag fallback must not finish a gesture on a closing app.
+    if (strandedDragFinishTimer) {
+      clearTimeout(strandedDragFinishTimer);
+      strandedDragFinishTimer = null;
+    }
     if (!appQuitDrainReady) {
       event.preventDefault();
       if (!appQuitDrainStarted) {
