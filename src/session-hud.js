@@ -460,6 +460,13 @@ module.exports = function initSessionHud(ctx) {
     return rects;
   }
 
+  // Only the marker follows the body box; the HUD and the quota ring keep the
+  // stable margin-box anchor. Themes without a body box fall back inside the
+  // marker geometry module.
+  function getPetBodyRect(petBounds) {
+    return typeof ctx.getPetBodyRect === "function" ? ctx.getPetBodyRect(petBounds) : null;
+  }
+
   function computeExpectedHudContentBounds(snapshot, scale = getTextScale()) {
     if (!ctx.win || ctx.win.isDestroyed()) return null;
     const petBounds = typeof ctx.getPetWindowBounds === "function" ? ctx.getPetWindowBounds() : null;
@@ -501,6 +508,7 @@ module.exports = function initSessionHud(ctx) {
       ? statusBadgeGeom.computeStatusBadgeBounds({
         hitRect,
         anchorRect,
+        bodyRect: getPetBodyRect(petBounds),
         workArea,
         scale,
       })
@@ -849,6 +857,7 @@ module.exports = function initSessionHud(ctx) {
     return statusBadgeGeom.computeStatusBadgeBounds({
       hitRect,
       anchorRect,
+      bodyRect: getPetBodyRect(petBounds),
       workArea,
       scale,
     });

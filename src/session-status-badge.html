@@ -24,7 +24,8 @@ body { padding: 1px; }
   width: 100%;
   height: 100%;
   padding: 0;
-  border: 1px solid #fff;
+  /* A thin translucent dark rim reads on both light and dark backgrounds. */
+  border: 1px solid rgba(0, 0, 0, 0.35);
   border-radius: 50%;
   cursor: pointer;
   color: white;
@@ -36,7 +37,7 @@ body { padding: 1px; }
 .status-badge:hover { filter: brightness(1.15); }
 
 @media (prefers-color-scheme: dark) {
-  .status-badge { border-color: #242427; color: #18181b; }
+  .status-badge { color: #18181b; }
   .marker-attention { background: #fbbf24; }
   .marker-done { background: #93c5fd; }
 }

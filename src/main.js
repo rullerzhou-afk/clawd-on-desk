@@ -3068,6 +3068,7 @@ function releasePowerSaveBlocker() {
 function getHitRectScreen(bounds) { return petWindowRuntime.getHitRectScreen(bounds); }
 function getUpdateBubbleAnchorRect(bounds) { return petWindowRuntime.getUpdateBubbleAnchorRect(bounds); }
 function getSessionHudAnchorRect(bounds) { return petWindowRuntime.getSessionHudAnchorRect(bounds); }
+function getPetBodyRect(bounds) { return petWindowRuntime.getPetBodyRect(bounds); }
 
 // ── KDE Plasma Wayland eye follow (#1410) — src/linux-kwin-cursor.js ──
 // Under the XWayland relaunch the X11 cursor query freezes over native Wayland
@@ -3462,6 +3463,7 @@ const _sessionHud = require("./session-hud")({
   getPetWindowBounds,
   getHitRectScreen,
   getSessionHudAnchorRect,
+  getPetBodyRect,
   getNearestWorkArea,
   getTextScale: () => getTextScaleForPetWindows(),
   getPermissionBubbleBounds: () => _perm.getVisibleBubbleBounds(),

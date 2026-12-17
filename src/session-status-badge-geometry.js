@@ -1,10 +1,10 @@
 "use strict";
 
-// Compact, fixed-size marker beside the upper edge of the pet.
+// Compact, fixed-size marker tucked against the pet's upper right corner.
 const STATUS_BADGE_WIDTH = 20;
 const STATUS_BADGE_HEIGHT = 20;
 const STATUS_BADGE_SHELL = Object.freeze({ top: 1, right: 1, bottom: 1, left: 1 });
-const STATUS_BADGE_PET_GAP = 1;
+const STATUS_BADGE_PET_GAP = 2;
 const STATUS_BADGE_EDGE_MARGIN = 8;
 
 function isScreenRect(rect) {
@@ -44,13 +44,20 @@ function resolveStatusBadgeSide({
   return rightRoom >= leftRoom ? "right" : "left";
 }
 
+// The marker hugs the body box (hitBoxes.default): its left edge sits `gap`
+// past the body's right edge and its bottom edge lines up with the body's top
+// edge, so it leans against the upper right corner without covering the pet.
+// Themes without a body box fall back to the stable anchor, then the hit rect.
 function computeStatusBadgeBounds({
   hitRect,
   anchorRect,
+  bodyRect,
   workArea,
   scale = 1,
 }) {
-  const followRect = isScreenRect(anchorRect) ? anchorRect : hitRect;
+  const followRect = isScreenRect(bodyRect) ? bodyRect
+    : isScreenRect(anchorRect) ? anchorRect
+      : hitRect;
   if (!isScreenRect(followRect) || !workArea) return null;
   const s = Number.isFinite(scale) && scale > 0 ? scale : 1;
   const content = computeStatusBadgeContentSize();
@@ -80,7 +87,7 @@ function computeStatusBadgeBounds({
   const x = clamp(preferredX, minX, maxX);
   const minY = Math.round(workArea.y + margin);
   const maxY = Math.round(workArea.y + workArea.height - margin - contentH);
-  const preferredY = Math.round(followRect.top);
+  const preferredY = Math.round(followRect.top) - contentH;
   const y = clamp(preferredY, minY, maxY);
   const contentBounds = { x, y, width: contentW, height: contentH };
   return {

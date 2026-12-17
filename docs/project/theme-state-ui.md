@@ -24,7 +24,7 @@ AppImage 的 FUSE wrapper 被提前终止时，Electron 仍可能在退出清理
 - 有等待输入的会话时显示 !，有新完成的会话时显示 ✓，两者同时存在时优先显示 !。平时无标记，不显示工作数量。
 - 打开 HUD 后，实际显示的行视为已查看。固定 HUD 的可见行沿用此规则，折叠行仍可触发提醒。
 - 点击标记打开普通 Dashboard，清除本轮提醒。查看标记不清除 HUD 未读铃铛，不确认完成或代为审批。
-- 标记跟随主题稳定轮廓的右上角，空间不足时翻到左侧。桌宠隐藏或进入 Mini 时暂时隐藏。
+- 标记跟随身体框（主题 `hitBoxes.default`，按 idle 首帧稳定映射到屏幕）的右上角，贴着身体、不压身体：左侧离身体右边缘约 2px，下边缘对齐身体上边缘，空间不足时镜像翻到左侧；主题没有身体框时退回稳定轮廓的右上角。桌宠隐藏或进入 Mini 时暂时隐藏。
 - 权限气泡、更新气泡和 Orbit 避让标记，HUD 自动隐藏区域包含标记。
 
 Windows 的 hit window 在原生 activation controller 可用时按前台全屏状态切换 `WS_EX_NOACTIVATE`：非全屏时清除该扩展样式，全屏时重新设置以避免点击和拖拽把前台切到 Clawd。Electron 内部保持 non-focusable；首次显示前安装的 `WM_MOUSEACTIVATE` hook 通过一次性 `Chrome.IgnoreMouseActivate` 属性让 Chromium 对该消息返回 `MA_NOACTIVATE`（不因这条消息激活窗口，也不丢弃鼠标输入），避免 `MA_NOACTIVATEANDEAT` 吞掉点击。该消息的返回值不保证普通桌面点击始终保持 OS 前台归属，相关限制见 Known Limits。输入窗口仍和渲染窗口分离，并永久接收 mouse events。

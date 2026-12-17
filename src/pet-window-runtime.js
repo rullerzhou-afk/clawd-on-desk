@@ -1702,6 +1702,10 @@ function createPetWindowRuntime(options = {}) {
     return petGeometryMain.getSessionHudAnchorRect(bounds);
   }
 
+  function getPetBodyRect(bounds) {
+    return petGeometryMain.getPetBodyRect(bounds);
+  }
+
   function getVisibleContentMargins(bounds) {
     const theme = getActiveTheme();
     if (!bounds || !theme) return { top: 0, bottom: 0 };
@@ -2894,6 +2898,7 @@ function createPetWindowRuntime(options = {}) {
     getHitRectScreen,
     getUpdateBubbleAnchorRect,
     getSessionHudAnchorRect,
+    getPetBodyRect,
     getPetWindowBounds,
     applyPetWindowBounds,
     applyPetWindowPosition,
