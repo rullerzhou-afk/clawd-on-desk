@@ -2538,11 +2538,28 @@ function createPetWindowRuntime(options = {}) {
   // drag-end finally block) — both call this exact setter with false, so
   // triggering the release on the true->false transition here covers both
   // without pet-interaction-ipc.js needing to know reconcile internals.
-  function setDragLocked(value) {
+  function setDragLocked(value, releaseDelta) {
     const next = !!value;
     const wasLocked = dragLocked;
     dragLocked = next;
-    if (wasLocked && !next) releaseReconcileProtection();
+    if (wasLocked && !next) {
+      releaseReconcileProtection();
+      if (isWin && releaseDelta) applyMissedDragMove(releaseDelta);
+    }
+  }
+
+  // Only fill in a completely missed gesture. A live cursor sample wins
+  // even if the pet was dragged back to its starting point.
+  function applyMissedDragMove(delta) {
+    if (!dragSnapshot || dragSnapshot.sampledMotion || getMiniMode() || getMiniTransitioning()
+      || !isLiveWindow(getRenderWindow())) return;
+    if (!Number.isSafeInteger(delta.x) || !Number.isSafeInteger(delta.y)
+      || Math.abs(delta.x) > 65535 || Math.abs(delta.y) > 65535 || (!delta.x && !delta.y)) return;
+    const { cursor, bounds } = dragSnapshot;
+    if (!sameRect(getPetWindowBounds(), bounds)) return;
+    const target = computeAnchoredDragBounds(dragSnapshot,
+      { x: cursor.x + delta.x, y: cursor.y + delta.y }, looseClampPetToDisplays);
+    if (target) applyPetWindowBounds(target);
   }
 
   // A drag lock whose closing mouse-up was swallowed (UAC secure desktop, RDP
@@ -2553,11 +2570,22 @@ function createPetWindowRuntime(options = {}) {
   // before moving or resyncing. Collateral for a genuinely live drag is
   // bounded: dragMove() no-ops until the gesture's own pointerup completes the
   // handshake (drag-lock(false) is idempotent).
-  function releaseStrandedDragLock() {
+  //
+  // The watchdog's release and the hit-window reload recovery pass
+  // finishGesture: they release a drag that was really lost mid-air, so the
+  // gesture has to be finished (clamped, saved and dropped). The user-invoked
+  // entries move or hide the pet on purpose; a drop from where the user just
+  // placed it would undo their choice, so they only free the lock and let a
+  // live hit window unwind its own gesture.
+  //
+  // documentReplaced: the hit window's document was replaced, so the drag
+  // may have continued in the new one. Main then releases by drag id only; an
+  // id-less release would stop whatever drag the new document is running.
+  function releaseStrandedDragLock(dragId, { finishGesture = false, documentReplaced = false } = {}) {
     if (!dragLocked) return false;
     setDragLocked(false);
     clearDragSnapshot();
-    if (typeof onStrandedDragLockReleased === "function") onStrandedDragLockReleased();
+    if (typeof onStrandedDragLockReleased === "function") onStrandedDragLockReleased(dragId, { finishGesture, documentReplaced });
     return true;
   }
 
@@ -2597,11 +2625,15 @@ function createPetWindowRuntime(options = {}) {
     if (!isLiveWindow(getRenderWindow())) return;
     if (!dragSnapshot) return;
 
-    const bounds = computeAnchoredDragBounds(
-      dragSnapshot,
-      getCursorScreenPoint(),
-      looseClampPetToDisplays
-    );
+    const cursor = getCursorScreenPoint();
+    if (cursor && (cursor.x !== dragSnapshot.cursor.x || cursor.y !== dragSnapshot.cursor.y)) {
+      dragSnapshot.sampledMotion = true;
+    } else if (isWin && !dragSnapshot.sampledMotion) {
+      // A stationary first sample must not write the effective size back
+      // over rounded bounds or an external resize before the release check.
+      return;
+    }
+    const bounds = computeAnchoredDragBounds(dragSnapshot, cursor, looseClampPetToDisplays);
     if (!bounds) return;
 
     applyPetWindowBounds(bounds);

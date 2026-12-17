@@ -118,6 +118,26 @@ describe("built-in Cloudling theme", () => {
     assert.strictEqual(theme.updateVisuals.checking, "cloudling-thinking.svg");
   });
 
+  it("frames the low-power static sleeping image with the sleeping SVG's viewBox aspect", () => {
+    // The renderer sizes an <img> by width and bottom-aligns it as if it had the
+    // viewBox's aspect (theme-schema imgBottom). A static image with another
+    // aspect lands shifted, so the pet jumps whenever the two swap.
+    const theme = themeLoader.loadTheme("cloudling", { strict: true });
+    const { from, to } = theme.rendering.lowPowerStaticImageOverrides.sleeping;
+    const viewBox = hitGeometry.resolveViewBox(theme, "sleeping", from);
+    const png = fs.readFileSync(path.join(__dirname, "..", "themes", "cloudling", "assets", to));
+    assert.strictEqual(png.toString("ascii", 12, 16), "IHDR");
+    const width = png.readUInt32BE(16);
+    const height = png.readUInt32BE(20);
+
+    const expected = viewBox.width / viewBox.height;
+    const actual = width / height;
+    assert.ok(
+      Math.abs(actual - expected) / expected < 0.01,
+      `${to} is ${width}x${height} (aspect ${actual.toFixed(3)}); the sleeping viewBox aspect is ${expected.toFixed(3)}`
+    );
+  });
+
   it("resolves Cloudling viewBoxes for normal, mini, and mini-crabwalk files", () => {
     const theme = themeLoader.loadTheme("cloudling", { strict: true });
 

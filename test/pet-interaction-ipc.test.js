@@ -2,6 +2,9 @@
 
 const test = require("node:test");
 const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
 
 const {
   isTrustedMainFrameEvent,
@@ -63,7 +66,11 @@ function createHarness(overrides = {}) {
     refreshIdleVisualAfterDrag: overrides.refreshIdleVisualAfterDrag,
     settleVisual: (event, payload) => calls.push(["settleVisual", event.sender, payload]),
     recoverVisiblePetAfterRendererLoad: (event) => calls.push(["recoverVisiblePetAfterRendererLoad", event.sender]),
-    setDragLocked: (value) => calls.push(["setDragLocked", value]),
+    // Mirrors main: the runtime lock follows every setDragLocked the module asks for.
+    setDragLocked: (value, delta) => { state.dragLocked = value; calls.push(["setDragLocked", value, ...(delta ? [delta] : [])]); },
+    isDragLocked: overrides.isDragLocked || (() => state.dragLocked === true),
+    onDragWatchdogStart: overrides.onDragWatchdogStart,
+    onDragLockAcquired: overrides.onDragLockAcquired,
     setMouseOverPet: (value) => calls.push(["setMouseOverPet", value]),
     cancelRoam: Object.prototype.hasOwnProperty.call(overrides, "cancelRoam")
       ? overrides.cancelRoam
@@ -95,7 +102,8 @@ function createHarness(overrides = {}) {
       calls.push(["computeDragEndBounds", bounds, size]);
       return state.clampedBounds;
     },
-    applyPetWindowBounds: (bounds) => calls.push(["applyPetWindowBounds", bounds]),
+    applyPetWindowBounds: overrides.applyPetWindowBounds
+      || ((bounds) => calls.push(["applyPetWindowBounds", bounds])),
     flushRuntimeStateToPrefs: () => calls.push(["flushRuntimeStateToPrefs"]),
     reassertWinTopmost: () => calls.push(["reassertWinTopmost"]),
     scheduleHwndRecovery: () => calls.push(["scheduleHwndRecovery"]),
@@ -107,6 +115,10 @@ function createHarness(overrides = {}) {
     showDashboard: () => calls.push(["showDashboard"]),
     focusSession: (sessionId, options) => calls.push(["focusSession", sessionId, options]),
     setLowPowerIdlePaused: (value) => calls.push(["setLowPowerIdlePaused", value]),
+    refreshLowPowerVisual: () => calls.push(["refreshLowPowerVisual"]),
+    requestReleasedPoseFallback: overrides.requestReleasedPoseFallback,
+    requestDragReaction: overrides.requestDragReaction,
+    isReactionVisualActive: () => state.reactionVisualActive === true,
     revealSessionHud: () => calls.push(["revealSessionHud"]),
     statPath: async (p) => {
       calls.push(["statPath", p]);
@@ -161,12 +173,14 @@ test("pet interaction IPC registers owned channels and disposes them", () => {
     "exit-mini-mode",
     "focus-terminal",
     "low-power-idle-paused",
+    "low-power-visual-refresh",
     "pause-cursor-polling",
     "pet-drop-paths",
     "pet-interaction:reveal-session-hud",
     "pet-visual-ready",
     "pet-visual-settled",
     "play-click-reaction",
+    "released-pose-fallback",
     "resume-from-reaction",
     "show-context-menu",
     "start-drag-reaction",
@@ -229,6 +243,32 @@ test("pet interaction IPC delegates pet-interaction:reveal-session-hud to reveal
   ]);
 });
 
+test("low-power-visual-refresh re-sends the current deep-sleep state (#1449)", () => {
+  const { ipcMain, calls } = createHarness({
+    state: { currentState: "sleeping", currentSvg: "cloudling-sleeping.svg" },
+  });
+  ipcMain.send("low-power-visual-refresh", { state: "sleeping", file: "cloudling-sleeping.svg" });
+  assert.deepStrictEqual(calls, [["refreshLowPowerVisual"]]);
+});
+
+test("low-power-visual-refresh drops late or malformed requests and spares reactions (#1449)", () => {
+  const { ipcMain, calls, state } = createHarness({
+    state: { currentState: "sleeping", currentSvg: "cloudling-sleeping.svg" },
+  });
+  // The pet woke up (or the theme changed) before main saw the request.
+  ipcMain.send("low-power-visual-refresh", { state: "collapsing", file: "cloudling-sleeping.svg" });
+  ipcMain.send("low-power-visual-refresh", { state: "sleeping", file: "other-sleeping.svg" });
+  ipcMain.send("low-power-visual-refresh", null);
+  ipcMain.send("low-power-visual-refresh", { state: 1, file: "cloudling-sleeping.svg" });
+  // Re-rendering would cancel a click/drag reaction in progress.
+  state.reactionVisualActive = true;
+  ipcMain.send("low-power-visual-refresh", { state: "sleeping", file: "cloudling-sleeping.svg" });
+  state.reactionVisualActive = false;
+  state.miniTransitioning = true;
+  ipcMain.send("low-power-visual-refresh", { state: "sleeping", file: "cloudling-sleeping.svg" });
+  assert.deepStrictEqual(calls, []);
+});
+
 test("pet interaction IPC delegates menu, drag move, reaction pause, and renderer relays", () => {
   const { ipcMain, calls, state } = createHarness();
 
@@ -249,7 +289,7 @@ test("pet interaction IPC delegates menu, drag move, reaction pause, and rendere
     ["moveWindowForDrag"],
     ["setIdlePaused", true],
     ["setIdlePaused", false],
-    ["sendToRenderer", "state-change", "idle", "idle.svg"],
+    ["sendToRenderer", "state-change", "idle", "idle.svg", { resumeFromReaction: true }],
     ["setLowPowerIdlePaused", true],
     ["setLowPowerIdlePaused", false],
     ["setIdlePaused", false],
@@ -257,6 +297,129 @@ test("pet interaction IPC delegates menu, drag move, reaction pause, and rendere
     ["sendToRenderer", "end-drag-reaction"],
     ["sendToRenderer", "play-click-reaction", "click.svg", 900],
   ]);
+});
+
+test("resume-from-reaction flags its state-change so main cannot drop it as a held-drag refresh", () => {
+  let falling = true;
+  let finishGravityFall;
+  const harness = createHarness({
+    isGravityFalling: () => falling,
+    setGravityFallEndHandler: (handler) => { finishGravityFall = handler; },
+  });
+  const { ipcMain, calls, state } = harness;
+  const stateChanges = () => calls.filter(([, channel]) => channel === "state-change");
+  const dragLocked = () => calls.filter(([name]) => name === "setDragLocked").at(-1)[1];
+
+  // Drag released in mid-air: end-drag-reaction is held for the fall.
+  ipcMain.send("drag-end", true);
+  ipcMain.send("end-drag-reaction");
+  assert.deepStrictEqual(stateChanges(), []);
+
+  // The falling pet is caught in place: the press takes the lock, the caught
+  // fall releases the held end-drag-reaction, the renderer asks to resume.
+  ipcMain.send("drag-lock", true);
+  assert.strictEqual(dragLocked(), true);
+  falling = false;
+  finishGravityFall(false, null);
+  state.currentState = "thinking";
+  state.currentSvg = "think.svg";
+  ipcMain.send("resume-from-reaction");
+
+  assert.deepStrictEqual(stateChanges(), [
+    ["sendToRenderer", "state-change", "thinking", "think.svg", { resumeFromReaction: true }],
+  ]);
+  assert.strictEqual(dragLocked(), true, "the resume arrives while the catching press still holds the lock");
+});
+
+test("resume-from-reaction from an earlier gesture is dropped once the holding press has started dragging", () => {
+  // Catch, then drag at once: the new drag's start-drag-reaction reaches main
+  // before the renderer's late resume. Its state-change would cancel the new
+  // drag pose; this drag's own end sends a fresh resume.
+  let falling = true;
+  let finishGravityFall;
+  const { ipcMain, calls } = createHarness({
+    isGravityFalling: () => falling,
+    setGravityFallEndHandler: (handler) => { finishGravityFall = handler; },
+  });
+  const stateChanges = () => calls.filter(([, channel]) => channel === "state-change");
+
+  ipcMain.send("drag-end", true);
+  ipcMain.send("end-drag-reaction");
+  ipcMain.send("drag-lock", true);
+  falling = false;
+  finishGravityFall(false, null);
+  ipcMain.send("start-drag-reaction", "left");
+  ipcMain.send("resume-from-reaction", { fromDrag: true });
+
+  assert.deepStrictEqual(stateChanges(), []);
+  assert.ok(calls.some(([name, value]) => name === "setIdlePaused" && value === false), "cursor polling still resumes");
+
+  ipcMain.send("drag-lock", false, undefined, 7);
+  ipcMain.send("resume-from-reaction", { fromDrag: true });
+  assert.deepStrictEqual(stateChanges(), [
+    ["sendToRenderer", "state-change", "idle", "idle.svg", { resumeFromReaction: true }],
+  ]);
+});
+
+test("a click reaction's resume is delivered even when a drag press holds the lock", () => {
+  // Only a drag's late resume can replace a new drag pose, so only that one is
+  // dropped. endReaction() sends its resume without the drag mark.
+  const { ipcMain, calls } = createHarness();
+  const stateChanges = () => calls.filter(([, channel]) => channel === "state-change");
+
+  ipcMain.send("drag-lock", true, "mouse", 1);
+  ipcMain.send("start-drag-reaction", "left");
+  ipcMain.send("resume-from-reaction");
+  ipcMain.send("resume-from-reaction", { fromDrag: "yes" });
+
+  assert.deepStrictEqual(stateChanges(), [
+    ["sendToRenderer", "state-change", "idle", "idle.svg", { resumeFromReaction: true }],
+    ["sendToRenderer", "state-change", "idle", "idle.svg", { resumeFromReaction: true }],
+  ]);
+});
+
+test("a start that issued no drag pose does not make the press a drag for the resume guard", () => {
+  // A theme without a drag asset for the direction: main answers nothing, the
+  // renderer never enters a drag pose, and the resume that follows (from the
+  // click reaction still playing) must still deliver the state.
+  const issued = [];
+  const { ipcMain, calls } = createHarness({ requestDragReaction: (direction) => issued.push(direction) && null });
+  const stateChanges = () => calls.filter(([, channel]) => channel === "state-change");
+
+  ipcMain.send("drag-lock", true, "mouse", 1);
+  ipcMain.send("start-drag-reaction", "left");
+  ipcMain.send("resume-from-reaction", { fromDrag: true });
+
+  assert.deepStrictEqual(issued, ["left"]);
+  assert.deepStrictEqual(stateChanges(), [
+    ["sendToRenderer", "state-change", "idle", "idle.svg", { resumeFromReaction: true }],
+  ]);
+});
+
+test("resume-from-reaction still reaches a normal release and a later press that has not started dragging", () => {
+  const { ipcMain, calls } = createHarness();
+  const stateChanges = () => calls.filter(([, channel]) => channel === "state-change");
+  const expected = ["sendToRenderer", "state-change", "idle", "idle.svg", { resumeFromReaction: true }];
+
+  ipcMain.send("drag-lock", true, "mouse", 1);
+  ipcMain.send("start-drag-reaction", "left");
+  ipcMain.send("drag-lock", false, "mouse", 1);
+  ipcMain.send("resume-from-reaction");
+  ipcMain.send("drag-lock", true, "mouse", 2);
+  ipcMain.send("resume-from-reaction");
+
+  assert.deepStrictEqual(stateChanges(), [expected, expected]);
+});
+
+test("released-pose-fallback hands main only a file name", () => {
+  const seen = [];
+  const { ipcMain } = createHarness({ requestReleasedPoseFallback: (file) => seen.push(file) });
+
+  ipcMain.send("released-pose-fallback", { file: "rest.svg", extra: 1 });
+  ipcMain.send("released-pose-fallback", { file: 7 });
+  ipcMain.send("released-pose-fallback", null);
+
+  assert.deepStrictEqual(seen, ["rest.svg"]);
 });
 
 test("pet interaction IPC relays only supported drag directions", () => {
@@ -271,6 +434,96 @@ test("pet interaction IPC relays only supported drag directions", () => {
     ["sendToRenderer", "start-drag-reaction", "right"],
     ["sendToRenderer", "start-drag-reaction", null],
   ]);
+});
+
+test("a quick drop reaches the lock owner before the snapshot is cleared, without another throw sample", () => {
+  const h = createHarness({ recordGravityDragSample: () => assert.fail("unexpected sample") });
+  h.ipcMain.send("drag-lock", true);
+  h.calls.length = 0;
+  h.ipcMain.send("drag-lock", false, undefined, undefined, { x: -60, y: 14 });
+  assert.deepStrictEqual(h.calls.slice(0, 3), [
+    ["setDragLocked", false, { x: -60, y: 14 }],
+    ["clearDragSnapshot"],
+    ["syncHitWin"],
+  ]);
+});
+
+test("PR #1469 drag-lock forwards its fourth argument untouched as setDragLocked's release delta", () => {
+  const { ipcMain, calls } = createHarness();
+  const delta = { x: 70, y: -15 };
+  ipcMain.send("drag-lock", false, "mouse", 7, delta);
+  const unlock = calls.find((c) => c[0] === "setDragLocked" && c[1] === false);
+  assert.strictEqual(unlock[2], delta);
+});
+
+test("the preload bridge carries the release delta into the drag-lock IPC (#1469)", () => {
+  const sent = [];
+  const exposed = {};
+  const preload = fs.readFileSync(path.join(__dirname, "../src/preload-hit.js"), "utf8");
+  vm.runInNewContext(preload, {
+    // preload-hit.js only talks to Electron's preload API.
+    require: (id) => (id === "electron" ? {
+      contextBridge: { exposeInMainWorld: (name, value) => { exposed[name] = value; } },
+      ipcRenderer: { send: (channel, ...args) => sent.push([channel, ...args]), sendSync: () => null },
+      webUtils: {},
+    } : require(id)),
+    process: { argv: [], platform: "win32" },
+  });
+  const { ipcMain, calls } = createHarness();
+  exposed.hitAPI.dragLock(false, "mouse", 7, { x: 70, y: -15 });
+  assert.deepStrictEqual(sent.map(([channel]) => channel), ["drag-lock"]);
+  ipcMain.send(...sent[0]);
+  const unlock = calls.find((c) => c[0] === "setDragLocked" && c[1] === false);
+  assert.deepStrictEqual({ ...unlock[2] }, { x: 70, y: -15 });
+});
+
+test("the preload bridge forwards the drag id on both sides of the forced release", () => {
+  const sent = [];
+  const listeners = new Map();
+  const exposed = {};
+  const preload = fs.readFileSync(path.join(__dirname, "../src/preload-hit.js"), "utf8");
+  vm.runInNewContext(preload, {
+    require: (id) => (id === "electron" ? {
+      contextBridge: { exposeInMainWorld: (name, value) => { exposed[name] = value; } },
+      ipcRenderer: {
+        send: (channel, ...args) => sent.push([channel, ...args]),
+        on: (channel, listener) => listeners.set(channel, listener),
+        sendSync: () => null,
+      },
+      webUtils: {},
+    } : require(id)),
+    process: { argv: [], platform: "win32" },
+  });
+  exposed.hitAPI.dragLock(true, "mouse", 41);
+  assert.deepStrictEqual(sent, [["drag-lock", true, "mouse", 41, undefined]]);
+  const received = [];
+  exposed.hitAPI.onForceDragRelease((dragId) => received.push(dragId));
+  listeners.get("force-drag-release")({}, 41);
+  assert.deepStrictEqual(received, [41]);
+});
+
+test("a drag id that is not a number reaches the watchdog as no id", () => {
+  const started = [];
+  const { ipcMain } = createHarness({ onDragWatchdogStart: (drag) => started.push(drag) });
+  for (const dragId of [7, undefined, "7", NaN, Infinity]) {
+    ipcMain.send("drag-lock", true, "mouse", dragId);
+  }
+  assert.deepStrictEqual(started, [
+    { dragId: 7, pointerType: "mouse" },
+    { dragId: null, pointerType: "mouse" },
+    { dragId: null, pointerType: "mouse" },
+    { dragId: null, pointerType: "mouse" },
+    { dragId: null, pointerType: "mouse" },
+  ]);
+});
+
+test("only a drag-lock acquisition asks main for a prompt tick", () => {
+  const acquired = [];
+  const { ipcMain } = createHarness({ onDragLockAcquired: () => acquired.push("acquired") });
+  ipcMain.send("drag-lock", true);
+  ipcMain.send("drag-lock", false);
+  ipcMain.send("drag-end", true);
+  assert.deepStrictEqual(acquired, ["acquired"]);
 });
 
 test("pet interaction IPC preserves drag lock lifecycle", () => {
@@ -698,4 +951,229 @@ test("pet drop does not ping the hit window when the terminal launch fails", asy
   assert.deepStrictEqual(sender.sent, []);
   const logs = calls.filter((c) => c[0] === "dropLog").map((c) => c[1]);
   assert.ok(logs.some((m) => m.includes("launch failed") && m.includes("no terminal")), logs.join("; "));
+});
+
+// A forced release (Windows drag watchdog, theme reload mid-drag) lets a live
+// hit window finish the gesture through drag-end; when it cannot, main
+// finishes the gesture the same way on its behalf, once.
+function createFallbackHarness(overrides = {}) {
+  let falling = false;
+  let finishGravityFall;
+  const harness = createHarness({
+    isGravityFalling: () => falling,
+    startGravityFall: () => {
+      falling = true;
+      return true;
+    },
+    setGravityFallEndHandler: (handler) => { finishGravityFall = handler; },
+    ...overrides,
+  });
+  const channels = () => harness.calls
+    .filter(([name]) => name === "sendToRenderer")
+    .map(([, channel]) => channel);
+  return {
+    ...harness,
+    channels,
+    land: () => { falling = false; finishGravityFall(true, null); },
+  };
+}
+
+test("a gesture main finishes on the hit window's behalf: a live window ends the pose only after landing", () => {
+  const h = createFallbackHarness();
+  h.ipcMain.send("drag-lock", true, "mouse", 7);
+  h.ipcMain.send("drag-end", true);
+  assert.deepStrictEqual(h.channels(), [], "the pose is held while the pet falls");
+  h.ipcMain.send("end-drag-reaction");
+  h.land();
+  assert.deepStrictEqual(h.channels(), ["end-drag-reaction"]);
+});
+
+test("a gesture main finishes on the hit window's behalf: main clamps, saves, falls, ends the pose after landing", () => {
+  const h = createFallbackHarness();
+  h.ipcMain.send("drag-lock", true, "mouse", 7);
+  const before = h.calls.length;
+  h.runtime.finishDragGestureOnBehalf();
+
+  assert.deepStrictEqual(h.calls.slice(before), [
+    ["checkMiniModeSnap"],
+    ["computeDragEndBounds", h.state.petWindowBounds, h.state.currentPixelSize],
+    ["applyPetWindowBounds", h.state.clampedBounds],
+    ["flushRuntimeStateToPrefs"],
+    ["reassertWinTopmost"],
+    ["scheduleHwndRecovery"],
+    ["syncHitWin"],
+    ["syncDisplayedVisualGeometry"],
+    ["repositionFloatingBubbles"],
+    ["setDragLocked", false],
+    ["clearDragSnapshot"],
+    ["syncImeEditingPetDodge"],
+  ]);
+  assert.deepStrictEqual(h.channels(), [], "the pose is held while the pet falls");
+  h.land();
+  assert.deepStrictEqual(h.channels(), ["end-drag-reaction"]);
+});
+
+test("a gesture main finishes on the hit window's behalf: with no fall, the pose ends right away", () => {
+  const h = createFallbackHarness({ startGravityFall: () => false });
+  h.ipcMain.send("drag-lock", true, "mouse", 7);
+  h.runtime.finishDragGestureOnBehalf();
+  assert.deepStrictEqual(h.channels(), ["end-drag-reaction"]);
+  h.land();
+  assert.deepStrictEqual(h.channels(), ["end-drag-reaction"], "nothing is left to end later");
+});
+
+test("a gesture main finishes on the hit window's behalf: the hit window's own drag-end cannot finish it twice", () => {
+  const h = createFallbackHarness();
+  h.ipcMain.send("drag-lock", true, "mouse", 7);
+  h.runtime.finishDragGestureOnBehalf();
+  h.land();
+  const before = h.calls.length;
+  // The hit window's own stop path: drag-lock(false, dragId) then drag-end.
+  h.ipcMain.send("drag-lock", false, undefined, 7);
+  h.ipcMain.send("drag-end", false);
+  const names = h.calls.slice(before).map(([name]) => name);
+  for (const onceOnly of ["checkMiniModeSnap", "computeDragEndBounds", "flushRuntimeStateToPrefs", "startGravityFall"]) {
+    assert.ok(!names.includes(onceOnly), `${onceOnly} must not run a second time`);
+  }
+  assert.deepStrictEqual(h.channels().slice(-1), ["end-drag-reaction"], "the pose ends once");
+  assert.ok(!names.includes("sendToRenderer"), "no second pose end");
+});
+
+test("a gesture main finishes on the hit window's behalf: drag-lock(false, dragId) records the gesture the hit window closed", () => {
+  const h = createFallbackHarness();
+  h.ipcMain.send("drag-lock", true, "mouse", 7);
+  // The live window answers the forced release for drag 7.
+  h.ipcMain.send("drag-lock", false, undefined, 7);
+  h.ipcMain.send("drag-end", false);
+  h.land();
+  assert.equal(h.runtime.hitWindowClosedDrag(7), true);
+  assert.equal(h.runtime.hitWindowClosedDrag(8), false);
+});
+
+test("a late drag-lock(false) for a gesture main already finished does not let the pet fall again", () => {
+  // Gravity's end of press lets a pet caught in mid-air fall again. The lock
+  // the hit window releases after main's own finish belongs to a gesture that
+  // already dropped, so that release must not start a second fall.
+  const h = createFallbackHarness({ endGravityPress: () => h.calls.push(["endGravityPress"]) });
+  h.ipcMain.send("drag-lock", true, "mouse", 7);
+  h.runtime.finishDragGestureOnBehalf();
+  const before = h.calls.length;
+  h.ipcMain.send("drag-lock", false, undefined, 7);
+  h.ipcMain.send("drag-end", false);
+  const names = h.calls.slice(before).map(([name]) => name);
+  assert.ok(!names.includes("endGravityPress"), "no second fall");
+  for (const kept of ["setDragLocked", "clearDragSnapshot", "syncHitWin", "syncImeEditingPetDodge"]) {
+    assert.ok(names.includes(kept), `${kept} still runs`);
+  }
+
+  // A press that took the lock since owns a live gesture: its release still
+  // ends the press, and lets a pet caught in mid-air fall again.
+  h.ipcMain.send("drag-lock", true, "mouse", 8);
+  const pressBefore = h.calls.length;
+  h.ipcMain.send("drag-lock", false, undefined, 8);
+  assert.equal(h.calls.slice(pressBefore).filter(([name]) => name === "endGravityPress").length, 1);
+
+  // Without main's finish, the hit window's own release ends the press as before.
+  const live = createFallbackHarness({ endGravityPress: () => live.calls.push(["endGravityPress"]) });
+  live.ipcMain.send("drag-lock", true, "mouse", 7);
+  const liveBefore = live.calls.length;
+  live.ipcMain.send("drag-lock", false, undefined, 7);
+  assert.equal(live.calls.slice(liveBefore).filter(([name]) => name === "endGravityPress").length, 1);
+});
+
+test("a gesture main finishes on the hit window's behalf: a second finish for the same press finishes nothing", () => {
+  const h = createFallbackHarness();
+  h.ipcMain.send("drag-lock", true, "mouse", 7);
+  assert.equal(h.runtime.finishDragGestureOnBehalf(), true);
+  const before = h.calls.length;
+  // The crash recovery calls without arguments; a repeated call is harmless.
+  assert.equal(h.runtime.finishDragGestureOnBehalf(), false);
+  assert.equal(h.runtime.finishDragGestureOnBehalf(7, h.runtime.currentDragLockHolderPress()), false);
+  const names = h.calls.slice(before).map(([name]) => name);
+  for (const onceOnly of ["checkMiniModeSnap", "flushRuntimeStateToPrefs", "sendToRenderer"]) {
+    assert.ok(!names.includes(onceOnly), `${onceOnly} must not run a second time`);
+  }
+  // After a new press the finish on behalf is live again.
+  h.ipcMain.send("drag-lock", true, "mouse", 8);
+  assert.equal(h.runtime.finishDragGestureOnBehalf(8, h.runtime.currentDragLockHolderPress()), true);
+});
+
+test("a drag-end while already in mini mode runs no snap, whatever the mini setting", () => {
+  // The guard before the snap is what keeps a mini pet in place; without it
+  // the snap would run on a pet that is already mini.
+  for (const disableMiniMode of [false, true]) {
+    const h = createHarness({ state: { miniMode: true, disableMiniMode } });
+    h.ipcMain.send("drag-end", true);
+    const names = h.calls.map(([name]) => name);
+    assert.ok(!names.includes("checkMiniModeSnap"), `checkMiniModeSnap with disableMiniMode=${disableMiniMode}`);
+    assert.ok(!names.includes("flushRuntimeStateToPrefs"), "no clamp or save in mini");
+  }
+});
+
+test("a gesture main finishes on the hit window's behalf: a finish that throws still ends the pose and frees the lock", () => {
+  const h = createFallbackHarness({
+    startGravityFall: () => false,
+    applyPetWindowBounds: () => { throw new Error("window gone"); },
+  });
+  h.ipcMain.send("drag-lock", true, "mouse", 7);
+  const before = h.calls.length;
+  // The caller (main's fallback timer, the crash recovery) logs the error.
+  assert.throws(() => h.runtime.finishDragGestureOnBehalf(), /window gone/);
+  const names = h.calls.slice(before).map(([name]) => name);
+  assert.ok(names.includes("sendToRenderer"), "the drag pose does not stay behind");
+  for (const freed of ["setDragLocked", "clearDragSnapshot"]) {
+    assert.ok(names.includes(freed), `${freed} still runs`);
+  }
+});
+
+test("a drag-end main skips for a finished press does not swallow a later unpaired drag-end", () => {
+  const h = createFallbackHarness();
+  h.ipcMain.send("drag-lock", true, "mouse", 7);
+  h.runtime.finishDragGestureOnBehalf();
+  h.land();
+  const before = h.calls.length;
+  h.ipcMain.send("drag-lock", false, undefined, 7);
+  h.ipcMain.send("drag-end", false);
+  assert.ok(
+    !h.calls.slice(before).some(([name]) => name === "flushRuntimeStateToPrefs"),
+    "the late drag-end of the finished gesture finishes nothing",
+  );
+  // A drag-end with no press of its own is a gesture of its own.
+  h.ipcMain.send("drag-end", true);
+  assert.equal(
+    h.calls.slice(before).filter(([name]) => name === "flushRuntimeStateToPrefs").length,
+    1,
+    "the unpaired drag-end finishes normally",
+  );
+});
+
+test("a hit window reply that arrives after main finished the gesture is harmless", () => {
+  // While the pet falls, a late end-drag-reaction keeps the pose held; the
+  // landing still ends it exactly once.
+  const falling = createFallbackHarness();
+  falling.ipcMain.send("drag-lock", true, "mouse", 7);
+  falling.runtime.finishDragGestureOnBehalf();
+  const before = falling.calls.length;
+  falling.ipcMain.send("end-drag-reaction");
+  falling.land();
+  assert.deepStrictEqual(falling.channels().slice(-1), ["end-drag-reaction"], "the pose ends once, after landing");
+  assert.equal(falling.calls.slice(before).filter(([name]) => name === "sendToRenderer").length, 1);
+
+  // With no fall the pose has already ended: a late end-drag-reaction repeats
+  // the message, which the renderer ignores (nothing is being dragged), and
+  // a late drag-end runs no clamp, save or fall.
+  const landed = createFallbackHarness({ startGravityFall: () => false });
+  landed.ipcMain.send("drag-lock", true, "mouse", 7);
+  landed.runtime.finishDragGestureOnBehalf();
+  const landedBefore = landed.calls.length;
+  landed.ipcMain.send("drag-lock", false, undefined, 7);
+  landed.ipcMain.send("end-drag-reaction");
+  landed.ipcMain.send("drag-end", false);
+  const names = landed.calls.slice(landedBefore).map(([name]) => name);
+  assert.deepStrictEqual(names.filter((n) => n === "sendToRenderer"), ["sendToRenderer"], "the repeated pose end is the only renderer message");
+  for (const skipped of ["checkMiniModeSnap", "computeDragEndBounds", "flushRuntimeStateToPrefs", "startGravityFall"]) {
+    assert.ok(!names.includes(skipped), `${skipped} must not run for the late reply`);
+  }
+  const lockWrites = landed.calls.slice(landedBefore).filter(([name]) => name === "setDragLocked");
+  assert.ok(lockWrites.length >= 1 && lockWrites.every(([, value]) => value === false), "the late reply only re-frees the lock");
 });

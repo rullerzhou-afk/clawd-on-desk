@@ -51,6 +51,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   onMiniModeChange: (cb) => ipcRenderer.on("mini-mode-change", (_, enabled, edge, options) => cb(enabled, edge, options)),
   onMiniClip: (cb) => ipcRenderer.on("mini-clip", (_, info) => cb(info)),
   onLowPowerIdleModeChange: (cb) => ipcRenderer.on("low-power-idle-mode-change", (_, enabled) => cb(enabled)),
+  onDeepSleepAnimationOnAcChange: (cb) => ipcRenderer.on("deep-sleep-animation-on-ac-change", (_, enabled) => cb(enabled)),
   onPetHiddenChange: (cb) => ipcRenderer.on("pet-hidden-change", (_, hidden) => cb(hidden)),
   onSystemWake: (cb) => ipcRenderer.on("system-wake", (_, payload) => cb(payload)),
   // Reaction control (from main, relayed from hit window)
@@ -75,7 +76,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   reportSoundPlaybackError: (payload) => ipcRenderer.send("sound-playback-error", payload),
   // Render window → main (cursor polling control during reactions)
   pauseCursorPolling: () => ipcRenderer.send("pause-cursor-polling"),
-  resumeFromReaction: () => ipcRenderer.send("resume-from-reaction"),
+  resumeFromReaction: (fromDrag) => ipcRenderer.send("resume-from-reaction", { fromDrag: fromDrag === true }),
   notifyPetVisualReady: () => ipcRenderer.send("pet-visual-ready"),
   notifyPetVisualSettled: (payload) => {
     if (!payload || typeof payload !== "object") return;
@@ -92,6 +93,13 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.send("pet-visual-settled", safe);
   },
   setLowPowerIdlePaused: (paused) => ipcRenderer.send("low-power-idle-paused", !!paused),
+  requestLowPowerVisualRefresh: (request) => ipcRenderer.send("low-power-visual-refresh", {
+    state: request && typeof request.state === "string" ? request.state : null,
+    file: request && typeof request.file === "string" ? request.file : null,
+  }),
+  requestReleasedPoseFallback: (file) => ipcRenderer.send("released-pose-fallback", {
+    file: typeof file === "string" ? file : null,
+  }),
   reportSystemWakeStatus: (payload) => ipcRenderer.send("system-wake-status", payload),
   reportAccessoryMirror: (mirrored) => ipcRenderer.send("accessory-mirror", !!mirrored),
 });

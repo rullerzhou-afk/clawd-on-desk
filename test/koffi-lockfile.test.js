@@ -5,8 +5,8 @@ const test = require("node:test");
 const pkg = require("../package.json");
 const lock = require("../package-lock.json");
 
-const EXPECTED_VERSION = "2.16.3";
-const EXPECTED_INTEGRITY = "sha512-E9y1AsgYGlaxMhcZzHr8y96QF2U5XzA12GGVAfbWqIubTwPNMXQarfBzePNXHe0xtIEtNd6ifAv3GAKYGUeBAQ==";
+const EXPECTED_VERSION = "2.16.4";
+const EXPECTED_INTEGRITY = "sha512-EE31wJCADvsUntlzrbWvSh9Eii6hRJRWYSREWqWnKT+f3j0PWt7cFp7Gzb6FKtEk/yBIJu/HxfzfDl+FcDp1Sg==";
 
 test("Koffi native code is pinned exactly in package and lock metadata", () => {
   assert.equal(pkg.dependencies.koffi, EXPECTED_VERSION);

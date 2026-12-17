@@ -214,9 +214,14 @@ function ensureHooksEnabled(section) {
 }
 
 function buildClawdHookSections(hookScriptPath, options = {}) {
+  // Resolving once here keeps a registration from probing the login shell
+  // once per hook event.
+  const entryOptions = options.nodeBin === undefined
+    ? { ...options, nodeBin: resolveNodeBin(options) || options.existingNodeBin || "node" }
+    : options;
   const sections = [];
   for (const [event, background] of HOOK_ENTRIES) {
-    sections.push(buildHookEntry(event, background, hookScriptPath, options));
+    sections.push(buildHookEntry(event, background, hookScriptPath, entryOptions));
   }
   return sections;
 }

@@ -9,7 +9,11 @@ const path = require("node:path");
 const { NsisUpdater } = require("electron-updater");
 const initUpdater = require("../src/updater");
 const { windowsUpdateMarkerPath } = require("../hooks/server-config");
-const { main } = require("../hooks/auto-start");
+const {
+  AUTO_START_ARG,
+  AUTO_START_NON_INTERACTIVE_DESKTOP_EXIT_CODE,
+  main,
+} = require("../hooks/auto-start");
 
 function fixture(t) {
   const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-install-guard-"));
@@ -134,6 +138,97 @@ test("unrelated installs and homes still launch, and an expired marker cannot su
   assert.deepEqual(f.launch({ now: () => started + 300000 }), normal);
   assert.deepEqual(f.launch({ now: () => started - 1000 }), normal);
   assert.deepEqual(f.launch({ discoverClawdPort: (_, cb) => cb(23333) }), [0]);
+});
+
+test("a fresh marker skips both the launch and the port polling", (t) => {
+  const f = fixture(t);
+  fs.mkdirSync(path.dirname(f.marker), { recursive: true });
+  fs.writeFileSync(f.marker, "");
+  const calls = f.launch({
+    setTimeout() {
+      calls.push("timer");
+      return "poll-timer";
+    },
+  });
+  assert.deepEqual(calls, ["probe", 0]);
+});
+
+test("an expired marker launches with the auto-start flag and hands the child to the port wait", (t) => {
+  const f = fixture(t);
+  fs.mkdirSync(path.dirname(f.marker), { recursive: true });
+  fs.writeFileSync(f.marker, "");
+  const expired = new Date(Date.now() - 6 * 60 * 1000);
+  fs.utimesSync(f.marker, expired, expired);
+  const child = new EventEmitter();
+  child.unref = () => {};
+  let launch = null;
+  const calls = [];
+  f.launch({
+    discoverClawdPort(_, cb) {
+      calls.push("probe");
+      cb(null);
+    },
+    spawn(command, args, options) {
+      calls.push("spawn");
+      launch = { command, args, options };
+      return child;
+    },
+    setTimeout() {
+      calls.push("timer");
+      return "poll-timer";
+    },
+    clearTimeout(timer) {
+      calls.push(["clear", timer]);
+    },
+    exit(code) {
+      calls.push(code);
+    },
+  });
+  assert.equal(path.win32.basename(launch.command), "Clawd on Desk.exe");
+  assert.deepEqual(launch.args, [AUTO_START_ARG]);
+  assert.deepEqual(launch.options, { detached: true, stdio: "ignore" });
+  assert.deepEqual(calls, ["probe", "spawn", "probe", "timer"]);
+  assert.equal(child.listenerCount("exit"), 1);
+  child.emit("exit", AUTO_START_NON_INTERACTIVE_DESKTOP_EXIT_CODE);
+  assert.deepEqual(calls, ["probe", "spawn", "probe", "timer", ["clear", "poll-timer"], 0]);
+  assert.equal(child.listenerCount("exit"), 0);
+});
+
+test("a failed launch keeps polling the port instead of exiting early", (t) => {
+  const f = fixture(t);
+  const calls = [];
+  const ports = [];
+  let pendingPoll = null;
+  let exits = 0;
+  f.launch({
+    launchApp: () => null,
+    discoverClawdPort(_, cb) {
+      calls.push("probe");
+      cb(ports.shift() ?? null);
+    },
+    setTimeout(callback) {
+      calls.push("timer");
+      pendingPoll = callback;
+      return "poll-timer";
+    },
+    clearTimeout() {
+      calls.push("clear");
+    },
+    exit(code) {
+      exits += 1;
+      calls.push(code);
+    },
+  });
+  assert.deepEqual(calls, ["probe", "probe", "timer"]);
+  assert.equal(exits, 0);
+  ports.push(null);
+  pendingPoll();
+  assert.deepEqual(calls, ["probe", "probe", "timer", "probe", "timer"]);
+  assert.equal(exits, 0);
+  ports.push(23333);
+  pendingPoll();
+  assert.deepEqual(calls, ["probe", "probe", "timer", "probe", "timer", "probe", 0]);
+  assert.equal(exits, 1);
 });
 
 test("failed NSIS starts release the marker and keep the original result", (t) => {
