@@ -566,6 +566,7 @@ module.exports = function initDashboard(ctx) {
       if (!autoShow) return;
       applySettingsPlacement(options);
       dashboardWindow.show();
+      ctx.onSessionListShown?.();
       scheduleSettingsPlacementSync(options);
       focusPage();
     });
@@ -689,6 +690,7 @@ module.exports = function initDashboard(ctx) {
       }
       applySettingsPlacement(options);
       dashboardWindow.show();
+      ctx.onSessionListShown?.();
       scheduleSettingsPlacementSync(options);
       focusPage();
       sendI18n();
@@ -871,6 +873,9 @@ module.exports = function initDashboard(ctx) {
         if (dashboardWindow.isMinimized()) dashboardWindow.restore();
         dashboardWindow.show();
       } catch {}
+      // The ordinary list is now on screen, so it counts as seen like every
+      // other ordinary open.
+      ctx.onSessionListShown?.();
       focusPage();
       return dashboardWindow;
     },
