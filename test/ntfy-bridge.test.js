@@ -1,0 +1,223 @@
+"use strict";
+
+const { describe, it } = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const http = require("node:http");
+const { isCustomApplicationId } = require("../src/custom-applications");
+const {
+  messageToState, createLineSplitter, parseArgs, validateOptions, readRuntimePort, run,
+} = require("../scripts/ntfy-bridge");
+
+const AGENT = "custom-nova-ai-0123456789ab";
+const msg = (tags, extra = {}) => ({ id: "x1", event: "message", topic: "t1", tags, ...extra });
+
+describe("ntfy bridge", () => {
+  it("maps a state tag to a /state body with a default event", () => {
+    assert.deepStrictEqual(messageToState(msg(["clawd-working"]), AGENT), {
+      agent_id: AGENT, session_id: "ntfy", state: "working", event: "PreToolUse",
+    });
+  });
+
+  it("honours session and event tags", () => {
+    const body = messageToState(msg(["clawd-attention", "clawd-session-job_7", "clawd-event-Stop"]), AGENT);
+    assert.strictEqual(body.session_id, "job_7");
+    assert.strictEqual(body.event, "Stop");
+  });
+
+  it("ignores unrelated, unknown-state, and non-message events", () => {
+    assert.strictEqual(messageToState(msg(["deploy"]), AGENT), null);
+    assert.strictEqual(messageToState(msg(["clawd-dancing"]), AGENT), null);
+    assert.strictEqual(messageToState({ event: "keepalive", tags: ["clawd-idle"] }, AGENT), null);
+    assert.strictEqual(messageToState(msg(undefined), AGENT), null);
+  });
+
+  it("drops unsafe session/event tag values instead of forwarding them", () => {
+    const body = messageToState(msg(["clawd-idle", "clawd-session-a/b", "clawd-event-x y"]), AGENT);
+    assert.strictEqual(body.session_id, "ntfy");
+    assert.strictEqual(body.event, "SessionStart");
+  });
+
+  it("splits streamed chunks on newlines and buffers partial lines", async () => {
+    const lines = [];
+    const feed = createLineSplitter((l) => lines.push(l));
+    await feed('{"a":1}\n{"b"');
+    await feed(':2}\n\n');
+    assert.deepStrictEqual(lines, ['{"a":1}', '{"b":2}']);
+  });
+
+  it("validates options and reads env defaults", () => {
+    const opts = parseArgs(["--topic", "abc"], { CLAWD_AGENT_ID: AGENT, NTFY_TOKEN: "tk" });
+    assert.strictEqual(validateOptions(opts), null);
+    assert.strictEqual(opts.token, "tk");
+    assert.match(validateOptions(parseArgs([], {})), /topic/);
+    assert.match(validateOptions({ topic: "a", agentId: AGENT, server: "ftp://x" }), /http/);
+  });
+});
+
+const options = { topic: "private-topic", server: "https://ntfy.invalid", agentId: AGENT };
+const frame = (id, state = "working", event = "message") =>
+  JSON.stringify(msg(["clawd-" + state], { id, event, time: 100, topic: options.topic })) + "\n";
+
+function runtime(t) {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-ntfy-"));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(homeDir, ".clawd"));
+  const setPort = (port, app = "clawd-on-desk") =>
+    fs.writeFileSync(path.join(homeDir, ".clawd", "runtime.json"), JSON.stringify({ app, port }));
+  return { homeDir, setPort };
+}
+
+// Each array is a separate subscription. Never read the user's runtime file.
+async function replay(homeDir, streams, forward) {
+  const control = new AbortController();
+  const cursors = [];
+  const logs = [];
+  await run(options, {
+    homeDir, signal: control.signal, forward,
+    log: line => logs.push(line),
+    wait: async () => { if (cursors.length >= streams.length) control.abort(); },
+    fetchImpl: async url => {
+      const chunks = streams[cursors.length];
+      cursors.push(new URL(url).searchParams.get("since"));
+      if (chunks instanceof Error) throw chunks;
+      return { ok: true, body: chunks.map(chunk => Buffer.from(chunk)) };
+    },
+  });
+  return { cursors, logs };
+}
+
+describe("ntfy lifecycle", () => {
+  it("rejects built-in and malformed agent IDs before subscribing", async () => {
+    let calls = 0;
+    for (const agentId of ["claude-code", "codex", "custom-xyz", "custom-XYZ-0123456789ab", [AGENT], AGENT]) {
+      const opts = { ...options, agentId };
+      assert.strictEqual(!validateOptions(opts), isCustomApplicationId(agentId));
+      if (agentId === AGENT) continue;
+      await assert.rejects(run(opts, {
+        signal: AbortSignal.abort(), fetchImpl: () => { calls++; },
+      }), /agent-id/);
+    }
+    assert.strictEqual(calls, 0);
+  });
+
+  it("only accepts a Clawd runtime with a canonical port", t => {
+    const { homeDir, setPort } = runtime(t);
+    for (const port of [0, -1, 1.5, 65536, "65536", "01", "1e3", false, [42]]) {
+      setPort(port);
+      assert.strictEqual(readRuntimePort(homeDir), null);
+    }
+    setPort(80, "other");
+    assert.strictEqual(readRuntimePort(homeDir), null);
+    for (const port of [1, "4567", 65535]) {
+      setPort(port);
+      assert.strictEqual(readRuntimePort(homeDir), Number(port));
+    }
+  });
+
+  it("starts live, ignores control frames and never rewinds on same-second replay", async t => {
+    const { homeDir, setPort } = runtime(t);
+    setPort(4200);
+    const stop = frame("AAAAAAAAAAAA", "attention");
+    const work = frame("BBBBBBBBBBBB");
+    const keep = frame("KKKKKKKKKKKK", "working", "keepalive");
+    const received = [];
+    const { cursors } = await replay(homeDir, [
+      [frame("OOOOOOOOOOOO", "working", "open"), keep, frame("bad&id"), frame(null)],
+      [stop + work, keep],
+      [stop, work + keep, frame("invalid#1234")],
+      [frame("CCCCCCCCCCCC", "thinking")],
+    ], async (_, body) => { received.push(body.event); return 200; });
+    assert.deepStrictEqual(cursors, [null, null, "BBBBBBBBBBBB", "BBBBBBBBBBBB"]);
+    assert.deepStrictEqual(received, ["Stop", "PreToolUse", "UserPromptSubmit"]);
+  });
+
+  it("serializes forwarding within and across chunks and re-reads the port", async t => {
+    const { homeDir, setPort } = runtime(t);
+    setPort(4200);
+    const seen = [];
+    const { logs } = await replay(homeDir, [
+      [frame("AAAAAAAAAAAA") + frame("BBBBBBBBBBBB", "attention"), frame("CCCCCCCCCCCC", "idle")],
+    ], async (port, body) => {
+      if (body.state === "working") {
+        await new Promise(resolve => setTimeout(resolve, 20));
+        setPort(4201);
+      }
+      seen.push([port, body.state]);
+      if (body.state === "attention") throw new Error(options.topic);
+      return 200;
+    });
+    assert.deepStrictEqual(seen, [[4200, "working"], [4201, "attention"], [4201, "idle"]]);
+    assert.strictEqual(logs.length, 1);
+    assert.ok(!logs.join("").includes(options.topic));
+  });
+
+  it("drops offline messages once and keeps the topic out of logs and session IDs", async t => {
+    const { homeDir } = runtime(t);
+    const offline = frame("AAAAAAAAAAAA");
+    const bodies = [];
+    const { logs, cursors } = await replay(homeDir, [
+      new Error(options.topic), [offline], [offline + frame("BBBBBBBBBBBB")],
+    ], async (_, body) => { bodies.push(body); return 200; });
+    assert.strictEqual(bodies.length, 0);
+    assert.deepStrictEqual(cursors, [null, null, "AAAAAAAAAAAA"]);
+    assert.strictEqual(logs.filter(l => l.includes("offline")).length, 2);
+    assert.ok(!logs.join("").includes(options.topic));
+    assert.strictEqual(messageToState(JSON.parse(offline), AGENT).session_id, "ntfy");
+  });
+
+  it("bounds recent IDs and drops an oversized line through its terminating newline", async t => {
+    const { homeDir, setPort } = runtime(t);
+    setPort(4200);
+    let calls = 0;
+    const events = Array.from({ length: 1025 }, (_, i) => frame("A" + String(i).padStart(11, "0")));
+    await replay(homeDir, [
+      ["a".repeat(65537), frame("XXXXXXXXXXXX"), ...events],
+      [events[1024], events[0]],
+    ], async () => { calls++; return 200; });
+    assert.strictEqual(calls, 1026);
+  });
+
+  it("streams and resumes over real HTTP with test-owned loopback endpoints", async t => {
+    const { homeDir, setPort } = runtime(t);
+    const requests = [];
+    const subscriptions = [];
+    const stop = frame("AAAAAAAAAAAA", "attention");
+    const work = frame("BBBBBBBBBBBB");
+    const server = http.createServer(async (req, res) => {
+      if (req.method === "GET") {
+        subscriptions.push(req.url);
+        res.setHeader("Content-Type", "application/x-ndjson");
+        if (subscriptions.length === 1) {
+          res.write(stop + work.slice(0, 20));
+          res.end(work.slice(20) + frame("KKKKKKKKKKKK", "working", "keepalive"));
+        } else {
+          res.end(stop + frame("CCCCCCCCCCCC", "thinking"));
+        }
+        return;
+      }
+      let data = "";
+      for await (const chunk of req) data += chunk;
+      requests.push([req.method, req.url, JSON.parse(data)]);
+      res.end("ok");
+    });
+    await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    t.after(() => { server.close(); server.closeAllConnections(); });
+    const port = server.address().port;
+    setPort(port);
+    const control = new AbortController();
+    let attempts = 0;
+    await run({ ...options, server: "http://127.0.0.1:" + port }, {
+      homeDir, signal: control.signal,
+      wait: async () => { if (++attempts >= 2) control.abort(); },
+    });
+    assert.deepStrictEqual(subscriptions, ["/private-topic/json", "/private-topic/json?since=BBBBBBBBBBBB"]);
+    assert.deepStrictEqual(requests, [
+      ["POST", "/state", { agent_id: AGENT, session_id: "ntfy", state: "attention", event: "Stop" }],
+      ["POST", "/state", { agent_id: AGENT, session_id: "ntfy", state: "working", event: "PreToolUse" }],
+      ["POST", "/state", { agent_id: AGENT, session_id: "ntfy", state: "thinking", event: "UserPromptSubmit" }],
+    ]);
+  });
+});
