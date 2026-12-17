@@ -578,6 +578,39 @@ describe("sessionDisplayTitle cwd fallback", () => {
     });
   });
 
+  // The server namespaces custom agent session ids as `<customId>:<id>` so
+  // separate applications cannot overwrite each other's sessions. Without
+  // stripping it, every untitled, cwd-less custom session showed as "custom..".
+  describe("custom agent namespace prefix", () => {
+    const CUSTOM = "custom-remote-bot-0123456789ab";
+    const custom = (id, overrides = {}) =>
+      sessionDisplayTitle(id, session("working", { agentId: CUSTOM, ...overrides }));
+
+    it("strips the namespace before shortening", () => {
+      assert.strictEqual(custom(`${CUSTOM}:ntfy`), "ntfy");
+      assert.strictEqual(custom(`${CUSTOM}:build42`), "build4..");
+    });
+
+    it("strips the namespace for callers that only pass the namespaced id", () => {
+      assert.strictEqual(sessionDisplayTitle(`${CUSTOM}:build42`, session("working", { agentId: undefined })), "build4..");
+    });
+
+    it("prefers a real session title over the stripped id", () => {
+      assert.strictEqual(custom(`${CUSTOM}:build42`, { sessionTitle: "build42" }), "build42");
+    });
+
+    it("keeps the namespace when agentId names a different agent", () => {
+      assert.strictEqual(
+        sessionDisplayTitle(`${CUSTOM}:build42`, session("working", { agentId: "claude-code" })),
+        "custom.."
+      );
+    });
+
+    it("does not shorten an id that is only the namespace into an empty title", () => {
+      assert.strictEqual(custom(`${CUSTOM}:`), "custom..");
+    });
+  });
+
   it("declares the internal-workspace suppression as an explicit agent/path pairing", () => {
     assert.deepStrictEqual(
       INTERNAL_WORKSPACE_AGENTS.map((entry) => entry.agentId).sort(),

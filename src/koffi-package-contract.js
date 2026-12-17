@@ -1,6 +1,6 @@
 "use strict";
 
-const KOFFI_VERSION = "2.16.3";
+const KOFFI_VERSION = "2.16.4";
 
 const KOFFI_TRIPLETS = Object.freeze([
   "darwin_arm64",

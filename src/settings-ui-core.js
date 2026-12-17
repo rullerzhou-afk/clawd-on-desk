@@ -102,6 +102,7 @@
       formFields: new Set(),
       disposableScopes: new Map(),
       quotaRingDisplayMode: null,
+      sessionHudStateLabelStyle: null,
       permissionAutomationMode: null,
       aboutAutoUpdate: null,
       aboutUpdateStatus: null,
@@ -2204,6 +2205,7 @@
     state.mountedControls.idleActivityFrequency = null;
     state.mountedControls.bubblePlacement = null;
     state.mountedControls.quotaRingDisplayMode = null;
+    state.mountedControls.sessionHudStateLabelStyle = null;
     state.mountedControls.quotaAlertThresholds = null;
     state.mountedControls.permissionAutomationMode = null;
     state.mountedControls.roamArea = null;

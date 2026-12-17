@@ -336,6 +336,11 @@ test("getRendererConfig lists idle animations that mirror on the right side", ()
         { file: "bubble.svg", duration: 5000, mirrorOnRightSide: true },
       ],
     }), fixture);
+    assert.strictEqual(ctx.getRendererConfig().idleFallbackSvg, "look.svg");
+    const invalid = createThemeContext(makeTheme({
+      idleAnimations: [{ file: 12 }, { file: "../other.svg" }, { file: "other.svg?x" }],
+    }), fixture);
+    assert.strictEqual(invalid.getRendererConfig().idleFallbackSvg, null);
     assert.deepStrictEqual(ctx.getRendererConfig().rightSideMirrorFiles, ["bubble.svg"]);
   } finally {
     fixture.cleanup();

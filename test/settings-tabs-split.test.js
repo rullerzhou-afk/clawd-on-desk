@@ -37,11 +37,14 @@ const FROZEN_KEYS = [
   "testReactionsEnabled",
   "soundVolume",
   "lowPowerIdleMode",
+  "deepSleepAnimationOnAc",
   "keepAwakeWhileWorking",
   "showTray",
   "showDock",
   "sessionHudEnabled",
+  "sessionStatusBadgeEnabled",
   "sessionHudShowStateLabels",
+  "sessionHudStateLabelStyle",
   "sessionHudShowElapsed",
   "sessionHudShowContextUsage",
   "sessionHudShowQuota",
@@ -89,6 +92,7 @@ const EXPECTED_KEYS = {
     "textScale",
     "textScaleByDisplay",
     "lowPowerIdleMode",
+    "deepSleepAnimationOnAc",
     "keepAwakeWhileWorking",
     "showTray",
     "showDock",
@@ -128,7 +132,9 @@ const EXPECTED_KEYS = {
   ],
   sessions: [
     "sessionHudEnabled",
+    "sessionStatusBadgeEnabled",
     "sessionHudShowStateLabels",
+    "sessionHudStateLabelStyle",
     "sessionHudShowElapsed",
     "sessionHudShowContextUsage",
     "sessionHudCleanupDetached",
@@ -442,6 +448,7 @@ function makeSnapshot(overrides = {}) {
     showDock: true,
     openAtLogin: false,
     lowPowerIdleMode: false,
+    deepSleepAnimationOnAc: false,
     keepAwakeWhileWorking: false,
     keepSizeAcrossDisplays: true,
     allowEdgePinning: true,
@@ -466,6 +473,7 @@ function makeSnapshot(overrides = {}) {
     bubbleFollowPreference: "auto",
     bubbleFixedCorner: "bottom-right",
     sessionHudEnabled: true,
+    sessionStatusBadgeEnabled: false,
     sessionHudShowStateLabels: true,
     sessionHudShowElapsed: true,
     sessionHudShowContextUsage: true,
@@ -781,9 +789,12 @@ describe("settings tab split", () => {
     const sessions = createHarness({ tab: "sessions", snapshot: makeSnapshot({ lang: "zh" }) });
     assert.strictEqual(sessions.content.querySelectorAll(".section")[0].querySelector(".section-title"), null);
     assert.deepStrictEqual(sectionTitles(sessions), ["会话 HUD", "额度环与提醒", "高级"]);
-    assert.deepStrictEqual(sectionRowLabels(sessions), [
+    const sessionRows = sectionRowLabels(sessions);
+    // The marker is independent of the HUD label and visibility settings.
+    assert.deepStrictEqual(sessionRows[1].splice(1, 1), ["显示会话提醒标记"]);
+    assert.deepStrictEqual(sessionRows, [
       ["会话面板"],
-      ["启用", "显示状态标签", "显示 HUD 时间", "显示上下文用量", "自动清理已分离会话", "收起已完成的 Codex 临时会话", "收起活动中的 Codex 临时会话"],
+      ["启用", "显示状态标签", "标签样式", "显示 HUD 时间", "显示上下文用量", "自动清理已分离会话", "收起已完成的 Codex 临时会话", "收起活动中的 Codex 临时会话"],
       ["显示额度环", "额度显示方式", "在桌宠旁显示", "合并多机额度", "额度快用完时提醒", "提醒时机", "额度恢复时也提醒", "测试通知"],
       ["超时清理", "会话超时（空闲）", "工作超时", "Codex 活跃任务超时", "终端关闭后清理延迟"],
     ]);
@@ -810,7 +821,7 @@ describe("settings tab split", () => {
     assert.deepStrictEqual(sectionTitles(general), ["界面", "启动与系统"]);
     assert.deepStrictEqual(sectionRowLabels(general), [
       ["语言", "文字大小"],
-      ["开机自启", "在菜单栏显示", "在 Dock 显示", "低功耗 idle", "工作时阻止休眠"],
+      ["开机自启", "在菜单栏显示", "在 Dock 显示", "低功耗 idle", "插电时，深睡也播放动画", "工作时阻止休眠"],
     ]);
   });
 
@@ -1059,10 +1070,60 @@ describe("settings tab split", () => {
     ]);
   });
 
+  it("keeps HUD label styles in sync with both switches without resetting the selection", async () => {
+    const sessions = createHarness({ tab: "sessions", snapshot: makeSnapshot() });
+    const picker = sessions.content.querySelector(".session-hud-label-style");
+    const trigger = picker.querySelector(".language-picker-trigger");
+    const options = picker.querySelectorAll(".language-picker-option");
+    const before = sessions.renderCount();
+    assert.deepStrictEqual(options.map((option) => option.dataset.lang), ["classic", "text", "dot-text"]);
+    assert.strictEqual(getSelectedPickerValue(picker), "classic");
+    assert.strictEqual(trigger.disabled, false);
+
+    options[1].click();
+    await sessions.settle();
+    assert.deepStrictEqual(sessions.updateCalls, [{ key: "sessionHudStateLabelStyle", value: "text" }]);
+    assert.strictEqual(getSelectedPickerValue(picker), "text");
+    sessions.apply("sessionHudStateLabelStyle", "text");
+    sessions.apply("sessionHudShowStateLabels", false);
+    assert.strictEqual(trigger.disabled, true);
+    options[0].click();
+    await sessions.settle();
+    assert.strictEqual(sessions.updateCalls.length, 1);
+
+    sessions.apply("sessionHudEnabled", false);
+    sessions.apply("sessionHudShowStateLabels", true);
+    assert.strictEqual(trigger.disabled, true);
+    sessions.apply("sessionHudStateLabelStyle", "dot-text");
+    sessions.apply("sessionHudEnabled", true);
+    assert.strictEqual(trigger.disabled, false);
+    assert.strictEqual(getSelectedPickerValue(picker), "dot-text");
+    assert.strictEqual(sessions.content.querySelector(".session-hud-label-style"), picker);
+    assert.strictEqual(sessions.renderCount(), before);
+  });
+
+  it("restores the saved HUD label style when a change is rejected", async () => {
+    const sessions = createHarness({
+      tab: "sessions",
+      snapshot: makeSnapshot({ sessionHudStateLabelStyle: "dot-text" }),
+      settingsAPI: { update: async () => ({ status: "error", message: "write failed" }) },
+    });
+    const picker = sessions.content.querySelector(".session-hud-label-style");
+    assert.strictEqual(getSelectedPickerValue(picker), "dot-text");
+    picker.querySelectorAll(".language-picker-option")[1].click();
+    await sessions.settle();
+    assert.strictEqual(getSelectedPickerValue(picker), "dot-text");
+    assert.strictEqual(picker.querySelector(".language-picker-trigger").disabled, false);
+  });
+
   it("keeps the flattened linkage rules alive", async () => {
     const sessions = createHarness({
       tab: "sessions",
-      snapshot: makeSnapshot({ sessionHudEnabled: false, quotaAlertsEnabled: false }),
+      snapshot: makeSnapshot({
+        sessionHudEnabled: false,
+        sessionStatusBadgeEnabled: true,
+        quotaAlertsEnabled: false,
+      }),
       settingsAPI: { getQuotaSourceCount: () => Promise.resolve(2) },
     });
     await sessions.settle();
@@ -1076,6 +1137,11 @@ describe("settings tab split", () => {
     ]) {
       assert.strictEqual(sessions.getSwitch(key).classList.contains("disabled"), true, key);
     }
+    assert.strictEqual(
+      sessions.getSwitch("sessionStatusBadgeEnabled").classList.contains("disabled"),
+      false,
+      "the independent status badge remains configurable when the legacy HUD is off"
+    );
     const thresholdsRow = sessions.core.state.mountedControls.quotaAlertThresholds.row;
     const recoveryRow = sessions.getSwitch("quotaRecoveryAlertsEnabled").parentNode.parentNode;
     const testRow = sessions.content.querySelector(".quota-notification-test-row");

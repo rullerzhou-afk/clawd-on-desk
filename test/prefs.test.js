@@ -98,6 +98,7 @@ describe("prefs.getDefaults", () => {
     assert.deepStrictEqual(d.petMouthAccessory, {});
     assert.strictEqual(d.testReactionsEnabled, false);
     assert.strictEqual(d.lowPowerIdleMode, false);
+    assert.strictEqual(d.deepSleepAnimationOnAc, false);
     assert.strictEqual(d.allowEdgePinning, false);
     assert.strictEqual(d.disableMiniMode, false);
     assert.strictEqual(d.keepSizeAcrossDisplays, false);
@@ -111,7 +112,9 @@ describe("prefs.getDefaults", () => {
     assert.strictEqual(d.idleActivities, false);
     assert.strictEqual(d.idleActivityFrequency, "medium");
     assert.strictEqual(d.sessionHudEnabled, true);
+    assert.strictEqual(d.sessionStatusBadgeEnabled, false);
     assert.strictEqual(d.sessionHudShowStateLabels, true);
+    assert.strictEqual(d.sessionHudStateLabelStyle, "classic");
     assert.strictEqual(d.sessionHudShowElapsed, false);
     assert.strictEqual(d.sessionHudShowContextUsage, true);
     assert.strictEqual(d.sessionHudShowQuota, true);
@@ -331,10 +334,13 @@ describe("prefs.validate", () => {
       petAccessory: "wizard-hat",
       petMouthAccessory: "cigarette",
       lowPowerIdleMode: "yes",
+      deepSleepAnimationOnAc: "yes",
       x: NaN,                // not finite
       bubbleFollowPet: true, // ok
       sessionHudEnabled: "yes",
+      sessionStatusBadgeEnabled: "yes",
       sessionHudShowStateLabels: "yes",
+      sessionHudStateLabelStyle: "unknown",
       sessionHudShowElapsed: "yes",
       sessionHudShowContextUsage: "yes",
       quotaRingDisplayMode: "available",
@@ -362,10 +368,13 @@ describe("prefs.validate", () => {
     assert.deepStrictEqual(v.petAccessory, {});
     assert.deepStrictEqual(v.petMouthAccessory, {});
     assert.strictEqual(v.lowPowerIdleMode, false);
+    assert.strictEqual(v.deepSleepAnimationOnAc, false);
     assert.strictEqual(v.x, 0);
     assert.strictEqual(v.bubbleFollowPet, true);
     assert.strictEqual(v.sessionHudEnabled, true);
+    assert.strictEqual(v.sessionStatusBadgeEnabled, false);
     assert.strictEqual(v.sessionHudShowStateLabels, true);
+    assert.strictEqual(v.sessionHudStateLabelStyle, "classic");
     assert.strictEqual(v.sessionHudShowElapsed, false);
     assert.strictEqual(v.sessionHudShowContextUsage, true);
     assert.strictEqual(v.quotaRingDisplayMode, "used");
@@ -511,9 +520,12 @@ describe("prefs.validate", () => {
       soundMuted: true,
       soundVolume: 0.4,
       lowPowerIdleMode: true,
+      deepSleepAnimationOnAc: true,
       bubbleFollowPet: true,
       sessionHudEnabled: false,
+      sessionStatusBadgeEnabled: true,
       sessionHudShowStateLabels: false,
+      sessionHudStateLabelStyle: "text",
       sessionHudShowElapsed: false,
       sessionHudShowContextUsage: false,
       sessionHudCleanupDetached: true,
@@ -541,9 +553,12 @@ describe("prefs.validate", () => {
     assert.strictEqual(v.soundMuted, true);
     assert.strictEqual(v.soundVolume, 0.4);
     assert.strictEqual(v.lowPowerIdleMode, true);
+    assert.strictEqual(v.deepSleepAnimationOnAc, true);
     assert.strictEqual(v.bubbleFollowPet, true);
     assert.strictEqual(v.sessionHudEnabled, false);
+    assert.strictEqual(v.sessionStatusBadgeEnabled, true);
     assert.strictEqual(v.sessionHudShowStateLabels, false);
+    assert.strictEqual(v.sessionHudStateLabelStyle, "text");
     assert.strictEqual(v.sessionHudShowElapsed, false);
     assert.strictEqual(v.sessionHudShowContextUsage, false);
     assert.strictEqual(v.sessionHudCleanupDetached, true);
