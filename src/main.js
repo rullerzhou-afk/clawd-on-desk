@@ -6252,9 +6252,10 @@ function createWindow() {
     if (displayMetricsGeometryTimer) clearTimeout(displayMetricsGeometryTimer);
     displayMetricsGeometryTimer = setTimeout(() => {
       displayMetricsGeometryTimer = null;
-      petWindowRuntime.handleDisplayMetricsChanged();
+      const placed = petWindowRuntime.handleDisplayMetricsChanged();
       settingsWindowRuntime.notifySizeContextChanged();
-      _gravity.resumeSuspended();
+      if (placed) _gravity.startFall();
+      else _gravity.resumeSuspended();
     }, 400);
   };
   // PR #751 second-review C-6 (Codex non-blocking): §4.3.14's
@@ -6284,17 +6285,19 @@ function createWindow() {
   // unplug/replug or a genuine topology addition.
   screen.on("display-removed", (_event, display) => {
     _gravity.suspend();
-    petWindowRuntime.handleDisplayRemoved(display);
+    const placed = petWindowRuntime.handleDisplayRemoved(display);
     settingsWindowRuntime.notifySizeContextChanged();
-    _gravity.resumeSuspended();
+    if (placed) _gravity.startFall();
+    else _gravity.resumeSuspended();
   });
   screen.on("display-added", (_event, display) => {
     _gravity.suspend();
-    const restored = petWindowRuntime.handleDisplayAdded(display);
+    const placed = petWindowRuntime.handleDisplayAdded(display);
     settingsWindowRuntime.notifySizeContextChanged();
-    // A restored pet was just placed onto the reconnected display: drop it
-    // like any other placement instead of resuming the interrupted fall.
-    if (restored) _gravity.startFall();
+    // A pet that was just placed (restored, or following its display's shifted
+    // origin) may hang above the new workArea: drop it like any other
+    // placement instead of resuming the interrupted fall.
+    if (placed) _gravity.startFall();
     else _gravity.resumeSuspended();
   });
 
