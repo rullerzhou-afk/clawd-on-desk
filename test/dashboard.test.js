@@ -233,6 +233,7 @@ describe("dashboard window", () => {
       }),
       getSessionSnapshot: () => ({ sessions: [], groups: [] }),
       getI18n: () => ({ lang: "en", translations: {} }),
+      onSessionListShown: options.onSessionListShown,
     });
 
     return {
@@ -688,6 +689,28 @@ describe("dashboard window", () => {
       !channels.some((channel) => channel.startsWith("dashboard:quick-")),
       "no keyboard-mode traffic is emitted on Linux"
     );
+  });
+
+  // Promoting the borrowed page really puts the ordinary list on screen, so it
+  // must count as seen exactly like showDashboard does — otherwise the
+  // attention marker would survive a Dashboard the user is looking at.
+  it("counts the list as shown when the borrowed page is promoted to the ordinary window", () => {
+    const shown = [];
+    const { dashboard, getCreatedWindow } = createWindowHarness({
+      onSessionListShown: () => shown.push("shown"),
+    });
+
+    dashboard.showDashboard();
+    const win = getCreatedWindow();
+    win.emitReadyToShow();
+    assert.strictEqual(shown.length, 1, "the ordinary open counts as seen once");
+
+    dashboard.promoteToOrdinaryWindow();
+    assert.strictEqual(win.visible, true);
+    assert.strictEqual(shown.length, 2, "the promotion counts as seen once more");
+
+    dashboard.promoteToOrdinaryWindow();
+    assert.strictEqual(shown.length, 3, "every promotion is an ordinary open");
   });
 
   it("does not write user geometry while the page is borrowed", () => {

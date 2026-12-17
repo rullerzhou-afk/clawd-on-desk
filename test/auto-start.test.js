@@ -3,8 +3,11 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const { EventEmitter } = require("node:events");
+const path = require("node:path");
 
 const {
+  AUTO_START_ARG,
+  AUTO_START_NON_INTERACTIVE_DESKTOP_EXIT_CODE,
   INITIAL_DISCOVER_TIMEOUT_MS,
   STARTUP_DISCOVER_TIMEOUT_MS,
   isGrokCompatibilityHookEnv,
@@ -299,3 +302,171 @@ test("detached app launch handles asynchronous spawn errors", () => {
   assert.strictEqual(child.listenerCount("error"), 0);
   assert.strictEqual(unrefs, 1);
 });
+
+test("packaged Windows auto-start marks the spawned app and returns its child", () => {
+  const child = { unref() {} };
+  let launch = null;
+  const returned = launchApp({
+    platform: "win32",
+    hooksDir: "C:\\Clawd\\resources\\app.asar.unpacked\\hooks",
+    spawn(command, args, options) {
+      launch = { command, args, options };
+      return child;
+    },
+  });
+
+  assert.strictEqual(returned, child);
+  assert.deepStrictEqual(launch.args, [AUTO_START_ARG]);
+  assert.strictEqual(launch.command, "C:\\Clawd\\Clawd on Desk.exe");
+});
+
+test("Windows development auto-start forwards the marker to Electron", () => {
+  const child = { unref() {} };
+  const hooksDir = path.join(__dirname, "fixture-hooks");
+  let launch = null;
+  const returned = launchApp({
+    platform: "win32",
+    hooksDir,
+    electron: "electron.exe",
+    env: {},
+    spawn(command, args, options) {
+      launch = { command, args, options };
+      return child;
+    },
+  });
+
+  assert.strictEqual(returned, child);
+  assert.strictEqual(launch.command, "electron.exe");
+  assert.deepStrictEqual(launch.args, [".", AUTO_START_ARG]);
+  assert.strictEqual(launch.options.cwd, path.resolve(hooksDir, ".."));
+});
+
+test("macOS and Linux development launches keep their arguments unchanged", () => {
+  for (const platform of ["darwin", "linux"]) {
+    const child = { unref() {} };
+    let args = null;
+    const returned = launchApp({
+      platform,
+      hooksDir: path.join(__dirname, "fixture-hooks"),
+      electron: "electron",
+      env: {},
+      spawn(_command, spawnedArgs) {
+        args = spawnedArgs;
+        return child;
+      },
+    });
+
+    assert.strictEqual(returned, child);
+    assert.deepStrictEqual(args, ["."]);
+    assert.ok(!args.includes(AUTO_START_ARG));
+  }
+});
+
+test("packaged Linux auto-start keeps its executable arguments unchanged", () => {
+  const child = { unref() {} };
+  let args = null;
+  const returned = launchApp({
+    platform: "linux",
+    hooksDir: "/opt/Clawd/resources/app.asar.unpacked/hooks",
+    env: {},
+    fs: { existsSync: () => false },
+    spawn(_command, spawnedArgs) {
+      args = spawnedArgs;
+      return child;
+    },
+  });
+
+  assert.strictEqual(returned, child);
+  assert.deepStrictEqual(args, []);
+});
+
+test("auto-start aborts polling when the desktop guard exits with its dedicated code", async () => {
+  const child = new EventEmitter();
+  const calls = [];
+  let pendingPoll = null;
+  let exits = 0;
+
+  await new Promise((resolve) => {
+    main({
+      env: {},
+      discoverClawdPort(options, callback) {
+        calls.push(["discover", options.timeoutMs]);
+        callback(null);
+      },
+      launchApp() {
+        return child;
+      },
+      setTimeout(callback) {
+        calls.push(["timer"]);
+        pendingPoll = callback;
+        return "poll-timer";
+      },
+      clearTimeout(timer) {
+        calls.push(["clear", timer]);
+      },
+      exit(code) {
+        exits += 1;
+        calls.push(["exit", code]);
+        resolve();
+      },
+    });
+
+    child.emit("exit", AUTO_START_NON_INTERACTIVE_DESKTOP_EXIT_CODE);
+    pendingPoll();
+  });
+
+  assert.strictEqual(exits, 1);
+  assert.strictEqual(child.listenerCount("exit"), 0);
+  assert.deepStrictEqual(calls, [
+    ["discover", INITIAL_DISCOVER_TIMEOUT_MS],
+    ["discover", STARTUP_DISCOVER_TIMEOUT_MS],
+    ["timer"],
+    ["clear", "poll-timer"],
+    ["exit", 0],
+  ]);
+});
+
+for (const exitCode of [0, 1, null]) {
+  test(`auto-start keeps polling after child exit code ${String(exitCode)}`, async () => {
+    const child = new EventEmitter();
+    const calls = [];
+    let pendingPoll = null;
+    let clears = 0;
+
+    await new Promise((resolve) => {
+      main({
+        env: {},
+        discoverClawdPort(options, callback) {
+          calls.push(["discover", options.timeoutMs]);
+          callback(calls.filter(([event]) => event === "discover").length === 3 ? 23333 : null);
+        },
+        launchApp() {
+          return child;
+        },
+        setTimeout(callback) {
+          pendingPoll = callback;
+          return "poll-timer";
+        },
+        clearTimeout() {
+          clears += 1;
+        },
+        exit(code) {
+          calls.push(["exit", code]);
+          resolve();
+        },
+      });
+
+      child.emit("exit", exitCode);
+      pendingPoll();
+    });
+
+    assert.strictEqual(clears, 0);
+    assert.strictEqual(child.listenerCount("exit"), 0);
+    assert.deepStrictEqual(calls, [
+      ["discover", INITIAL_DISCOVER_TIMEOUT_MS],
+      ["discover", STARTUP_DISCOVER_TIMEOUT_MS],
+      ["discover", STARTUP_DISCOVER_TIMEOUT_MS],
+      ["exit", 0],
+    ]);
+  });
+}

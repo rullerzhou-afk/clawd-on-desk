@@ -7,7 +7,9 @@ const MAIN_PATH = path.join(__dirname, "..", "src", "main.js");
 
 test("only the single-instance winner publishes the startup Codex auto-start gate", () => {
   const source = fs.readFileSync(MAIN_PATH, "utf8").replace(/\r\n/g, "\n");
-  const lockIndex = source.indexOf("const gotTheLock = app.requestSingleInstanceLock();");
+  const lockIndex = source.indexOf("const gotTheLock =");
+  const lockCallIndex = source.indexOf("app.requestSingleInstanceLock(", lockIndex);
+  assert.ok(lockCallIndex >= lockIndex, "single-instance lock call must initialize gotTheLock");
   const loserBranchIndex = source.indexOf("if (!gotTheLock)", lockIndex);
   const winnerBranchIndex = source.indexOf("} else {", loserBranchIndex);
   const startupSnapshotIndex = source.indexOf(
