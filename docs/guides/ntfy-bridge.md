@@ -53,7 +53,10 @@ State requests run in stream order. The bridge checks the local runtime port for
 
 What the bridge log lines mean. Each reconnect logs one line with its reason:
 
-- `clawd /state returned 204`: the Agent ID is not registered, or its card is disabled in Settings.
+- `clawd /state returned 204`: the Agent ID is not registered, or its card is disabled in Settings. It can also mean the event name is reserved by Clawd, for example `clawd-event-PostToolBatch`.
 - `ntfy subscription returned 401/403`: the token or topic permissions are wrong. Check `NTFY_TOKEN` and the topic's access rules.
-- `ntfy stream idle for 90s, reconnecting`: the connection was silent for more than 90 seconds, for example after sleep or a network change. The bridge reconnected on its own.
+- `ntfy connect timed out after 90s`: the server did not answer the subscription request within 90 seconds. The bridge will retry with backoff.
+- `ntfy stream idle for 90s`: the open connection was silent for more than 90 seconds, for example after sleep or a network change. The bridge will reconnect with backoff.
 - `ntfy stream ended` / `ntfy stream error`: the server closed the stream or it failed. The bridge retries with backoff, up to 30 seconds between attempts.
+
+ntfy sends a keepalive frame about every 45 seconds. A self-hosted server with a keepalive interval of 90 seconds or longer makes the bridge reconnect periodically. This is harmless, but it fills the log.

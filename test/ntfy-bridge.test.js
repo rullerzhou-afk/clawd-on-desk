@@ -60,8 +60,9 @@ describe("ntfy bridge", () => {
 
   it("rejects --server values that would break the topic path or carry credentials", () => {
     const check = server => validateOptions({ topic: "a", agentId: AGENT, server });
-    assert.match(check("https://ntfy.sh/?x=1"), /query or fragment/);
-    assert.match(check("https://ntfy.sh/#a"), /query or fragment/);
+    for (const server of ["https://ntfy.sh/?x=1", "https://ntfy.sh/?", "https://ntfy.sh/#a", "https://ntfy.sh/#"]) {
+      assert.match(check(server), /query or fragment/, server);
+    }
     assert.match(check("https://user:pass@ntfy.sh"), /credentials; use NTFY_TOKEN/);
     assert.strictEqual(check("https://ntfy.example.com/sub/path"), null);
   });
@@ -99,12 +100,37 @@ async function replay(homeDir, streams, forward) {
   return { cursors, logs };
 }
 
-// A body that yields `first` and then stalls until the connection is aborted.
-function stalledBody(signal, first) {
-  const body = new Readable({ read() {} });
-  body.push(Buffer.from(first));
+// A body that yields `chunks` and ends, or stalls when `end` is false. Like a
+// real fetch body, aborting the connection makes the pending read reject, so
+// the end of the stream is only signalled once every chunk was consumed.
+function fakeBody(signal, chunks, end = true) {
+  const queue = chunks.map(chunk => Buffer.from(chunk));
+  const body = new Readable({
+    read() {
+      if (queue.length) body.push(queue.shift());
+      else if (end) body.push(null);
+    },
+  });
   signal.addEventListener("abort", () => body.destroy(new Error("idle")), { once: true });
   return body;
+}
+
+// A body that yields one keepalive frame every `intervalMs`, `count` times, then ends.
+function pacedBody(signal, count, intervalMs) {
+  const body = new Readable({ read() {} });
+  const timer = setInterval(() => {
+    if (--count <= 0) { clearInterval(timer); body.push(null); return; }
+    body.push(Buffer.from(frame("KKKKKKKKKKKK", "working", "keepalive")));
+  }, intervalMs);
+  signal.addEventListener("abort", () => { clearInterval(timer); body.destroy(new Error("idle")); }, { once: true });
+  return body;
+}
+
+// A connection that never returns headers and rejects when aborted.
+function pendingFetch(signal) {
+  return new Promise((_, reject) => {
+    signal.addEventListener("abort", () => reject(new Error("connect timed out")), { once: true });
+  });
 }
 
 describe("ntfy lifecycle", () => {
@@ -171,22 +197,84 @@ describe("ntfy lifecycle", () => {
     const forwards = [];
     let calls = 0;
     await run(options, {
-      homeDir, signal: control.signal, idleMs: 50,
+      homeDir, signal: control.signal, idleMs: 150,
       log: line => logs.push(line),
       forward: async (_, body) => { forwards.push(body); return 200; },
       wait: async () => { if (calls >= 2) control.abort(); },
       fetchImpl: async (url, { signal }) => {
         calls++;
-        const since = new URL(url).searchParams.get("since");
-        if (calls === 1) return { ok: true, body: stalledBody(signal, frame("AAAAAAAAAAAA")) };
+        if (calls === 1) return { ok: true, body: fakeBody(signal, [frame("AAAAAAAAAAAA")], false) };
         return { ok: true, body: [Buffer.from(frame("BBBBBBBBBBBB"))] };
       },
     });
     assert.strictEqual(calls, 2);
     assert.deepStrictEqual(forwards.map(body => body.state), ["working", "working"]);
-    assert.match(logs[0], /^ntfy stream idle for \d+s, reconnecting$/);
+    assert.match(logs[0], /^ntfy stream idle for \d+s, retrying in 1000ms$/);
     assert.strictEqual(logs[1], "ntfy stream ended, retrying in 1000ms");
     assert.ok(!logs.join("").includes(options.topic));
+  });
+
+  it("reports a connect timeout separately from a silent stream", async t => {
+    const { homeDir } = runtime(t);
+    const control = new AbortController();
+    const logs = [];
+    let calls = 0;
+    await run(options, {
+      homeDir, signal: control.signal, idleMs: 150,
+      log: line => logs.push(line),
+      wait: async () => { if (++calls >= 2) control.abort(); },
+      fetchImpl: async (url, { signal }) => (calls === 0 ? pendingFetch(signal) : { ok: true, body: [] }),
+    });
+    assert.deepStrictEqual(logs, [
+      "ntfy connect timed out after 0s, retrying in 1000ms",
+      "ntfy stream ended, retrying in 2000ms",
+    ]);
+    assert.ok(!logs.join("").includes(options.topic));
+  });
+
+  it("keeps a connection alive while data keeps arriving", async t => {
+    const { homeDir, setPort } = runtime(t);
+    setPort(4200);
+    const control = new AbortController();
+    const logs = [];
+    let calls = 0;
+    await run(options, {
+      // 10x margin over the 40 ms chunk spacing: Windows timers are coarse.
+      homeDir, signal: control.signal, idleMs: 400,
+      log: line => logs.push(line),
+      forward: async () => 200,
+      fetchImpl: async (url, { signal }) => {
+        // The second request only exists to be aborted; it must not stream.
+        if (++calls > 1) { control.abort(); return { ok: true, body: [] }; }
+        return { ok: true, body: pacedBody(signal, 6, 40) };
+      },
+    });
+    assert.strictEqual(calls, 2, "the paced stream ended on its own and was followed by one reconnect");
+    assert.deepStrictEqual(logs, ["ntfy stream ended, retrying in 1000ms"]);
+  });
+
+  it("does not count slow local forwarding as idle", async t => {
+    const { homeDir, setPort } = runtime(t);
+    setPort(4200);
+    const control = new AbortController();
+    const logs = [];
+    const forwards = [];
+    let calls = 0;
+    await run(options, {
+      homeDir, signal: control.signal, idleMs: 100,
+      log: line => logs.push(line),
+      forward: async (_, body) => {
+        await new Promise(resolve => setTimeout(resolve, 150));
+        forwards.push(body);
+        return 200;
+      },
+      fetchImpl: async (url, { signal }) => {
+        if (++calls > 1) { control.abort(); return { ok: true, body: [] }; }
+        return { ok: true, body: fakeBody(signal, [frame("AAAAAAAAAAAA") + frame("BBBBBBBBBBBB")]) };
+      },
+    });
+    assert.deepStrictEqual(forwards.map(body => body.state), ["working", "working"]);
+    assert.deepStrictEqual(logs, ["ntfy stream ended, retrying in 1000ms"]);
   });
 
   it("logs the subscription status code without the topic", async t => {
@@ -207,20 +295,58 @@ describe("ntfy lifecycle", () => {
     assert.ok(!logs.join("").includes(options.topic));
   });
 
-  it("resets the backoff only after a connection delivers a chunk", async t => {
+  it("keeps the status code when cancelling the rejected body throws", async t => {
     const { homeDir } = runtime(t);
     const control = new AbortController();
-    const delays = [];
     const logs = [];
     let calls = 0;
     await run(options, {
       homeDir, signal: control.signal,
       log: line => logs.push(line),
-      wait: async ms => { delays.push(ms); if (delays.length >= 4) control.abort(); },
+      wait: async () => { if (++calls >= 2) control.abort(); },
+      fetchImpl: async () => (calls === 0
+        ? { ok: false, status: 401, body: { cancel: async () => { throw new Error(options.topic); } } }
+        : { ok: true, body: [] }),
+    });
+    assert.strictEqual(logs[0], "ntfy subscription returned 401, retrying in 1000ms");
+    assert.ok(!logs.join("").includes(options.topic));
+  });
+
+  it("stays quiet when the external signal aborts during forwarding", async t => {
+    const { homeDir, setPort } = runtime(t);
+    setPort(4200);
+    const control = new AbortController();
+    const logs = [];
+    let calls = 0;
+    await run(options, {
+      homeDir, signal: control.signal,
+      log: line => logs.push(line),
+      forward: async () => { control.abort(); return 500; },
       fetchImpl: async () => {
         calls++;
-        return { ok: true, body: calls === 4 ? [Buffer.from(frame("AAAAAAAAAAAA"))] : [] };
+        return { ok: true, body: [Buffer.from(frame("AAAAAAAAAAAA") + frame("BBBBBBBBBBBB"))] };
       },
+    });
+    assert.strictEqual(calls, 1);
+    assert.deepStrictEqual(logs, []);
+  });
+
+  it("resets the backoff only after a frame other than open", async t => {
+    const { homeDir, setPort } = runtime(t);
+    setPort(4200);
+    const control = new AbortController();
+    const delays = [];
+    const logs = [];
+    const open = frame("OOOOOOOOOOOO", "working", "open");
+    const keep = frame("KKKKKKKKKKKK", "working", "keepalive");
+    // Empty body, then open-only bodies: none prove the subscription is live.
+    const streams = [[], [open], [open + "not json\n"], [keep]];
+    await run(options, {
+      homeDir, signal: control.signal,
+      log: line => logs.push(line),
+      forward: async () => 200,
+      wait: async ms => { delays.push(ms); if (delays.length >= streams.length) control.abort(); },
+      fetchImpl: async () => ({ ok: true, body: streams[delays.length].map(chunk => Buffer.from(chunk)) }),
     });
     assert.deepStrictEqual(delays, [1000, 2000, 4000, 1000]);
     assert.strictEqual(logs.filter(line => line.includes("retrying")).length, 4, "one log line per reconnect");

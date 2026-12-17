@@ -889,6 +889,7 @@ module.exports = {
   getEffectiveSessionTitle,
   sessionDisplayFolder,
   sessionDisplayTitle,
+  shortenSessionIdForDisplay,
   buildDisplaySessionTag,
   getEntryDisplaySessionTag,
   sessionMenuComparator,
