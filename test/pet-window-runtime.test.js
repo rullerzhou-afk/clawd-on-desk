@@ -509,13 +509,58 @@ describe("display reconnect placement (#118)", () => {
     assert.deepEqual(h.runtime.getPetWindowBounds(), { x: 1635, y: onLaptop.y, width: 100, height: 100 });
   });
 
-  it("does not follow while a drag is in progress", () => {
+  for (const kind of ["drag", "roam", "preview"]) {
+    it(`does not follow during ${kind}`, () => {
+      let active = false;
+      const h = setupMac(onLaptop, { isRoamAnimating: () => active && kind === "roam" });
+      h.setOnline(laptopAlone);
+      active = true;
+      if (kind === "drag") h.runtime.setDragLocked(true);
+      if (kind === "preview") h.runtime.beginSettingsSizePreviewProtection();
+      assert.equal(h.runtime.handleDisplayRemoved(external), false);
+      assert.equal(h.runtime.getPetWindowBounds().x, 1635);
+      active = false;
+      h.runtime.setDragLocked(false);
+      h.runtime.endSettingsSizePreviewProtection();
+    });
+  }
+
+  it("does not follow again once the topology has settled after a follow", () => {
     const h = setupMac(onLaptop);
     h.setOnline(laptopAlone);
-    h.runtime.setDragLocked(true);
-    assert.equal(h.runtime.handleDisplayRemoved(external), false);
-    assert.equal(h.runtime.getPetWindowBounds().x, 1635);
-    h.runtime.setDragLocked(false);
+    assert.equal(h.runtime.handleDisplayRemoved(external), true);
+    assert.equal(h.runtime.handleDisplayMetricsChanged(), false);
+    assert.deepEqual(h.runtime.getPetWindowBounds(), onLaptopAlone);
+  });
+
+  // A native move that has rested past NATIVE_PLACEMENT_SETTLE_MS (e.g. made
+  // through the OS long ago) is the user's placement by the next topology
+  // event; the stale lastPlacement it replaced must not pull the pet back.
+  const settleNativeMove = (h, bounds) => {
+    rebaseToNative(h, bounds);
+    h.clock.advance(2001);
+  };
+
+  it("keeps a settled native move when the display it left is rearranged", () => {
+    const h = setupMac(onLaptop);
+    settleNativeMove(h, onExternal);
+    h.setOnline(
+      external,
+      { ...laptop, bounds: { ...laptop.bounds, y: 100 }, workArea: { ...laptop.workArea, y: 134 } }
+    );
+    assert.equal(h.runtime.handleDisplayMetricsChanged(), false);
+    assert.deepEqual(h.runtime.getPetWindowBounds(), onExternal);
+  });
+
+  it("does not record the display a settled native move left", () => {
+    const h = setupMac(onLaptop);
+    settleNativeMove(h, onExternal);
+    h.setOnline(external);
+    h.runtime.handleDisplayRemoved(laptop);
+    h.setOnline(external, laptop);
+    assert.equal(h.runtime.handleDisplayAdded(laptop), false);
+    assert.deepEqual(h.runtime.getPetWindowBounds(), onExternal);
+    assert.equal(flushes(h), 0);
   });
 
   it("does not remember a removal of a display the pet was not on", () => {

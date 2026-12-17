@@ -48,6 +48,10 @@ const HIT_QUIET_MS = 250;
 // order. These are bounded verification passes, not a permanent poll.
 const HIT_TOPOLOGY_CHECK_DELAYS_MS = [250, 500, 1000];
 const MAC_HIT_REPAIR_LIMIT = 2;
+// A native position only counts as the user's placement once it has rested
+// this long: on a real Mac, macOS moves the window a few hundred ms before
+// the display event, and that move must not become a restore/follow target.
+const NATIVE_PLACEMENT_SETTLE_MS = 2000;
 
 // I5: below this width/height the hit rect is degenerate (menu mini-entry's
 // fully-offscreen preload stage, or a 1-5px transition sliver) — don't try to
@@ -267,12 +271,14 @@ function createPetWindowRuntime(options = {}) {
   let pendingDisplayRestore = null;
   // The user's last placement: the display holding the pet's logical center
   // and the pet's offsets into that display's workArea. Writes that only adopt
-  // a position the system chose (runReconcile's adoptNative rebases) leave it
-  // alone, because macOS moves the window by itself during an unplug/replug.
-  // Known limit: a move the user makes through the OS (e.g. a Windows
-  // Win+Shift+Arrow) is adopted the same way, so unplugging the screen the pet
-  // left still records it, and that screen's return brings the pet back.
+  // a position the system chose (runReconcile's adoptNative rebases) park the
+  // same computation in nativePlacement instead, because macOS moves the
+  // window by itself during an unplug/replug. A native position that then
+  // rests for NATIVE_PLACEMENT_SETTLE_MS (e.g. a move made through the OS,
+  // like a Windows Win+Shift+Arrow) is adopted as lastPlacement by the next
+  // topology event, so the screen the pet left is no longer remembered.
   let lastPlacement = null;
+  let nativePlacement = null;
   // PR #751 Codex review #2 (rework batch A-2): everything a later reconcile
   // pass needs to judge THIS write's outcome, frozen at write time instead of
   // recomputed fresh at reconcile time (which could disagree with what was
@@ -1302,6 +1308,36 @@ function createPetWindowRuntime(options = {}) {
     };
   }
 
+  // Where `next` stands: the display holding the pet's logical center, the
+  // pet's offsets into that display's workArea, and that display's bounds
+  // origin. A later topology change that moves the bounds origin (macOS
+  // primary unplug) is what "follow the display" keys on; bounds rather than
+  // workArea, so a Dock or menu bar auto-hide that only reshapes the workArea
+  // never triggers it.
+  function computePlacement(next) {
+    const display = findDisplayForPoint(next.x + next.width / 2, next.y + next.height / 2);
+    if (!display || !Number.isFinite(display.id)) return null;
+    const bounds = isValidWorkArea(display.bounds) ? display.bounds : null;
+    return {
+      displayId: display.id,
+      x: next.x - display.workArea.x,
+      y: next.y - display.workArea.y,
+      boundsX: bounds ? bounds.x : null,
+      boundsY: bounds ? bounds.y : null,
+    };
+  }
+
+  // A native position that has rested since its adopt becomes the user's
+  // placement; a fresh one (macOS's own move just before the display event)
+  // is dropped, either way the pending native placement is consumed.
+  function adoptSettledNativePlacement() {
+    if (nativePlacement && now() - nativePlacement.at >= NATIVE_PLACEMENT_SETTLE_MS) {
+      const { at, ...settled } = nativePlacement;
+      lastPlacement = settled;
+    }
+    nativePlacement = null;
+  }
+
   // Regulates native writes plus derived offset/log state for one logical
   // bounds request. `next` is the caller's intended (possibly off-screen on
   // Linux) logical position; the return value is the physical rect actually
@@ -1340,22 +1376,12 @@ function createPetWindowRuntime(options = {}) {
     // from inside win.setBounds itself — observes the new logical position,
     // never a stale or WM-polluted one.
     lastLogicalBounds = { x: next.x, y: next.y, width: next.width, height: next.height };
-    if (!opts.adoptNative) {
-      const display = findDisplayForPoint(next.x + next.width / 2, next.y + next.height / 2);
-      const bounds = display && isValidWorkArea(display.bounds) ? display.bounds : null;
-      lastPlacement = display && Number.isFinite(display.id)
-        ? {
-          displayId: display.id,
-          x: next.x - display.workArea.x,
-          y: next.y - display.workArea.y,
-          // The display's bounds origin at placement time. A later topology
-          // change that moves it (macOS primary unplug) is what "follow the
-          // display" keys on; bounds rather than workArea, so a Dock or
-          // menu bar auto-hide that only reshapes the workArea never triggers it.
-          boundsX: bounds ? bounds.x : null,
-          boundsY: bounds ? bounds.y : null,
-        }
-        : null;
+    if (opts.adoptNative) {
+      const placement = computePlacement(next);
+      nativePlacement = placement ? { ...placement, at: now() } : null;
+    } else {
+      lastPlacement = computePlacement(next);
+      nativePlacement = null;
     }
     writeGen += 1;
     // PR #751 Codex review #2 (rework batch A-2): freeze this write's own
@@ -2834,6 +2860,9 @@ function createPetWindowRuntime(options = {}) {
   function rematerializePetAfterTopologyChange(removedDisplay) {
     const current = getPetWindowBounds();
     if (!current) return false;
+    // Both decisions below must see a snapshot that already includes a native
+    // position the pet has been resting on.
+    adoptSettledNativePlacement();
 
     // Remember the user's placement only when the pet stood on the display
     // going away. lastPlacement must be read before the write below, which
