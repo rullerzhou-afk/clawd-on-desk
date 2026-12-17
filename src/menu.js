@@ -389,6 +389,16 @@ module.exports = function initMenu(ctx) {
       { label: t("quit"), click: () => requestAppQuit() },
     ];
 
+    if (ctx.companions) {
+      const { enabled, pets } = ctx.companions.snapshot();
+      const submenu = enabled ? pets.map(pet => ({
+        label: isMac ? pet.name : pet.name.replace(/&/g, "&&"), type: "checkbox", checked: pet.visible,
+        click: item => ctx.companions.action({ op: "visibility", id: pet.id, visible: item.checked }),
+      })) : [];
+      if (submenu.length) submenu.push({ type: "separator" });
+      submenu.push({ label: t("companionsManage"), click: () => ctx.openSettingsWindow({ tab: "companions" }) });
+      appGroup.push({ label: t("companionsTitle"), submenu });
+    }
     const items = joinGroups([stateGroup, noiseGroup, workGroup, systemGroup, appGroup, quitGroup]);
     ctx.tray.setContextMenu(Menu.buildFromTemplate(items));
   }
@@ -454,8 +464,9 @@ module.exports = function initMenu(ctx) {
   // A menu opened before the owner window has focus closes within milliseconds
   // under XWayland, so every other right-click looked like nothing happened.
   // Wait for the focus just requested; the timeout keeps the menu working if
-  // it never arrives.
-  function whenOwnerFocused(owner, open) {
+  // it never arrives. Giving up is reported to the caller, which is waiting
+  // for the menu to close.
+  function whenOwnerFocused(owner, open, onGiveUp) {
     if (!isLinux || typeof owner.isFocused !== "function" || owner.isFocused()) {
       open();
       return;
@@ -468,6 +479,7 @@ module.exports = function initMenu(ctx) {
       owner.removeListener("focus", settle);
       if (owner.isDestroyed() || ctx.isQuitting) {
         ctx.menuOpen = false;
+        if (onGiveUp) onGiveUp();
         return;
       }
       open();
@@ -499,11 +511,15 @@ module.exports = function initMenu(ctx) {
     }, MENU_OWNER_HIDE_DELAY_MS);
   }
 
-  function popupMenuAt(menu) {
-    if (ctx.menuOpen) return;
+  // Opens a menu from the focusable owner window: the owner is moved to the cursor, shown and
+  // focused, and put away again once the menu closes. onClosed runs after that; onGivenUp runs
+  // instead when opening is given up while waiting for focus. Returns whether the menu was
+  // handed over.
+  function openMenuFromOwner(menu, { onClosed, onGivenUp }) {
+    if (ctx.menuOpen) return false;
     cancelOwnerHide();
     const owner = ensureContextMenuOwner();
-    if (!owner) return;
+    if (!owner) return false;
 
     const cursor = screen.getCursorScreenPoint();
     owner.setBounds({ x: cursor.x, y: cursor.y, width: 1, height: 1 });
@@ -517,6 +533,23 @@ module.exports = function initMenu(ctx) {
       callback: () => {
         ctx.menuOpen = false;
         if (owner && !owner.isDestroyed()) hideOwnerAfterMenu(owner);
+        onClosed();
+      },
+    }), onGivenUp);
+    return true;
+  }
+
+  // Opens a menu from the owner window and nothing else: the main pet window is not raised
+  // and no drag lock is released. onClose runs once the menu is closed or given up.
+  function popupMenuFromOwner(menu, onClose) {
+    return openMenuFromOwner(menu, { onClosed: onClose, onGivenUp: onClose });
+  }
+
+  // The main pet's menu. Its close work restores the main pet; when opening is given up the
+  // menu never showed, so there is nothing to restore.
+  function popupMenuAt(menu) {
+    openMenuFromOwner(menu, {
+      onClosed: () => {
         // #1260 backstop: the normal renderer path ends any active drag
         // before asking for this menu, so a lock still held at close time
         // was stranded by the menu's modal loop swallowing the closing
@@ -547,7 +580,7 @@ module.exports = function initMenu(ctx) {
           }
         }
       },
-    }));
+    });
   }
 
   function buildDisplaySubmenu(displays = screen.getAllDisplays()) {
@@ -741,6 +774,7 @@ module.exports = function initMenu(ctx) {
     applyDockVisibility,
     ensureContextMenuOwner,
     popupMenuAt,
+    popupMenuFromOwner,
     showPetContextMenu,
     resizeWindow,
     requestAppQuit,

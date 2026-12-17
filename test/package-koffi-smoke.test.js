@@ -53,7 +53,7 @@ test("Windows extended-length dlopen paths compare inside normal resources paths
   assert.equal(isInside(resources, "\\\\?\\D:\\outside\\koffi.node"), false);
 });
 
-test("stable native call proves Koffi 2.16.3 works on the current Windows host", { skip: process.platform !== "win32" }, () => {
+test("stable native call proves the pinned Koffi works on the current Windows host", { skip: process.platform !== "win32" }, () => {
   const koffi = require("koffi");
   const result = callStableNativeFunction(koffi, "win32");
   assert.equal(result.symbol, "GetCurrentProcessId");

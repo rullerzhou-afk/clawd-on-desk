@@ -3,6 +3,7 @@
 const {
   applyStationaryCollectionBehavior: defaultApplyStationaryCollectionBehavior,
   deDelegateWindowFromStationarySpace: defaultDeDelegateWindowFromStationarySpace,
+  COMPANION_STATIONARY_LEVEL,
 } = require("./mac-window");
 const { animateWindowOpacity } = require("./window-opacity-transition");
 
@@ -100,6 +101,11 @@ function createTopmostRuntime(options = {}) {
   // of merely fading. Restore is applyStationaryCollectionBehavior (idempotent).
   const deDelegateWindowFromStationarySpace = options.deDelegateWindowFromStationarySpace
     || defaultDeDelegateWindowFromStationarySpace;
+  // Companion pets that are shown and not destroyed yet, each as
+  // { win, getBodyRect, setDodgeFallback }. They get the same private Space
+  // as the main pet and step back for text-input bubbles the same way, but
+  // keep their own state so the main pet's dodge stays paired.
+  const getCompanionPetWindows = options.getCompanionPetWindows || (() => []);
   const keepOutOfTaskbar = options.keepOutOfTaskbar || (() => {});
   // #1275: master always-on-top preference for the pet body (render + hit
   // windows). When false, every path that would put the pet back into the
@@ -192,6 +198,10 @@ function createTopmostRuntime(options = {}) {
   // applyHitInputState() is now the single writer with the single cache, so
   // there is nothing left for a second cache to disagree with.
   let imeEditingFadeCancel = null;
+  // Per companion window: { fallback } while it is stepped back behind a
+  // text-input bubble. A WeakMap lets destroyed windows go without cleanup;
+  // readers still check that the window is alive.
+  const companionDodges = new WeakMap();
 
   // #1275: demote the pet body to the normal window band. Render first, hit
   // second — later demotions insert at the top of the normal band, so the hit
@@ -282,13 +292,35 @@ function createTopmostRuntime(options = {}) {
     if (isLiveWindow(hitWin)) applyStationaryCollectionBehavior(hitWin);
   }
 
+  function applyElectronCrossSpace(win) {
+    const options = { visibleOnFullScreen: true };
+    if (!getShowDock()) options.skipTransformProcessType = true;
+    win.setVisibleOnAllWorkspaces(true, options);
+  }
+
+  // Topmost, then the native private Space at the given level; Electron's own
+  // cross-Space visibility stands in when the native path is unavailable.
+  function applyStationaryTopmost(win, level) {
+    win.setAlwaysOnTop(true, MAC_TOPMOST_LEVEL);
+    // Text-input bubbles stay cross-space visible via Electron only — the
+    // native stationary path (applyStationaryCollectionBehavior) delegates the
+    // window into a SkyLight private space that occludes the OS IME candidate
+    // window, so it's skipped here (permission.js __clawdMacTextInputBubble).
+    if (win.__clawdMacTextInputBubble) {
+      applyElectronCrossSpace(win);
+      return;
+    }
+    if (!applyStationaryCollectionBehavior(win, level)) {
+      applyElectronCrossSpace(win);
+      // First try the native flicker-free path. If Electron's fallback is
+      // needed, retry native behavior because Electron can reset collection
+      // behavior while changing cross-space visibility.
+      applyStationaryCollectionBehavior(win, level);
+    }
+  }
+
   function reapplyMacVisibility() {
     if (!isMac) return;
-    const applyElectronCrossSpace = (win) => {
-      const options = { visibleOnFullScreen: true };
-      if (!getShowDock()) options.skipTransformProcessType = true;
-      win.setVisibleOnAllWorkspaces(true, options);
-    };
     const apply = (win) => {
       if (!isLiveWindow(win)) return;
       const deferUntil = Number(win.__clawdMacDeferredVisibilityUntil) || 0;
@@ -324,24 +356,17 @@ function createTopmostRuntime(options = {}) {
         deDelegateWindowFromStationarySpace(win, 0);
         return;
       }
-      win.setAlwaysOnTop(true, MAC_TOPMOST_LEVEL);
-      // Text-input bubbles stay cross-space visible via Electron only — the
-      // native stationary path (applyStationaryCollectionBehavior) delegates the
-      // window into a SkyLight private space that occludes the OS IME candidate
-      // window, so it's skipped here (permission.js __clawdMacTextInputBubble).
-      if (win.__clawdMacTextInputBubble) {
-        applyElectronCrossSpace(win);
-        return;
-      }
-      if (!applyStationaryCollectionBehavior(win)) {
-        applyElectronCrossSpace(win);
-        // First try the native flicker-free path. If Electron's fallback is
-        // needed, retry native behavior because Electron can reset collection
-        // behavior while changing cross-space visibility.
-        applyStationaryCollectionBehavior(win);
-      }
+      applyStationaryTopmost(win);
     };
 
+    // Companion pets are written first, the main pet and the panels after them:
+    // whatever the order inside one level or Space, the main pet and the panels
+    // are the later writes.
+    const companions = getCompanionPetWindows() || [];
+    if (companions.length) {
+      const bubbleRects = visibleTextInputBubbleRects();
+      for (const companion of companions) applyCompanion(companion, bubbleRects);
+    }
     apply(getWin());
     apply(getHitWin());
     for (const bubble of getPermissionPresentationWindows()) {
@@ -352,6 +377,28 @@ function createTopmostRuntime(options = {}) {
     apply(getQuotaRingWindow());
     apply(getContextMenuOwner());
     syncImeEditingPetDodge();
+  }
+
+  // Bounds of every text-input bubble that is on screen right now. A bubble
+  // whose state cannot be read is skipped: this runs before the main pet is
+  // written, and one bad bubble must not cut the whole replay short.
+  function visibleTextInputBubbleRects() {
+    const rects = [];
+    for (const perm of getPendingPermissions() || []) {
+      let bubbleRect = null;
+      try {
+        const bubble = perm && perm.bubble;
+        if (
+          !isLiveWindow(bubble)
+          || !bubble.__clawdMacTextInputBubble
+          || (typeof bubble.isVisible === "function" && !bubble.isVisible())
+        ) continue;
+        if (typeof bubble.getBounds !== "function") continue;
+        bubbleRect = bubble.getBounds();
+      } catch { bubbleRect = null; }
+      if (bubbleRect) rects.push(bubbleRect);
+    }
+    return rects;
   }
 
   // #640 Phase 2: the dodge triggers on the pet OVERLAPPING a text-input bubble
@@ -367,27 +414,93 @@ function createTopmostRuntime(options = {}) {
   // bubbles too.) Permission (options-only) bubbles get the same private-space
   // treatment as the pet, so they coexist in one level band and are unaffected.
   function petOverlapsTextInputBubble() {
+    const bubbleRects = visibleTextInputBubbleRects();
+    if (!bubbleRects.length) return false;
+    const petBounds = getPetWindowBounds();
     let petRect = null;
-    let petRectComputed = false;
-    for (const perm of getPendingPermissions() || []) {
-      const bubble = perm && perm.bubble;
-      if (
-        !isLiveWindow(bubble)
-        || !bubble.__clawdMacTextInputBubble
-        || (typeof bubble.isVisible === "function" && !bubble.isVisible())
-      ) continue;
-      if (typeof bubble.getBounds !== "function") continue;
-      if (!petRectComputed) {
-        const petBounds = getPetWindowBounds();
-        try { petRect = getHitRectScreen(petBounds); } catch { petRect = null; }
-        if (!petRect) petRect = petBounds;
-        petRectComputed = true;
+    try { petRect = getHitRectScreen(petBounds); } catch { petRect = null; }
+    if (!petRect) petRect = petBounds;
+    return bubbleRects.some((bubbleRect) => rectsIntersect(petRect, bubbleRect));
+  }
+
+  // A companion overlaps when its body rectangle meets any visible text-input
+  // bubble. Without a visual yet there is no body to compare, so it counts as
+  // not overlapping.
+  function companionOverlapsBubbles(companion, bubbleRects) {
+    if (!bubbleRects.length) return false;
+    let bodyRect = null;
+    try { bodyRect = companion.getBodyRect(); } catch { bodyRect = null; }
+    return !!bodyRect && bubbleRects.some((bubbleRect) => rectsIntersect(bodyRect, bubbleRect));
+  }
+
+  function clearCompanionDodge(companion) {
+    const dodge = companionDodges.get(companion.win);
+    if (!dodge) return;
+    // The record stays until the fade is really off, so a failed call is retried.
+    if (dodge.fallback) companion.setDodgeFallback(false);
+    companionDodges.delete(companion.win);
+  }
+
+  // Writes one companion's window to the state its current overlap calls for,
+  // so a replay never lifts a dodging companion before lowering it again.
+  function applyCompanion(companion, bubbleRects) {
+    try {
+      const win = companion && companion.win;
+      if (!isLiveWindow(win)) return;
+      if (!getAlwaysOnTop()) {
+        clearCompanionDodge(companion);
+        win.setAlwaysOnTop(false);
+        win.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true });
+        return;
       }
-      let bubbleRect = null;
-      try { bubbleRect = bubble.getBounds(); } catch { bubbleRect = null; }
-      if (rectsIntersect(petRect, bubbleRect)) return true;
+      const dodge = companionDodges.get(win);
+      if (companionOverlapsBubbles(companion, bubbleRects)) {
+        // The window stays in the private Space: pin it to its own level again
+        // instead of de-delegating a second time.
+        if (dodge && dodge.fallback) {
+          applyStationaryTopmost(win, COMPANION_STATIONARY_LEVEL);
+          return;
+        }
+        // A failed de-delegation leaves the window in the private Space, where
+        // its level alone cannot put it behind the bubble: fade and let clicks
+        // through instead, the same fallback the main pet uses.
+        const fallback = !deDelegateWindowFromStationarySpace(win, 0);
+        if (fallback) companion.setDodgeFallback(true);
+        // Recorded before the level is pinned below, so the fade is still
+        // withdrawn later even if pinning fails.
+        companionDodges.set(win, { fallback });
+        // A failed transaction restores level 1500, level with the main pet,
+        // so the window is pinned to its own level again while it stays behind.
+        if (fallback) applyStationaryTopmost(win, COMPANION_STATIONARY_LEVEL);
+        return;
+      }
+      if (dodge) clearCompanionDodge(companion);
+      applyStationaryTopmost(win, COMPANION_STATIONARY_LEVEL);
+    } catch (err) {
+      console.warn("Clawd: could not update a companion pet's window level:", err.message);
     }
-    return false;
+  }
+
+  // Companion pets only, for a change in their position, size or body: each
+  // one is rewritten only when its overlap state changed.
+  function syncCompanionDodges() {
+    if (!isMac) return;
+    const companions = (getCompanionPetWindows() || []).filter((companion) => isLiveWindow(companion && companion.win));
+    const bubbleRects = visibleTextInputBubbleRects();
+    if (!bubbleRects.length && !companions.some((companion) => companionDodges.has(companion.win))) return;
+    for (const companion of companions) {
+      const overlaps = getAlwaysOnTop() && companionOverlapsBubbles(companion, bubbleRects);
+      if (overlaps === companionDodges.has(companion.win)) continue;
+      applyCompanion(companion, bubbleRects);
+    }
+  }
+
+  // A companion that was just shown gets its level right away instead of
+  // waiting for the next full replay.
+  function refreshCompanionPet(win) {
+    if (!isMac) return;
+    const companion = (getCompanionPetWindows() || []).find((item) => item && item.win === win);
+    if (companion) applyCompanion(companion, visibleTextInputBubbleRects());
   }
 
   function fadePetWindow(targetOpacity) {
@@ -432,6 +545,9 @@ function createTopmostRuntime(options = {}) {
     // #1275: the Mac launch value is fixed; a non-topmost pet never needs
     // a dodge whose restore would delegate it back above ordinary windows.
     if (!getAlwaysOnTop()) return;
+    // Companion pets step back on their own here, before the drag lock below:
+    // a bubble can appear or move under one while the main pet is dragged.
+    syncCompanionDodges();
     const overlap = petOverlapsTextInputBubble();
     if (overlap !== imeEditingPetDodge) {
       imeEditingPetDodge = overlap;
@@ -917,6 +1033,8 @@ function createTopmostRuntime(options = {}) {
     raisePetWindows,
     reapplyMacVisibility,
     syncImeEditingPetDodge,
+    syncCompanionDodges,
+    refreshCompanionPet,
     getPetTargetOpacity,
     isNearWorkAreaEdge,
     scheduleHwndRecovery,

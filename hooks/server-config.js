@@ -52,6 +52,12 @@ function defaultRuntimeConfigPath(options = {}) {
   return path.join(homeDir, ".clawd", "runtime.json");
 }
 
+function windowsUpdateMarkerPath(installDir, options = {}) {
+  const root = path.win32.resolve(installDir).toLowerCase();
+  const key = require("crypto").createHash("sha256").update(root).digest("hex");
+  return path.join(options.homeDir || os.homedir(), ".clawd", "windows-update-" + key);
+}
+
 function defaultCodexAutoStartGatePath(options = {}) {
   const homeDir = typeof options.homeDir === "string" ? options.homeDir : os.homedir();
   return path.join(homeDir, ".clawd", CODEX_AUTO_START_GATE_FILENAME);
@@ -1449,6 +1455,7 @@ module.exports = {
   buildWindowsProcessChainHeaders,
   clearRuntimeConfig,
   defaultCodexAutoStartGatePath,
+  windowsUpdateMarkerPath,
   defaultRuntimeConfigPath,
   isManagedPermissionUrl,
   isRemoteHookMode,
