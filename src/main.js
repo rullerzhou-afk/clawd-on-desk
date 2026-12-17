@@ -70,6 +70,22 @@ if (_xwaylandRelaunch) {
   console.error("Clawd: XWayland relaunch failed; continuing under native Wayland (issue #441).");
 }
 
+const {
+  buildRelaunchOptions,
+  maybeSkipNonInteractiveAutoStart,
+  stripAutoStartArgFromArgv,
+} = require("./win-auto-start-desktop-guard");
+const _startupGuard = maybeSkipNonInteractiveAutoStart({
+  app,
+  argv: process.argv,
+  platform: process.platform,
+});
+if (_startupGuard.shouldSkip) {
+  return;
+}
+const _launchedByAutoStart = _startupGuard.launchedByAutoStart;
+if (_launchedByAutoStart) stripAutoStartArgFromArgv(process.argv);
+
 const { clampTextScale, scaleWidth, scaleHeight, resolveTextScaleForKey } = require("./text-scale");
 const { estimateHostBootTimeMs } = require("./host-boot-time");
 const path = require("path");
@@ -510,7 +526,7 @@ function _restartClawdNow() {
   // renderer before the main process starts closing windows.
   setImmediate(() => {
     isQuitting = true;
-    app.relaunch();
+    app.relaunch(buildRelaunchOptions(process.argv));
     app.quit();
   });
 }
@@ -6602,7 +6618,9 @@ app.on("open-url", (event, url) => {
   codexPetMain.enqueueImportUrl(url);
 });
 
-const gotTheLock = app.requestSingleInstanceLock();
+const gotTheLock = _launchedByAutoStart
+  ? app.requestSingleInstanceLock({ autoStart: true })
+  : app.requestSingleInstanceLock();
 if (!gotTheLock) {
   if (process.argv.includes(REGISTER_PROTOCOL_DEV_ARG)) {
     const protocolRegistered = codexPetMain.registerProtocolClient();
@@ -6623,24 +6641,26 @@ if (!gotTheLock) {
     || _initialPrefsLoad.codexAutoStartAuthoritative === false
   ) ? null : _initialPrefsLoad.snapshot;
   _syncCodexAutoStartGate(startupGateSnapshot, "startup");
-  app.on("second-instance", (_event, commandLine) => {
-    if (petWindowRuntime.isPetEffectivelyHidden()) {
-      meetingMode.noteUserOverride("pet-shown");
-      prepManualPetVisibility();
-      petWindowRuntime.setPetHidden(false);
-    } else {
-      if (win && !win.isDestroyed()) {
-        win.showInactive();
-        keepOutOfTaskbar(win);
+  app.on("second-instance", (_event, commandLine, _workingDirectory, additionalData) => {
+    if (!additionalData || additionalData.autoStart !== true) {
+      if (petWindowRuntime.isPetEffectivelyHidden()) {
+        meetingMode.noteUserOverride("pet-shown");
+        prepManualPetVisibility();
+        petWindowRuntime.setPetHidden(false);
+      } else {
+        if (win && !win.isDestroyed()) {
+          win.showInactive();
+          keepOutOfTaskbar(win);
+        }
+        if (hitWin && !hitWin.isDestroyed()) {
+          hitWin.showInactive();
+          keepOutOfTaskbar(hitWin);
+        }
+        // #525: relaunching while the pet is nominally visible is a "where is my
+        // pet?" signal — showInactive() alone cannot clear a DWM cloak, so run
+        // the cloak recovery path too.
+        petWindowRuntime.recoverIfCloaked();
       }
-      if (hitWin && !hitWin.isDestroyed()) {
-        hitWin.showInactive();
-        keepOutOfTaskbar(hitWin);
-      }
-      // #525: relaunching while the pet is nominally visible is a "where is my
-      // pet?" signal — showInactive() alone cannot clear a DWM cloak, so run
-      // the cloak recovery path too.
-      petWindowRuntime.recoverIfCloaked();
     }
     if (shouldOpenSettingsWindowFromArgv(commandLine)) {
       settingsWindowRuntime.openWhenReady();

@@ -13,6 +13,8 @@ const {
 } = require("./server-config");
 const { buildElectronLaunchConfig } = require("./shared-process");
 
+const AUTO_START_ARG = "--clawd-auto-start";
+const AUTO_START_NON_INTERACTIVE_DESKTOP_EXIT_CODE = 78;
 const INITIAL_DISCOVER_TIMEOUT_MS = 300;
 const STARTUP_READY_TIMEOUT_MS = 6000;
 const STARTUP_DISCOVER_TIMEOUT_MS = 100;
@@ -21,6 +23,7 @@ const STARTUP_POLL_INTERVAL_MS = 100;
 function waitForClawdPort(options, callback) {
   const discover = options.discoverClawdPort || discoverClawdPort;
   const setTimeoutFn = options.setTimeout || setTimeout;
+  const clearTimeoutFn = options.clearTimeout || clearTimeout;
   const nowFn = options.now || Date.now;
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : STARTUP_READY_TIMEOUT_MS;
   const discoverTimeoutMs = Number.isFinite(options.discoverTimeoutMs)
@@ -28,14 +31,46 @@ function waitForClawdPort(options, callback) {
     : STARTUP_DISCOVER_TIMEOUT_MS;
   const intervalMs = Number.isFinite(options.intervalMs) ? options.intervalMs : STARTUP_POLL_INTERVAL_MS;
   const deadline = nowFn() + Math.max(0, timeoutMs);
+  const child = options.child;
+  let pollTimer = null;
+  let finished = false;
+
+  function removeExitListener() {
+    if (!child) return;
+    if (typeof child.removeListener === "function") {
+      child.removeListener("exit", onChildExit);
+    } else if (typeof child.off === "function") {
+      child.off("exit", onChildExit);
+    }
+  }
+
+  function finish(port) {
+    if (finished) return;
+    finished = true;
+    if (pollTimer !== null) {
+      clearTimeoutFn(pollTimer);
+      pollTimer = null;
+    }
+    removeExitListener();
+    callback(port);
+  }
+
+  function onChildExit(code) {
+    if (code === AUTO_START_NON_INTERACTIVE_DESKTOP_EXIT_CODE) finish(null);
+  }
+
+  if (child && typeof child.once === "function") child.once("exit", onChildExit);
 
   function probe() {
+    pollTimer = null;
+    if (finished) return;
     discover({ timeoutMs: discoverTimeoutMs }, (port) => {
+      if (finished) return;
       if (port || nowFn() >= deadline) {
-        callback(port || null);
+        finish(port || null);
         return;
       }
-      setTimeoutFn(probe, intervalMs);
+      pollTimer = setTimeoutFn(probe, intervalMs);
     });
   }
 
@@ -174,10 +209,12 @@ function main(deps = {}) {
       exit(0);
       return;
     }
-    launch();
+    const child = launch();
     waitForClawdPort({
+      child,
       discoverClawdPort: discover,
       setTimeout: deps.setTimeout,
+      clearTimeout: deps.clearTimeout,
       now: deps.now,
       timeoutMs: deps.startupReadyTimeoutMs,
       discoverTimeoutMs: deps.startupDiscoverTimeoutMs,
@@ -207,7 +244,7 @@ function launchApp(options = {}) {
     process.stderr.write(
       "clawd auto-start: AppImage marker is missing or invalid; refusing to launch from a materialized hook directory\n"
     );
-    return;
+    return null;
   }
   const isPackaged = hooksDir.includes("app.asar") || !!appImage || materializedAppImageDir;
 
@@ -216,12 +253,12 @@ function launchApp(options = {}) {
       if (isWin) {
         // __dirname: <install>/resources/app.asar.unpacked/hooks
         // exe:       <install>/Clawd on Desk.exe
-        const installDir = path.resolve(hooksDir, "..", "..", "..");
-        const exe = path.join(installDir, "Clawd on Desk.exe");
-        spawnDetached(
+        const installDir = path.win32.resolve(hooksDir, "..", "..", "..");
+        const exe = path.win32.join(installDir, "Clawd on Desk.exe");
+        return spawnDetached(
           spawnProcess,
           exe,
-          [],
+          [AUTO_START_ARG],
           { detached: true, stdio: "ignore" },
           onSpawnError
         );
@@ -236,7 +273,7 @@ function launchApp(options = {}) {
         // process without bringing an unpacked or unregistered bundle to a
         // ready state, which drops the cold SessionStart during packaged
         // smoke testing.
-        spawnDetached(
+        return spawnDetached(
           spawnProcess,
           executable,
           [],
@@ -250,7 +287,7 @@ function launchApp(options = {}) {
         //   __dirname: <install>/resources/app.asar.unpacked/hooks
         //   install:   3 levels up
         if (appImage) {
-          spawnDetached(
+          return spawnDetached(
             spawnProcess,
             appImage,
             [],
@@ -260,7 +297,7 @@ function launchApp(options = {}) {
         } else {
           const installDir = path.posix.resolve(hooksDir, "..", "..", "..");
           const exe = path.posix.join(installDir, "clawd-on-desk");
-          spawnDetached(
+          return spawnDetached(
             spawnProcess,
             exe,
             [],
@@ -274,8 +311,11 @@ function launchApp(options = {}) {
       // flash a console through the cmd/npm/launch.js process chain.
       const projectDir = path.resolve(hooksDir, "..");
       const electron = options.electron || require("electron");
-      const launchConfig = buildElectronLaunchConfig(projectDir);
-      spawnDetached(
+      const launchConfig = buildElectronLaunchConfig(projectDir, {
+        platform,
+        forwardedArgs: isWin ? [AUTO_START_ARG] : [],
+      });
+      return spawnDetached(
         spawnProcess,
         electron,
         launchConfig.args,
@@ -292,11 +332,14 @@ function launchApp(options = {}) {
   } catch (err) {
     process.stderr.write(`clawd auto-start: ${err.message}\n`);
   }
+  return null;
 }
 
 if (require.main === module) main();
 
 module.exports = {
+  AUTO_START_ARG,
+  AUTO_START_NON_INTERACTIVE_DESKTOP_EXIT_CODE,
   INITIAL_DISCOVER_TIMEOUT_MS,
   STARTUP_READY_TIMEOUT_MS,
   STARTUP_DISCOVER_TIMEOUT_MS,

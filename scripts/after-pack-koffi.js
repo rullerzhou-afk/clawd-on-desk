@@ -8,8 +8,6 @@ const { resolveReleaseTarget } = require("../src/native-package-target");
 const { KOFFI_VERSION, KOFFI_TRIPLETS } = require("../src/koffi-package-contract");
 const { parseNativeFile, toPosix } = require("./audit-packaged-native");
 
-const KOFFI_2163_TRIPLETS = KOFFI_TRIPLETS;
-
 function isInside(parent, candidate) {
   const relative = path.relative(path.resolve(parent), path.resolve(candidate));
   return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
@@ -127,10 +125,10 @@ function pruneKoffiNative({ appOutDir, targetId, outputPath = "", asarModule = a
     throw new Error(`Koffi native root contains a non-directory or link: ${nativeRoot}`);
   }
   const actualTriplets = rootEntries.map((entry) => entry.name).sort();
-  const expectedTriplets = Array.from(KOFFI_2163_TRIPLETS).sort();
+  const expectedTriplets = Array.from(KOFFI_TRIPLETS).sort();
   if (JSON.stringify(actualTriplets) !== JSON.stringify(expectedTriplets)) {
     throw new Error(
-      `Unexpected Koffi 2.16.3 triplet layout. Expected ${KOFFI_2163_TRIPLETS.join(", ")}; ` +
+      `Unexpected Koffi ${KOFFI_VERSION} triplet layout. Expected ${KOFFI_TRIPLETS.join(", ")}; ` +
       `found ${actualTriplets.join(", ")}`
     );
   }
@@ -253,7 +251,6 @@ async function afterPack(context) {
 }
 
 module.exports = afterPack;
-module.exports.KOFFI_2163_TRIPLETS = KOFFI_2163_TRIPLETS;
 module.exports.isInside = isInside;
 module.exports.locateAppRoot = locateAppRoot;
 module.exports.locateResourcesRoot = locateResourcesRoot;
