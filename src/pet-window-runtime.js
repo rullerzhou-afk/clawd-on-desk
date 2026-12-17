@@ -1356,7 +1356,8 @@ function createPetWindowRuntime(options = {}) {
   //    caller clamped Y first), refuse to forward it to the renderer and log
   //    once instead of reopening the Y layout hot path.
   //  - adoptNative: runReconcile()'s rebase — the write follows a native
-  //    position the system chose, so it must not become lastPlacement.
+  //    position the system chose, so it only becomes lastPlacement once it
+  //    has settled (see adoptSettledNativePlacement).
   function applyPetWindowBounds(next, opts = {}) {
     const win = getRenderWindow();
     if (!isLiveWindow(win) || !next) return null;

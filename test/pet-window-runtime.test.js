@@ -563,6 +563,16 @@ describe("display reconnect placement (#118)", () => {
     assert.equal(flushes(h), 0);
   });
 
+  it("drops a native move the user replaced with their own placement", () => {
+    const h = setupMac(onLaptop);
+    rebaseToNative(h, onExternal);
+    h.runtime.applyPetWindowBounds(onLaptop, { manualPlacement: true });
+    h.clock.advance(2001);
+    h.setOnline(laptopAlone);
+    assert.equal(h.runtime.handleDisplayRemoved(external), true);
+    assert.deepEqual(h.runtime.getPetWindowBounds(), onLaptopAlone);
+  });
+
   it("does not remember a removal of a display the pet was not on", () => {
     const start = { x: 3840, y: 467, width: 100, height: 100 };
     const h = setupMac(start);
