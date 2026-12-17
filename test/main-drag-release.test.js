@@ -662,6 +662,19 @@ test("main gives the interaction IPC the real drag lock for the late-resume guar
   );
 });
 
+test("main marks the interaction IPC's bounds writes as manual placements", () => {
+  // A gesture finished on the user's behalf (watchdog, hit-window crash) ends
+  // with this write; without the flag it could not cancel a pending display restore.
+  const main = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
+  const start = main.indexOf("registerPetInteractionIpc({");
+  assert.ok(start >= 0, "missing pet interaction IPC registration");
+  const options = main.slice(start, main.indexOf("\n  });", start));
+  assert.ok(
+    options.includes("applyPetWindowBounds: (bounds) => applyPetWindowBounds(bounds, { manualPlacement: true }),"),
+    "the drag-end write must be a manual placement",
+  );
+});
+
 test("a released-pose fallback is requested only while the released drag pose is still main's latest intent", () => {
   // The renderer sends the fallback when it swaps on its own. A newer intent
   // that reached main first would be superseded by it, so refuse then.
