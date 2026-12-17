@@ -2,6 +2,19 @@
 !include "getProcessInfo.nsh"
 Var pid
 
+!ifndef BUILD_UNINSTALLER
+!macro customHeader
+  !include "installer-diagnostics.nsh"
+!macroend
+!endif
+
+!macro CLAWD_INSTALL_LOG LINE
+  !ifndef BUILD_UNINSTALLER
+    Push "${LINE}"
+    Call ClawdInstallLog
+  !endif
+!macroend
+
 ; PowerShell 5.1 leaves .Count empty for one CimInstance, missing the last Clawd process (#882, electron-builder#10454).
 ; These macros match electron-builder 26.15.7 line for line except for @(...) and the CLAWD_FIND_PROCESS name.
 ; Resync with the template when upgrading electron-builder; remove this override once upstream fixes the count.
@@ -38,6 +51,7 @@ Var pid
         Goto doStopProcess
       ${endIf}
       MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(appRunning)" /SD IDOK IDOK doStopProcess
+      !insertmacro CLAWD_INSTALL_LOG "stage=close-app result=declined"
       Quit
 
       doStopProcess:
@@ -73,6 +87,7 @@ Var pid
         # App likely running with elevated permissions.
         # Ask user to close it manually
         ${if} $R1 > 1
+          !insertmacro CLAWD_INSTALL_LOG "stage=close-app attempt=$R1 result=still-running"
           MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY loop
           Quit
         ${else}
@@ -149,6 +164,7 @@ Var pid
     Goto clawd_old_install_removable_done
 
   clawd_old_install_removable_denied:
+    !insertmacro CLAWD_INSTALL_LOG "stage=old-install-access result=access-denied"
     ${if} $LANGUAGE == 2052
       StrCpy $0 "无法更新 Clawd on Desk：当前 Windows 账户没有权限修改这个文件夹里的文件：$\r$\n$\r$\n$1$\r$\n$\r$\n可以给当前账户这个文件夹（含子文件夹）的“修改”权限，然后点“重试”；或者点“取消”，再以管理员身份运行安装程序。"
     ${elseif} $LANGUAGE == 1028
@@ -214,6 +230,12 @@ Var pid
 !macroend
 
 !macro customInstall
+  !ifndef CLAWD_INSTALL_UTIL_WIRED
+    !error "Missing old-uninstaller diagnostics"
+  !endif
+  !ifndef CLAWD_EXTRACT_PACKAGE_WIRED
+    !error "Missing package-copy diagnostics"
+  !endif
   SetOutPath "$INSTDIR"
   File "/oname=$INSTDIR\uninstall-claude-hooks.ps1" "${BUILD_RESOURCES_DIR}\uninstall-claude-hooks.ps1"
   FileOpen $0 "$INSTDIR\.clawd-install-user-home" w

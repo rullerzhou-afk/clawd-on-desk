@@ -350,6 +350,9 @@ function runMainTickOnce() {
     // Skip expensive native IPC calls (getCursorScreenPoint, getBounds) when
     // cursor tracking is not needed — saves ~20 calls/sec to the OS layer.
     const needsCursorPoll = idleNow || miniIdleNow || ctx.miniMode || roamNow;
+    if (ctx.dragLocked && typeof ctx.tickDragWatchdog === "function") {
+      ctx.tickDragWatchdog();
+    }
     if (!needsCursorPoll) return nextDelay();
 
     const cursor = screen.getCursorScreenPoint();

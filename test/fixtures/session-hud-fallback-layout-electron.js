@@ -100,6 +100,10 @@ async function main() {
           ].map((status) => ({ hudShowStateLabels: true, hudShowElapsed: false,
             hudShowContextUsage: true, fixtureUnfocusable: true, fixtureFullContext: true, ...status })),
           ...(scale === 1.6 ? [
+            ...["text", "dot-text"].map(hudStateLabelStyle => ({
+              hudShowStateLabels: true, hudStateLabelStyle, hudShowElapsed: false, hudShowContextUsage: true,
+              fixtureDone: true, fixtureUnfocusable: true, fixtureFullContext: true,
+            })),
             { hudShowStateLabels: true, hudShowElapsed: true, hudShowContextUsage: true, fixtureDone: true },
             { hudShowStateLabels: true, hudShowElapsed: true, hudShowContextUsage: true, fixtureUnfocusable: true },
             { hudShowStateLabels: true, hudShowElapsed: false, hudShowContextUsage: true, fixtureDone: true },
@@ -130,6 +134,7 @@ async function main() {
               separatorRange.setStart(tag.firstChild, 1);
               separatorRange.setEnd(tag.firstChild, 2);
               return { title: rect(".title"), tag: rect(".title-fallback-tag"), left: rect(".left"),
+                dot: !!row.querySelector(".dot"), status: row.querySelector(".state-chip")?.textContent,
                 labelGlyphs: labelRange.getBoundingClientRect().toJSON(),
                 labelClipped: label.scrollWidth > label.clientWidth,
                 label: rect(".title-fallback-label"),
@@ -158,6 +163,10 @@ async function main() {
             assert.equal(rows.rows.length, 2);
             assert.equal(new Set(rows.rows.map(row => row.tagText)).size, 2, "same-CWD rows retain distinct tags");
             for (const row of rows.rows) {
+              if (flags.hudStateLabelStyle) {
+                assert.equal(row.dot, flags.hudStateLabelStyle === "dot-text");
+                assert.equal(row.status, i18n[language].sessionBadgeDone);
+              }
               assert.ok(row.tag, "fallback must use a separately protected tag");
               assert.ok(row.tag.right <= row.title.right + 0.5, "tag overflows the clipped title box");
               assert.ok(row.tag.left >= row.title.left - 0.5, "tag starts outside the title box");

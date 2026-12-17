@@ -36,7 +36,19 @@ window.hitAPI.onStateSync((data) => {
 // --- Drag state ---
 let isDragging = false;
 let didDrag = false;
+// Seeded with this document's start time so drag ids stay unique across
+// reloads: the previous document started earlier, so every id it can still
+// issue lies below this seed and its late release cannot match a drag in this
+// document. Only a clock that jumps backwards between two documents can break
+// that ordering, which is why the forced release still compares the full id.
+const timeOrigin = typeof performance !== "undefined" ? performance.timeOrigin : NaN;
+let nextDragId = Math.floor(Number.isFinite(timeOrigin) ? timeOrigin : Date.now());
+let activeDragId = null;
+let activeDragPointerId = null;
+const suppressedClickPointerIds = new Set();
+let suppressLegacyLateClick = false;
 let mouseDownX, mouseDownY;
+let mouseDragPointerId = null;
 let lastDragClientX;
 let dragReactionDirection = null;
 let dragMoveRAF = null;
@@ -85,24 +97,42 @@ function clearQueuedDragMove() {
   dragMoveRAF = null;
 }
 
+function isForeignDragPointer(event) {
+  return isDragging
+    && event != null
+    && event.pointerId != null
+    && activeDragPointerId != null
+    && event.pointerId !== activeDragPointerId;
+}
+
 // --- Pointer handlers ---
 area.addEventListener("pointerdown", (e) => {
   if (e.button === 0) {
+    if (e.isPrimary === false) return;
+    if (isDragging) stopDrag(false);
+    if (e.pointerId != null) suppressedClickPointerIds.delete(e.pointerId);
+    suppressLegacyLateClick = false;
     if (miniMode) { didDrag = false; return; }
     area.setPointerCapture(e.pointerId);
+    mouseDragPointerId = window.hitPlatform?.platform === "win32" && e.pointerType === "mouse"
+      ? e.pointerId : null;
     isDragging = true;
     didDrag = false;
+    const dragId = ++nextDragId;
+    activeDragId = dragId;
+    activeDragPointerId = e.pointerId;
     mouseDownX = e.clientX;
     mouseDownY = e.clientY;
     lastDragClientX = e.clientX;
     dragReactionDirection = null;
-    window.hitAPI.dragLock(true);
+    window.hitAPI.dragLock(true, e.pointerType, dragId);
     area.classList.add("dragging");
   }
 });
 
 document.addEventListener("pointermove", (e) => {
   if (isDragging) {
+    if (isForeignDragPointer(e)) return;
     // A swallowed pointerup (UAC secure desktop, RDP reconnect, fullscreen
     // transition) leaves isDragging and the main-process drag lock stranded
     // while hover moves keep flowing. The first move with no pressed button
@@ -119,6 +149,8 @@ document.addEventListener("pointermove", (e) => {
       const totalDy = e.clientY - mouseDownY;
       if (Math.abs(totalDx) > DRAG_THRESHOLD || Math.abs(totalDy) > DRAG_THRESHOLD) {
         didDrag = true;
+        // A click reaction armed before this drag must not fire into it.
+        resetClickAccumulator();
         startDragReaction(totalDx < 0 ? "left" : (totalDx > 0 ? "right" : null));
       }
     } else {
@@ -133,11 +165,35 @@ document.addEventListener("pointermove", (e) => {
 // Only the pointerup is an intentional release, which may throw the pet when
 // gravity is on; the context menu, lost capture or focus and the other paths
 // here interrupt the drag, and the pet just drops.
-function stopDrag(intentional = false) {
+function stopDrag(intentional = false, release) {
   if (!isDragging) return;
+  const cancelledPointerId = activeDragPointerId;
+  const releasedId = activeDragId;
   clearQueuedDragMove();
   isDragging = false;
-  window.hitAPI.dragLock(false);
+  activeDragId = null;
+  activeDragPointerId = null;
+  if (!intentional) {
+    if (cancelledPointerId != null) {
+      if (suppressedClickPointerIds.size >= 16) {
+        suppressedClickPointerIds.delete(suppressedClickPointerIds.values().next().value);
+      }
+      suppressedClickPointerIds.add(cancelledPointerId);
+    } else {
+      suppressLegacyLateClick = true;
+    }
+  }
+  // The hit window stays fixed during capture. If the drag ends before main
+  // observes any motion, the release still has the displacement in local DIP.
+  const releaseDelta = intentional && didDrag && mouseDragPointerId != null
+    && release?.pointerType === "mouse" && release.pointerId === mouseDragPointerId
+    ? {
+      x: Math.round(release.clientX - mouseDownX),
+      y: Math.round(release.clientY - mouseDownY),
+    }
+    : undefined;
+  window.hitAPI.dragLock(false, undefined, releasedId, releaseDelta);
+  mouseDragPointerId = null;
   area.classList.remove("dragging");
   if (didDrag) {
     window.hitAPI.dragEnd(intentional === true);
@@ -150,9 +206,39 @@ function stopDrag(intentional = false) {
 }
 
 document.addEventListener("pointerup", (e) => {
-  if (e.button !== 0) return;
+  if (e.button !== 0 || e.isPrimary === false) return;
+  if (isForeignDragPointer(e)) {
+    if (e.pointerId != null) suppressedClickPointerIds.delete(e.pointerId);
+    return;
+  }
+  if (!isDragging) {
+    if (e.pointerId != null && suppressedClickPointerIds.has(e.pointerId)) {
+      suppressedClickPointerIds.delete(e.pointerId);
+      return;
+    }
+    if (suppressLegacyLateClick) {
+      suppressLegacyLateClick = false;
+      return;
+    }
+    if (e.pointerId == null && suppressedClickPointerIds.size > 0) {
+      suppressedClickPointerIds.delete(suppressedClickPointerIds.values().next().value);
+      return;
+    }
+  }
+  // A quick drop can arrive without any intervening pointermove. Use the
+  // same per-axis threshold before stopDrag decides whether to send a delta.
+  if (isDragging && !didDrag && mouseDragPointerId != null
+    && e.pointerType === "mouse" && e.pointerId === mouseDragPointerId
+    && Number.isFinite(e.clientX) && Number.isFinite(e.clientY)
+    && (Math.abs(e.clientX - mouseDownX) > DRAG_THRESHOLD
+      || Math.abs(e.clientY - mouseDownY) > DRAG_THRESHOLD)) {
+    didDrag = true;
+    // Same as the pointermove path: a click reaction armed before this
+    // gesture must not fire into what turned out to be a drag.
+    resetClickAccumulator();
+  }
   const wasDrag = didDrag;
-  stopDrag(true);
+  stopDrag(true, e);
   if (wasDrag) return;
 
   // macOS Ctrl-click is the system right-click gesture. Let the OS / our
@@ -175,16 +261,24 @@ document.addEventListener("pointerup", (e) => {
   handleClick(e.clientX);
 });
 
-area.addEventListener("pointercancel", () => stopDrag());
-area.addEventListener("lostpointercapture", () => { if (isDragging) stopDrag(); });
+area.addEventListener("pointercancel", (e) => {
+  if (isForeignDragPointer(e)) return;
+  stopDrag();
+});
+area.addEventListener("lostpointercapture", (e) => {
+  if (isForeignDragPointer(e)) return;
+  if (isDragging) stopDrag();
+});
 window.addEventListener("blur", () => stopDrag());
 
 // Main released the lock because a user-invoked recovery ran (bring to
 // primary display / send to display / hide show). If this renderer is alive
 // and still holding a phantom capture, drop it through the normal stop path
 // so gesture state, drag reaction and the input gate all unwind together.
-window.hitAPI.onForceDragRelease(() => {
-  if (isDragging) stopDrag();
+window.hitAPI.onForceDragRelease((releaseDragId) => {
+  if (!isDragging) return;
+  if (releaseDragId != null && releaseDragId !== activeDragId) return;
+  stopDrag(false);
 });
 
 // --- Click reaction logic (2-click = poke, 4-click = flail) ---
@@ -207,7 +301,12 @@ function resetClickAccumulator() {
 // Fresh-read at reaction timer fire time, NOT closured at click time —
 // state / DND may change inside the 400 ms accumulator window.
 function canPlayReactionNow() {
-  return currentState === "idle" && !dndEnabled && !isReacting;
+  // Of the callers, the click timers are cleared when a drag starts and the
+  // fourth-click flail runs from handleClick after stopDrag, so the drag check
+  // here is for onDropAccepted: a file dropped on the pet mid-drag must not
+  // play the click reaction. A press that has not moved is still a click.
+  const dragging = isDragging && didDrag;
+  return currentState === "idle" && !dndEnabled && !isReacting && !dragging;
 }
 
 function handleClick(clientX) {
@@ -362,6 +461,9 @@ if (!isMac) {
 // strand regardless of what the menu loop swallows.
 document.addEventListener("contextmenu", (e) => {
   e.preventDefault();
+  // A menu breaks the click streak too: on macOS Ctrl+click opens it and the
+  // drag it interrupted swallows the release that would otherwise reset this.
+  resetClickAccumulator();
   if (isDragging) stopDrag();
   window.hitAPI.showContextMenu();
 });

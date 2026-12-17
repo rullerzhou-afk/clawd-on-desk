@@ -41,8 +41,8 @@ it("passes the effective pet size to Settings and notifies after display reflow"
   assert.match(context, /keepSizeAcrossDisplaysCached && isProportionalMode\(\)/);
   const events = section("const reapplyDisplayGeometryAfterMetricsChange = () => {", "// Read primary display safely");
   assert.match(events, /petWindowRuntime\.handleDisplayMetricsChanged\(\);\s*settingsWindowRuntime\.notifySizeContextChanged\(\);/);
-  assert.match(events, /petWindowRuntime\.handleDisplayRemoved\(\);\s*settingsWindowRuntime\.notifySizeContextChanged\(\);/);
-  assert.match(events, /petWindowRuntime\.handleDisplayAdded\(\);\s*settingsWindowRuntime\.notifySizeContextChanged\(\);/);
+  assert.match(events, /petWindowRuntime\.handleDisplayRemoved\(display\);\s*settingsWindowRuntime\.notifySizeContextChanged\(\);/);
+  assert.match(events, /petWindowRuntime\.handleDisplayAdded\(display\);\s*settingsWindowRuntime\.notifySizeContextChanged\(\);/);
 });
 
 it("rebases the size from the current slider context before disabling keep-size", () => {

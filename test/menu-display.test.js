@@ -165,7 +165,10 @@ describe("menu send-to-display", () => {
         sizeWorkArea = workArea;
         return { width: 286, height: 286 };
       },
-      applyPetWindowBounds: (bounds) => { appliedBounds = bounds; },
+      applyPetWindowBounds: (bounds, options) => {
+        assert.strictEqual(options.manualPlacement, true);
+        appliedBounds = bounds;
+      },
       repositionBubbles: () => { repositionCalls += 1; },
       flushRuntimeStateToPrefs: () => { flushCalls += 1; },
     });

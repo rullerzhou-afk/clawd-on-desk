@@ -137,6 +137,12 @@ function showUnreadCompletion(session) {
   return !hasActiveSubagents(session) && !session.pendingAttention && session.badge === "done" && unreadSessions.has(session.id);
 }
 
+function stateLabelStyle() {
+  const style = snapshot.hudStateLabelStyle;
+  if (snapshot.hudShowStateLabels === false || (style !== "text" && style !== "dot-text")) return "classic";
+  return style;
+}
+
 function stateChipInfo(session) {
   if (snapshot.hudShowStateLabels === false) {
     return session && session.startupRecovered
@@ -160,8 +166,9 @@ function stateChipInfo(session) {
     if (session.startupRecovered) return { label: t("sessionRecovered"), cls: "chip-recovered" };
     return { label: t("sessionBadgeRunning"), cls: "chip-working" };
   }
-  if (session.badge === "interrupted") {
-    return { label: t("sessionBadgeInterrupted"), cls: "chip-interrupted" };
+  if (stateLabelStyle() !== "classic") {
+    if (session.badge === "done") return { label: t("sessionBadgeDone"), cls: "chip-done" };
+    if (session.badge === "idle") return { label: t("sessionBadgeIdle"), cls: "chip-idle" };
   }
   return null;
 }
@@ -275,6 +282,13 @@ function openFolderFailureText(result) {
   return t("sessionOpenFolderUnavailable");
 }
 
+function appendStatusDot(left, badge) {
+  if (stateLabelStyle() === "text") return;
+  const dot = document.createElement("span");
+  dot.className = "dot dot-" + badge;
+  left.appendChild(dot);
+}
+
 function createRowForSession(session, now) {
   const row = document.createElement("div");
   row.className = "row";
@@ -288,9 +302,8 @@ function createRowForSession(session, now) {
   const left = document.createElement("div");
   left.className = "left";
 
-  const dot = document.createElement("span");
-  dot.className = `dot dot-${hasActiveSubagents(session) && session.badge !== "interrupted" ? "running" : (session.badge || "idle")}`;
-  left.appendChild(dot);
+  const runningChildren = hasActiveSubagents(session) && session.badge !== "interrupted";
+  appendStatusDot(left, runningChildren ? "running" : (session.badge || "idle"));
 
   if (session.iconUrl) {
     const img = document.createElement("img");
@@ -502,9 +515,7 @@ function createFoldedRow(count) {
   const left = document.createElement("div");
   left.className = "left";
 
-  const dot = document.createElement("span");
-  dot.className = "dot dot-idle";
-  left.appendChild(dot);
+  appendStatusDot(left, "idle");
 
   const title = document.createElement("span");
   title.className = "title";

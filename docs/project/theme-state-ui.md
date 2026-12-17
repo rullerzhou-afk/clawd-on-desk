@@ -19,6 +19,14 @@ AppImage 的 FUSE wrapper 被提前终止时，Electron 仍可能在退出清理
 
 输入事件流：`hitWin renderer → IPC → main → renderWin renderer`
 
+可选的会话提醒标记由默认关闭的 `sessionStatusBadgeEnabled` 控制，独立于 Session HUD 的开关。
+
+- 有等待输入的会话时显示 !，有新完成的会话时显示 ✓，两者同时存在时优先显示 !。平时无标记，不显示工作数量。
+- 打开 HUD 后，实际显示的行视为已查看。固定 HUD 的可见行沿用此规则，折叠行仍可触发提醒。
+- 点击标记打开普通 Dashboard，清除本轮提醒。查看标记不清除 HUD 未读铃铛，不确认完成或代为审批。
+- 标记跟随身体框（主题 `hitBoxes.default`，按 idle 首帧稳定映射到屏幕）的右上角，贴着身体、不压身体：左侧离身体右边缘约 2px，下边缘对齐身体上边缘，空间不足时镜像翻到左侧；主题没有身体框时退回稳定轮廓的右上角。桌宠隐藏或进入 Mini 时暂时隐藏。
+- 权限气泡、更新气泡和 Orbit 避让标记，HUD 自动隐藏区域包含标记。
+
 Windows 的 hit window 在原生 activation controller 可用时按前台全屏状态切换 `WS_EX_NOACTIVATE`：非全屏时清除该扩展样式，全屏时重新设置以避免点击和拖拽把前台切到 Clawd。Electron 内部保持 non-focusable；首次显示前安装的 `WM_MOUSEACTIVATE` hook 通过一次性 `Chrome.IgnoreMouseActivate` 属性让 Chromium 对该消息返回 `MA_NOACTIVATE`（不因这条消息激活窗口，也不丢弃鼠标输入），避免 `MA_NOACTIVATEANDEAT` 吞掉点击。该消息的返回值不保证普通桌面点击始终保持 OS 前台归属，相关限制见 Known Limits。输入窗口仍和渲染窗口分离，并永久接收 mouse events。
 
 桌宠本体的置顶由主开关 `petAlwaysOnTop`（默认开；Settings → 桌宠 →「窗口置顶」，#1275）统一治理。Windows / Linux 切换立即生效；macOS 取启动值，运行中修改后设置行显示「尚未生效」与重启按钮，切回启动值则消失。Mac 窗口进入 SkyLight 私有 Space 后无法在运行中退回全部普通 Space，因此关闭状态必须从启动时就不委托到私有 Space：render + hit 保持普通层级和全部 Space 可见性，cross-space 写入使用 `skipTransformProcessType` 避免调出 Dock 图标；#640 IME 重叠避让停用，防止 restore 重新委托。Mac 关闭状态遇到前台原生全屏时，1 秒轮询隐藏桌宠、HUD、额度环和更新气泡，审批气泡照常显示。关闭状态的桌宠隐藏使用渲染窗口透明度 0、输入窗口鼠标穿透，恢复时只还原透明度；实测调用 `hide()` 会让退出全屏后的窗口只留在一个 Space，无法继续跟随全部桌面。Windows 的 `reassertWinTopmost` / topmost guard / 拖拽 nudge / HWND 恢复 / watchdog 在关闭状态幂等降级（先 render 后 hit，`isAlwaysOnTop()` 去重），菜单关闭也不重新置顶。Windows 关闭状态下按下桌宠和菜单关闭时，按渲染、输入顺序将两个窗口一起提到普通层最前，避免输入窗口单独盖在别的窗口上。Linux 无维护循环，pref 变更时直接对两个窗口写 `setAlwaysOnTop`。浮层保留各自的 topmost 行为；显式全屏自动隐藏独立控制浮层可见性。
@@ -32,6 +40,7 @@ Windows 的 hit window 在原生 activation controller 可用时按前台全屏�
 - 一次性状态：`attention/error/sweeping/notification/carrying` 显示后自动回退（`AUTO_RETURN_MS`）
 - Codex `PreCompact` 为清扫额外建立按对话的显示持有，普通其他对话活动不会提前切回工作；完成或同对话恢复活动后释放，再按完成提示的最小显示时长回退。丢失完成最多持有 10 分钟，headless 不持有，DND/禁用动画/审批锁保持原有语义。
 - 睡眠序列：20s 鼠标静止 → idle-look → 60s → yawning(3s) → dozing → 10min → collapsing(0.8s) → sleeping；鼠标移动触发 waking(1.5s) → 恢复
+- 动画暂停（策略在 `src/renderer.js` 的 `shouldPauseAnimationsForState()`）：深睡（`collapsing` / `sleeping`）默认总是暂停（5 秒宽限后等动画边界），脚本 SVG 靠主题的 `rendering.lowPowerStaticImageOverrides` 换成静态图（Cloudling）。「低功耗 idle」只管 `idle` / `mini-idle` / `dozing`。#1449 的「插电时，深睡也播放动画」（`deepSleepAnimationOnAc`，默认关）在开关打开、渲染进程 `navigator.getBattery()` 报 `charging=true` 且桌宠可见时放行深睡；还没读到、读取失败或超时都按暂停处理。读取明确失败后，关掉再打开开关会重读；超时不算失败，迟到的结果照常生效。Chromium 对没有电池、底层查询失败也报 `charging=true`，所以这些都算插电。电源状态只在渲染进程里，不进 prefs；唤醒和重新显示时补读一次缓存值，不阻塞，真正纠正靠后续 `chargingchange`。策略翻转导致素材要变（静态图 ↔ 动态 SVG）时，渲染进程发 `low-power-visual-refresh`，main 核对仍是同一状态、同一文件且没有反应在播放后，才重发当前状态；反应结束时重发的状态会自己选对素材。`mini-sleep` 不在深睡集合里；Calico 的睡眠是 APNG，本来就停不下来
 - 逻辑 `idle` 与静置视觉分离：Settings 可为当前主题选择一个常驻 idle 变体，但不改变状态优先级；thinking / working / permission / completion / sleep / reaction / roam 仍会覆盖它，结束后再回到所选视觉
 - 空闲小动作和自由漫步二选一：设置页用 `setIdleBehavior` 一次提交两个键，两个字段的校验器拒绝同时为 true，prefs 读写文件时再归一化。默认关闭的空闲小动作只借用主题的其他状态画面，逻辑状态始终为 `idle`；显示结算后才开始计算时长，结束时只有仍拥有该视觉 generation 才归还静置画面。每次真正进入 idle 重新等待首次延迟，自动漫步返回 idle 不重置。
 - 逻辑状态与真正显示的视觉也彼此分离：所有 state、reaction、随机 idle、低功耗替换和回退都先生成带 `visualGeneration` 的显示请求；renderer 结算后，main 才提交 `{ displayState, file, hitBox, source, visualGeneration }`。原生 hit window、配饰投影与 Presence 只读这份 committed visual，输入窗口仍即时读取逻辑状态做反应门控
@@ -196,7 +205,7 @@ Settings 是独立 `BrowserWindow`，采用 5 层结构：
 - `bubbleFollowPet` 只选择跟随桌宠或固定在主屏，不影响 permission、notification、update 的显示 gate。
 - 跟随模式读取 `bubbleFollowPreference=auto|left|right`。`auto` 保持下方优先；左右值是安全偏好，空间不足时按候选顺序回退，绝不强制放到工作区外。
 - 固定模式读取 `bubbleFixedCorner=top-left|top-right|bottom-left|bottom-right`，锚定 primary display 的 `workArea`。主屏查询不可用时回退桌宠所在显示器，再失败才使用 synthetic work area。
-- permission stack 先定位并避让可见 Session HUD；update bubble 随后读取真实可见 permission/HUD 外窗矩形再定位；Orbit 最后读取更新后的几何。
+- permission stack 先定位并避让可见 Session HUD 与会话提醒标记；update bubble 随后读取真实可见 permission/HUD/徽标外窗矩形再定位；Orbit 最后读取更新后的几何。
 - 跟随模式使用桌宠所在显示器的 text scale；固定模式使用主屏 text scale。窗口 bounds、CSS px → DIP 与 renderer zoom 必须基于同一个目标显示器。
 - 权限气泡默认是约 340 CSS px 的三行摘要卡；普通工具在摘要态保留原有 Allow/Deny、Always/suggestion 和会话授权快捷操作，长正文经「查看详情」进入约 500 CSS px 的详情卡。Plan 摘要同时保留「查看计划」和快速批准，反馈/回终端等次级操作在展开后出现；Ask 摘要只可「回答」。详情正文滚动，标题和全部决定区固定，不提供自由拖拽改尺寸。
 - 桌面同时最多一个权限详情卡，切换时其他气泡恢复摘要，但各自 BrowserWindow/DOM 不销毁，因此 Ask 选择、Other 文本、Plan 修改草稿、步骤和滚动位置保留；IME composition 未结束时拒绝切换详情。petHidden 只隐藏窗口，不清空详情 owner 或草稿。

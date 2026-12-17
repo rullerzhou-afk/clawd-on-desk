@@ -69,6 +69,7 @@ function createCompanionPets({ store, createWindows, getFacts, getWindowOptions,
   }
   return {
     snapshot: store.snapshot, action, sync, scheduleSync,
+    windows: () => windows?.windows() || [],
     isDisplayedOnMain: id => !displayedCompanionId(store.snapshot(), id),
     invalidateThemes: () => windows?.invalidateThemes(),
     dispose() {
