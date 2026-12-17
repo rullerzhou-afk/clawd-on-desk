@@ -10,6 +10,7 @@ const path = require("path");
 const {
   APPIMAGE_HOOK_MARKER_FILE,
   discoverClawdPort,
+  windowsUpdateMarkerPath,
 } = require("./server-config");
 const { buildElectronLaunchConfig } = require("./shared-process");
 
@@ -19,6 +20,7 @@ const INITIAL_DISCOVER_TIMEOUT_MS = 300;
 const STARTUP_READY_TIMEOUT_MS = 6000;
 const STARTUP_DISCOVER_TIMEOUT_MS = 100;
 const STARTUP_POLL_INTERVAL_MS = 100;
+const WINDOWS_UPDATE_MARKER_FUTURE_TOLERANCE_MS = 2 * 1000;
 
 function waitForClawdPort(options, callback) {
   const discover = options.discoverClawdPort || discoverClawdPort;
@@ -187,6 +189,26 @@ function isGrokCompatibilityHookEnv(env = process.env) {
   return Boolean(env && env.GROK_HOOK_EVENT && String(env.GROK_HOOK_EVENT).trim());
 }
 
+// Both Claude SessionStart and Codex's cold-start retry use this launcher.
+// Bound a crashed or cancelled installer to five minutes without changing
+// either agent's startup preference. Never suppress a live server probe.
+// Only called for the packaged Windows layout, where installDir is derived
+// from the hooks directory that launchApp already resolved.
+function windowsInstallInProgress(installDir, options) {
+  try {
+    const marker = windowsUpdateMarkerPath(installDir, options);
+    const stat = fs.lstatSync(marker);
+    const age = (options.now || Date.now)() - Math.floor(stat.mtimeMs);
+    // On Windows a file's mtime can be about 1 ms ahead of Date.now() right
+    // after writing, so allow a small negative age. A marker clearly from the
+    // future (clock moved back) must still not suppress the cold start.
+    return stat.isFile() && stat.size === 0
+      && age >= -WINDOWS_UPDATE_MARKER_FUTURE_TOLERANCE_MS && age < 5 * 60 * 1000;
+  } catch {
+    return false;
+  }
+}
+
 function main(deps = {}) {
   const env = deps.env || process.env;
   const exit = deps.exit || ((code) => process.exit(code));
@@ -202,14 +224,22 @@ function main(deps = {}) {
   }
 
   const discover = deps.discoverClawdPort || discoverClawdPort;
-  const launch = deps.launchApp || launchApp;
+  const launch = deps.launchApp || (() => launchApp(deps));
 
   discover({ timeoutMs: INITIAL_DISCOVER_TIMEOUT_MS }, (port) => {
     if (port) {
       exit(0);
       return;
     }
+    // `false` means a Windows update install is in progress and the launch
+    // was skipped on purpose, so there is nothing to wait for. `null` means
+    // the launch was attempted but failed; keep polling in case the app comes
+    // up some other way.
     const child = launch();
+    if (child === false) {
+      exit(0);
+      return;
+    }
     waitForClawdPort({
       child,
       discoverClawdPort: discover,
@@ -223,6 +253,9 @@ function main(deps = {}) {
   });
 }
 
+// Returns the spawned child process, `null` when the launch was attempted but
+// failed, or `false` when the launch was intentionally skipped because a
+// Windows update install is in progress.
 function launchApp(options = {}) {
   const hooksDir = options.hooksDir || __dirname;
   const platform = options.platform || process.platform;
@@ -254,6 +287,7 @@ function launchApp(options = {}) {
         // __dirname: <install>/resources/app.asar.unpacked/hooks
         // exe:       <install>/Clawd on Desk.exe
         const installDir = path.win32.resolve(hooksDir, "..", "..", "..");
+        if (windowsInstallInProgress(installDir, options)) return false;
         const exe = path.win32.join(installDir, "Clawd on Desk.exe");
         return spawnDetached(
           spawnProcess,
