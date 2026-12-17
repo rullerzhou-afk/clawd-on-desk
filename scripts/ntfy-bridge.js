@@ -40,6 +40,9 @@ const MESSAGE_ID = /^[A-Za-z0-9]{12}$/;
 const RECENT_LIMIT = 1024;
 const DEFAULT_SERVER = "https://ntfy.sh";
 const MAX_LINE_BYTES = 64 * 1024;
+// ntfy sends a keepalive frame about every 45s; silence longer than two of
+// those means the connection died without a TCP reset (sleep, network change).
+const IDLE_TIMEOUT_MS = 90_000;
 
 // Map one ntfy message to a Clawd /state body, or null when it is not ours.
 function messageToState(msg, agentId) {
@@ -62,9 +65,12 @@ function messageToState(msg, agentId) {
     }
   }
   if (!state) return null;
+  // The session tag doubles as the HUD session title, so it is sent as both.
+  const sessionId = session || "ntfy";
   return {
     agent_id: agentId,
-    session_id: session || "ntfy",
+    session_id: sessionId,
+    session_title: sessionId,
     state,
     event: event || DEFAULT_EVENTS[state],
   };
@@ -144,12 +150,17 @@ function validateOptions(opts) {
   let url;
   try { url = new URL(opts.server); } catch { return "--server must be an http(s) URL"; }
   if (url.protocol !== "https:" && url.protocol !== "http:") return "--server must be an http(s) URL";
+  // The topic is appended as a path segment, so it must not land in a query
+  // or fragment, and fetch rejects URLs with embedded credentials. A bare
+  // `?` or `#` leaves url.search / url.hash empty, so inspect the href.
+  if (url.href.includes("?") || url.href.includes("#")) return "--server must not include a query or fragment";
+  if (url.username || url.password) return "--server must not include credentials; use NTFY_TOKEN";
   return null;
 }
 
 async function run(opts, {
   fetchImpl = fetch, log = console.log, signal, homeDir,
-  forward = postState, wait = sleep,
+  forward = postState, wait = sleep, idleMs = IDLE_TIMEOUT_MS,
 } = {}) {
   const error = validateOptions(opts);
   if (error) throw new Error(error);
@@ -161,11 +172,17 @@ async function run(opts, {
   const streamUrl = `${base}/${opts.topic}/json`;
   const headers = opts.token ? { Authorization: `Bearer ${opts.token}` } : {};
 
-  async function consume(line) {
-    if (signal?.aborted) return;
-    let msg;
-    try { msg = JSON.parse(line); } catch { return; }
-    if (msg?.event !== "message" || typeof msg.id !== "string" || !MESSAGE_ID.test(msg.id)) return;
+  function parseFrame(line) {
+    try {
+      const msg = JSON.parse(line);
+      return msg && typeof msg === "object" ? msg : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function consume(msg) {
+    if (signal?.aborted || msg?.event !== "message" || typeof msg.id !== "string" || !MESSAGE_ID.test(msg.id)) return;
     // ntfy can replay other messages from the cursor's second. A duplicate
     // must not move the cursor backwards. Consume offline drops as well.
     if (recent.has(msg.id)) return;
@@ -178,33 +195,81 @@ async function run(opts, {
     if (!port) return log("clawd is offline, dropping event");
     try {
       const status = await forward(port, body);
+      // The external signal can fire while a slow /state post is in flight;
+      // its outcome no longer matters and must not be logged as a failure.
+      if (signal?.aborted) return;
       if (status !== 200) log(`clawd /state returned ${status || "no response"} for ${body.state}`);
     } catch {
-      log("clawd forwarding failed, dropping event");
+      if (!signal?.aborted) log("clawd forwarding failed, dropping event");
+    }
+  }
+
+  // Open one subscription and stream it until it ends, errors, or goes idle.
+  // Returns the log line explaining the reconnect, or null when the external
+  // signal aborted. The idle timer and the abort listener are scoped to this
+  // connection so nothing outlives it.
+  async function streamOnce() {
+    const connection = new AbortController();
+    let idleTimer = null;
+    // "connect" while waiting for the response headers, "stream" while
+    // waiting for the next chunk; set when the idle timer gives up.
+    let idlePhase = null;
+    const onAbort = () => connection.abort();
+    const armIdleTimer = (phase) => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        idlePhase = phase;
+        connection.abort();
+      }, idleMs);
+    };
+    const seconds = Math.round(idleMs / 1000);
+    try {
+      if (signal) {
+        signal.addEventListener("abort", onAbort, { once: true });
+        if (signal.aborted) return null;
+      }
+      armIdleTimer("connect");
+      // Stay live-only until we have a real published message to resume from.
+      const res = await fetchImpl(since ? `${streamUrl}?since=${since}` : streamUrl, { headers, signal: connection.signal });
+      if (!res.ok) {
+        try { await res.body?.cancel?.(); } catch {}
+        return `ntfy subscription returned ${res.status}, retrying in ${delay}ms`;
+      }
+      const decoder = new TextDecoder();
+      const split = createLineSplitter(async (line) => {
+        const frame = parseFrame(line);
+        // ntfy sends an `open` frame the moment the socket connects, so it
+        // proves nothing about the subscription. A server or proxy that closes
+        // right after it would otherwise reset the backoff on every attempt.
+        if (frame && typeof frame.event === "string" && frame.event !== "open") delay = 1000;
+        await consume(frame);
+      });
+      armIdleTimer("stream");
+      for await (const chunk of res.body) {
+        if (signal?.aborted) return null;
+        // Forwarding is local work (each /state post may wait up to 3s); only
+        // waiting for the server counts as idle.
+        clearTimeout(idleTimer);
+        await split(decoder.decode(chunk, { stream: true }));
+        armIdleTimer("stream");
+      }
+      return `ntfy stream ended, retrying in ${delay}ms`;
+    } catch {
+      if (signal?.aborted) return null;
+      if (idlePhase === "connect") return `ntfy connect timed out after ${seconds}s, retrying in ${delay}ms`;
+      if (idlePhase === "stream") return `ntfy stream idle for ${seconds}s, retrying in ${delay}ms`;
+      // Fetch errors can include the private topic URL.
+      return `ntfy stream error, retrying in ${delay}ms`;
+    } finally {
+      clearTimeout(idleTimer);
+      if (signal) signal.removeEventListener("abort", onAbort);
     }
   }
 
   while (!signal?.aborted) {
-    try {
-      // Stay live-only until we have a real published message to resume from.
-      const res = await fetchImpl(since ? `${streamUrl}?since=${since}` : streamUrl, { headers, signal });
-      if (!res.ok) {
-        await res.body?.cancel?.();
-        throw new Error("subscription failed");
-      }
-      delay = 1000;
-      const decoder = new TextDecoder();
-      const split = createLineSplitter(consume);
-      for await (const chunk of res.body) {
-        if (signal?.aborted) return;
-        await split(decoder.decode(chunk, { stream: true }));
-      }
-    } catch {
-      if (signal?.aborted) return;
-      // Fetch errors can include the private topic URL.
-      log(`ntfy stream error, retrying in ${delay}ms`);
-    }
+    const reason = await streamOnce();
     if (signal?.aborted) return;
+    if (reason) log(reason);
     try {
       await wait(delay, undefined, { signal });
     } catch (err) {
@@ -221,5 +286,9 @@ if (require.main === module) {
   const opts = parseArgs(process.argv.slice(2));
   const err = opts.help ? "usage: ntfy-bridge --topic <t> --agent-id <id> [--server <url>] (NTFY_TOKEN for auth)" : validateOptions(opts);
   if (err) { console.error(err); process.exit(opts.help ? 0 : 2); }
-  run(opts);
+  run(opts).catch(() => {
+    // Error objects can carry the private topic URL.
+    console.error("ntfy bridge stopped unexpectedly");
+    process.exitCode = 1;
+  });
 }

@@ -16,7 +16,9 @@ The bridge is **state-only**. Allow/Deny decisions cannot be made through ntfy a
 node scripts/ntfy-bridge.js --topic my-agents --agent-id custom-nova-ai-0123456789ab
 ```
 
-Options: `--server <url>` (default `https://ntfy.sh`, also `NTFY_SERVER`), `--topic` (`NTFY_TOPIC`), `--agent-id` (`CLAWD_AGENT_ID`). For protected topics set `NTFY_TOKEN`; it is sent as a Bearer token and never logged.
+Options: `--server <url>` (default `https://ntfy.sh`, also `NTFY_SERVER`), `--topic` (`NTFY_TOPIC`), `--agent-id` (`CLAWD_AGENT_ID`). For protected topics set `NTFY_TOKEN`; it is sent as a Bearer token and never logged. The server URL must not include a query, a fragment, or a username and password; put the token in `NTFY_TOKEN` instead.
+
+For a remote server, use `https://`. With `http://` the topic name and `NTFY_TOKEN` travel in plain text.
 
 ## Security
 
@@ -38,7 +40,7 @@ curl -H "Tags: clawd-attention,clawd-session-build42,clawd-event-Stop" -d "done"
 | Tag | Meaning |
 |---|---|
 | `clawd-idle` / `clawd-thinking` / `clawd-working` / `clawd-juggling` / `clawd-error` / `clawd-attention` / `clawd-notification` | Required. The state to show. |
-| `clawd-session-<id>` | Optional. Groups events into one session (default: `ntfy` to keep the topic out of session logs). Use distinct session tags for parallel jobs or topics sharing one Agent ID. |
+| `clawd-session-<id>` | Optional. Groups events into one session and names it in the HUD. Default: `ntfy`, so messages without this tag share one session named `ntfy`. Use distinct session tags for parallel jobs or topics sharing one Agent ID. |
 | `clawd-event-<Event>` | Optional. Overrides the default event name for that state. |
 
 `<id>` and `<Event>` accept only letters, digits, `.`, `_` and `-`. The message body is never forwarded to Clawd, so do not put secrets or prompts in tags.
@@ -46,3 +48,15 @@ curl -H "Tags: clawd-attention,clawd-session-build42,clawd-event-Stop" -d "done"
 The bridge starts live and reconnects with backoff. Until the first published message with a valid ID, reconnects stay live-only. After that it resumes from the last unique message ID, ignoring open and keepalive frames. It remembers the most recent 1,024 IDs in memory to suppress replays without losing distinct events from the same second. A restart clears that history.
 
 State requests run in stream order. The bridge checks the local runtime port for each event. Offline or failed deliveries are dropped and are not queued for retry. The bridge does not guarantee exactly-once delivery after cache expiry or a long disconnect.
+
+## Troubleshooting
+
+What the bridge log lines mean. Each reconnect logs one line with its reason:
+
+- `clawd /state returned 204`: the Agent ID is not registered, or its card is disabled in Settings. It can also mean the event name is reserved by Clawd, for example `clawd-event-PostToolBatch`.
+- `ntfy subscription returned 401/403`: the token or topic permissions are wrong. Check `NTFY_TOKEN` and the topic's access rules.
+- `ntfy connect timed out after 90s`: the server did not answer the subscription request within 90 seconds. The bridge will retry with backoff.
+- `ntfy stream idle for 90s`: the open connection was silent for more than 90 seconds, for example after sleep or a network change. The bridge will reconnect with backoff.
+- `ntfy stream ended` / `ntfy stream error`: the server closed the stream or it failed. The bridge retries with backoff, up to 30 seconds between attempts.
+
+ntfy sends a keepalive frame about every 45 seconds. A self-hosted server with a keepalive interval of 90 seconds or longer makes the bridge reconnect periodically. This is harmless, but it fills the log.
