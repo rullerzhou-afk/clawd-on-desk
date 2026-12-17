@@ -410,8 +410,7 @@ const CLAUDE_ELICITATION_COMPLETION_PROBE_MAX_MS = 5 * 60 * 1000;
 const CLAUDE_ELICITATION_COMPLETION_TOOLS = new Set(["AskUserQuestion"]);
 let lastSessionSnapshotSignature = null;
 let lastSessionSnapshot = null;
-let hudInterruptTimer = null;
-let hudInterruptDeadline = Infinity;
+const hudInterruptGraces = new Map();
 let startupRecoveryActive = false;
 let startupRecoveryTimer = null;
 const STARTUP_RECOVERY_MAX_MS = 300000;
@@ -1506,8 +1505,10 @@ function buildSessionSnapshot() {
   const hudPendingAttentionIds = getHudPendingAttentionIds();
   const projected = projectPendingAttention(pendingAttentionIds);
   const waitingForInputBySession = getWaitingForInputBySession();
-  return buildSessionSnapshotFromSessions(sessions, {
+  const hudInterruptGraceIds = new Set();
+  const snapshot = buildSessionSnapshotFromSessions(sessions, {
     previousHudSessions: lastSessionSnapshot?.sessions,
+    claimInterruptGrace: (id, interruptAt) => claimHudInterruptGrace(id, interruptAt, hudInterruptGraceIds),
     getSessionPresentation: (id) => ({
       effectiveState: projected.get(id)?.state,
       activeSubagentCount: sessions.get(id)?.agentId === "qoder"
@@ -1540,6 +1541,12 @@ function buildSessionSnapshot() {
       ? ctx.getPermissionAutomationMode()
       : "off",
   });
+  // A row that did not ask for the grace no longer qualifies (its session is
+  // gone, or a new event, title or preference change ended the collapse).
+  for (const id of [...hudInterruptGraces.keys()]) {
+    if (!hudInterruptGraceIds.has(id)) releaseHudInterruptGrace(id);
+  }
+  return snapshot;
 }
 
 function getActiveSessionAliasKeys() {
@@ -1551,27 +1558,29 @@ function broadcastSessionSnapshot(snapshot) {
   try { ctx.broadcastSessionSnapshot(snapshot); } catch {}
 }
 
-// One timer for all held rows. If SessionEnd never comes, recompute the HUD
-// at the earliest deadline even when no other hook arrives. No lifecycle or
-// pet-state transition is needed.
-function scheduleHudInterruptExpiry(snapshot) {
-  let next = Infinity;
-  for (const entry of snapshot.sessions) {
-    if (entry.hudHiddenByPreference && entry.state === "idle" && entry.lastEvent?.rawEvent === "Interrupt") {
-      next = Math.min(next, entry.lastEvent.at + HUD_INTERRUPT_GRACE_MS);
-    }
-  }
-  if (next === hudInterruptDeadline) return;
-  if (hudInterruptTimer !== null) clearTimeout(hudInterruptTimer);
-  hudInterruptTimer = null;
-  hudInterruptDeadline = next;
-  if (!Number.isFinite(next)) return;
-  hudInterruptTimer = setTimeout(() => {
-    hudInterruptTimer = null;
-    hudInterruptDeadline = Infinity;
+// Each held row ends its grace on its own timer. The limit is real elapsed
+// time: measuring Date.now() against the interrupt would stretch or cut the
+// hold whenever the system clock is adjusted.
+function claimHudInterruptGrace(id, interruptAt, askedIds) {
+  askedIds.add(id);
+  const held = hudInterruptGraces.get(id);
+  if (held && held.interruptAt === interruptAt) return !held.expired;
+  if (held) clearTimeout(held.timer);
+  const grace = { interruptAt, expired: false, timer: null };
+  grace.timer = setTimeout(() => {
+    grace.expired = true;
+    grace.timer = null;
     emitSessionSnapshot();
-  }, Math.max(1, next - Date.now()));
-  hudInterruptTimer.unref?.();
+  }, HUD_INTERRUPT_GRACE_MS);
+  grace.timer.unref?.();
+  hudInterruptGraces.set(id, grace);
+  return true;
+}
+
+function releaseHudInterruptGrace(id) {
+  const grace = hudInterruptGraces.get(id);
+  if (grace?.timer) clearTimeout(grace.timer);
+  hudInterruptGraces.delete(id);
 }
 
 function emitSessionSnapshot(options = {}) {
@@ -1580,7 +1589,6 @@ function emitSessionSnapshot(options = {}) {
   const signature = sessionSnapshotSignature(snapshot);
   const changed = force || signature !== lastSessionSnapshotSignature;
   lastSessionSnapshot = snapshot;
-  scheduleHudInterruptExpiry(snapshot);
   if (changed) {
     lastSessionSnapshotSignature = signature;
     broadcastSessionSnapshot(snapshot);
@@ -5081,9 +5089,7 @@ function cleanup() {
   kimiPermissionSuspectTimers.clear();
   kimiPermissionGateLedgers.clear();
   for (const id of [...codexExitProbes.keys()]) clearCodexExitProbe(id);
-  if (hudInterruptTimer !== null) clearTimeout(hudInterruptTimer);
-  hudInterruptTimer = null;
-  hudInterruptDeadline = Infinity;
+  for (const id of [...hudInterruptGraces.keys()]) releaseHudInterruptGrace(id);
   stopStaleCleanup();
 }
 

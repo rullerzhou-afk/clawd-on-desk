@@ -408,16 +408,18 @@ function retainCollapsedSubmit(id, session, badge, options) {
       || interrupt?.event !== "Interrupt" || interrupt.state !== "idle"
       || !Number.isFinite(interrupt.at) || !Number.isFinite(submit.at)
       || interrupt.at < submit.at || interrupt.at - submit.at > SHORT_SUBMIT_MAX_MS) return false;
-  const age = Date.now() - interrupt.at;
-  if (age < 0 || age >= HUD_INTERRUPT_GRACE_MS) return false;
 
   const previous = options.previousHudSessions?.find(entry => entry.id === id);
   if (previous?.hudHiddenByPreference !== true || previous.codexClientEphemeral !== true
       || previous.hasAlias || previous.sessionTitle || previous.pendingAttention
       || previous.activeSubagentCount > 0) return false;
   const prior = previous.lastEvent;
-  return (previous.state === "thinking" && prior?.rawEvent === "UserPromptSubmit" && prior.at === submit.at)
+  const sameTurn = (previous.state === "thinking" && prior?.rawEvent === "UserPromptSubmit" && prior.at === submit.at)
     || (previous.state === "idle" && prior?.rawEvent === "Interrupt" && prior.at === interrupt.at);
+  // The state layer owns the grace timer, so the hold ends after real elapsed
+  // time even when the system clock changes. Without it nothing is held.
+  // Asking starts that timer, so ask only after every other check has passed.
+  return sameTurn && options.claimInterruptGrace?.(id, interrupt.at) === true;
 }
 
 // An opt-in HUD presentation preference, not internal-source classification or

@@ -158,9 +158,17 @@ const submitOpts = {
   hookSource: "codex-official", profileId: "local",
 };
 
-function interruptedHarness(t) {
-  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000000 });
-  const { api, ctx } = harness(t, { sessionHudHideCompletedCodexEphemeral: true });
+function interruptedHarness(t, { extra = {}, manualTimers = false } = {}) {
+  t.mock.timers.enable({ apis: manualTimers ? ["Date"] : ["Date", "setTimeout"], now: 1000000 });
+  const expiryTimers = [];
+  if (manualTimers) {
+    t.mock.method(global, "setTimeout", (fn, ms) => {
+      const timer = { fn, ms, unref() {} };
+      expiryTimers.push(timer);
+      return timer;
+    });
+  }
+  const { api, ctx } = harness(t, { sessionHudHideCompletedCodexEphemeral: true, ...extra });
   function submit(id = sid) {
     api.updateSession(id, "thinking", "UserPromptSubmit", submitOpts);
   }
@@ -168,7 +176,7 @@ function interruptedHarness(t) {
     api.updateSession(id, "idle", "Interrupt", submitOpts);
   }
   const snapshot = () => api.getLastSessionSnapshot();
-  return { api, ctx, submit, interrupt, snapshot };
+  return { api, ctx, submit, interrupt, snapshot, expiryTimers };
 }
 
 test("a collapsed Codex submit stays off the HUD through Interrupt and SessionEnd", t => {
@@ -230,7 +238,8 @@ test("only a previously collapsed, unnamed, local submit-only turn gets a grace 
   const { submit, snapshot } = interruptedHarness(t);
   submit();
   const previousHudSessions = snapshot().sessions;
-  const options = { previousHudSessions, sessionHudHideActiveCodexEphemeral: true, sessionHudHideCompletedCodexEphemeral: true };
+  const options = { previousHudSessions, sessionHudHideActiveCodexEphemeral: true, sessionHudHideCompletedCodexEphemeral: true,
+    claimInterruptGrace: () => true };
   const first = { event: "UserPromptSubmit", state: "thinking", at: Date.now() };
   const last = { event: "Interrupt", state: "idle", at: Date.now() };
   const row = temporary({ state: "idle", recentEvents: [first, last] });
@@ -242,7 +251,6 @@ test("only a previously collapsed, unnamed, local submit-only turn gets a grace 
     { requiresCompletionAck: true }, { recentEvents: [last] }, { subagentId: "child" },
     { recentEvents: [first, { event: "PreToolUse" }, last] },
     { recentEvents: [first, { ...last, event: "ApiError" }] },
-    { recentEvents: [first, { ...last, at: first.at + 1 }] },
   ]) assert.equal(hidden(extra), false, JSON.stringify(extra));
   for (const prefs of [
     { previousHudSessions: [] }, { sessionHudHideCompletedCodexEphemeral: false },
@@ -250,4 +258,72 @@ test("only a previously collapsed, unnamed, local submit-only turn gets a grace 
     { getSessionPresentation: () => ({ pendingAttention: true }) },
     { getSessionPresentation: () => ({ activeSubagentCount: 1 }) },
   ]) assert.equal(hidden({}, prefs), false);
+  // Direct callers have no timer owner, so they must not hold the row.
+  assert.equal(hidden({}, { claimInterruptGrace: undefined }), false);
+  assert.equal(hidden({}, { claimInterruptGrace: () => false }), false);
+});
+
+test("a system clock step back does not stretch the HUD grace", t => {
+  // A real setTimeout counts elapsed time and ignores the wall clock, but
+  // MockTimers.setTime() moves its timer clock too. Mock only Date here and
+  // fire the expiry timer by hand once 2200 ms of real time have passed.
+  const { api, submit, interrupt, snapshot, expiryTimers } = interruptedHarness(t, { manualTimers: true });
+  submit();
+  interrupt();
+  const [expiry] = expiryTimers.filter(timer => timer.ms === 2200);
+  assert.ok(expiry);
+  t.mock.timers.tick(1000);
+  t.mock.timers.setTime(Date.now() - 1000);
+  t.mock.timers.tick(1199);
+  api.emitSessionSnapshot();
+  assert.equal(snapshot().hudTotalNonIdle, 0);
+  t.mock.timers.tick(1);
+  expiry.fn();
+  assert.equal(snapshot().hudTotalNonIdle, 1);
+});
+
+test("an expired grace is broadcast to consumers without another hook", t => {
+  const broadcasts = [];
+  const { submit, interrupt } = interruptedHarness(t, {
+    extra: { broadcastSessionSnapshot: snapshot => broadcasts.push(snapshot) },
+  });
+  submit();
+  interrupt();
+  broadcasts.length = 0;
+  t.mock.timers.tick(2199);
+  assert.equal(broadcasts.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(broadcasts.length, 1);
+  assert.equal(broadcasts[0].sessions.find(entry => entry.id === sid).hudHiddenByPreference, false);
+});
+
+test("an Interrupt more than 30 seconds after its submit is shown at once", t => {
+  const { submit, interrupt, snapshot } = interruptedHarness(t);
+  submit();
+  t.mock.timers.tick(30001);
+  interrupt();
+  assert.equal(snapshot().hudTotalNonIdle, 1);
+});
+
+test("a SessionStart before the submit keeps the interrupted row visible", t => {
+  const { api, submit, interrupt, snapshot } = interruptedHarness(t);
+  api.updateSession(sid, "idle", "SessionStart", submitOpts);
+  submit();
+  interrupt();
+  assert.deepEqual(api.sessions.get(sid).recentEvents.map(event => event.event),
+    ["SessionStart", "UserPromptSubmit", "Interrupt"]);
+  assert.equal(snapshot().hudTotalNonIdle, 1);
+});
+
+test("cleanup clears a pending grace timer", t => {
+  const broadcasts = [];
+  const { api, submit, interrupt } = interruptedHarness(t, {
+    extra: { broadcastSessionSnapshot: snapshot => broadcasts.push(snapshot) },
+  });
+  submit();
+  interrupt();
+  api.cleanup();
+  broadcasts.length = 0;
+  assert.doesNotThrow(() => t.mock.timers.tick(3000));
+  assert.equal(broadcasts.length, 0);
 });
