@@ -6290,9 +6290,12 @@ function createWindow() {
   });
   screen.on("display-added", (_event, display) => {
     _gravity.suspend();
-    petWindowRuntime.handleDisplayAdded(display);
+    const restored = petWindowRuntime.handleDisplayAdded(display);
     settingsWindowRuntime.notifySizeContextChanged();
-    _gravity.resumeSuspended();
+    // A restored pet was just placed onto the reconnected display: drop it
+    // like any other placement instead of resuming the interrupted fall.
+    if (restored) _gravity.startFall();
+    else _gravity.resumeSuspended();
   });
 
   // textScale is per-display: when the topology changes, window→display

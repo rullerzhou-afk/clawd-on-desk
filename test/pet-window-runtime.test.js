@@ -256,6 +256,10 @@ describe("display reconnect placement (#118)", () => {
       cursor: () => ({ ...cursor }),
       ...overrides,
     });
+    // createRenderWindow() adopts the window's initial bounds; the fake
+    // render window here needs the same write for the placement snapshot.
+    h.runtime.applyPetWindowBounds(h.runtime.getPetWindowBounds());
+    h.calls.length = 0;
     return {
       ...h, cursor,
       unplug(d) {
@@ -264,7 +268,7 @@ describe("display reconnect placement (#118)", () => {
       },
       plug(d) {
         online = [...online, d];
-        h.runtime.handleDisplayAdded(d);
+        return h.runtime.handleDisplayAdded(d);
       },
     };
   }
@@ -370,6 +374,161 @@ describe("display reconnect placement (#118)", () => {
     h.plug(c);
     assert.equal(deferred, 1);
     assert.deepEqual(h.runtime.getPetWindowBounds(), current);
+  });
+
+  // The Mac setup from the PR #1478 review: the external primary on the left,
+  // the laptop screen to its right. Unplugging the external screen makes the
+  // laptop the primary and shifts its coordinates to the origin.
+  const external = {
+    id: 2,
+    bounds: { x: 0, y: 0, width: 3440, height: 1440 },
+    workArea: { x: 0, y: 30, width: 3440, height: 1268 },
+  };
+  const laptop = {
+    id: 1,
+    bounds: { x: 3440, y: 333, width: 1710, height: 1107 },
+    workArea: { x: 3440, y: 367, width: 1710, height: 1073 },
+  };
+  const laptopAlone = {
+    id: 1,
+    bounds: { x: 0, y: 0, width: 1710, height: 1107 },
+    workArea: { x: 0, y: 34, width: 1710, height: 931 },
+  };
+  const externalReconnectedRight = {
+    id: 2,
+    bounds: { x: 1710, y: 0, width: 1920, height: 1080 },
+    workArea: { x: 1710, y: 30, width: 1920, height: 908 },
+  };
+
+  function setupMac(start, overrides = {}) {
+    let online = [external, laptop];
+    const primary = () => online.find((d) => d.id === external.id) || online[0];
+    const clock = createFakeClock();
+    const cursor = { x: start.x + 50, y: start.y + 50 };
+    const h = createRuntime({
+      isWin: false,
+      isMac: true,
+      renderWin: makeWindow(start),
+      clock,
+      getAllDisplays: () => online,
+      getPrimaryDisplay: () => primary(),
+      getPrimaryWorkAreaSafe: () => primary().workArea,
+      getDisplayNearestPoint: ({ x, y }) => {
+        const wa = findNearestWorkArea(online, primary().workArea, x, y);
+        return online.find((d) => d.workArea === wa);
+      },
+      getNearestWorkArea: (x, y) => findNearestWorkArea(online, primary().workArea, x, y),
+      cursor: () => ({ ...cursor }),
+      ...overrides,
+    });
+    h.runtime.applyPetWindowBounds(h.runtime.getPetWindowBounds());
+    h.calls.length = 0;
+    return {
+      ...h, clock, cursor,
+      setOnline(...displays) { online = displays; },
+    };
+  }
+
+  const onExternal = { x: 344, y: 474, width: 100, height: 100 };
+  const flushes = (h) => h.calls.filter(([name]) => name === "flushRuntimeStateToPrefs").length;
+
+  it("restores after the primary display left and the surviving screen shifted to the origin", () => {
+    const h = setupMac(onExternal);
+    h.setOnline(laptopAlone);
+    h.runtime.handleDisplayRemoved(external);
+    // (344,474) also fits the shifted laptop screen, so the pet never moved.
+    assert.deepEqual(h.runtime.getPetWindowBounds(), onExternal);
+    h.setOnline(externalReconnectedRight, laptop);
+    assert.equal(h.runtime.handleDisplayAdded(externalReconnectedRight), true);
+    assert.deepEqual(h.runtime.getPetWindowBounds(), { x: 2054, y: 474, width: 100, height: 100 });
+    assert.equal(flushes(h), 1);
+  });
+
+  it("restores to the original position when the primary display returns as it was", () => {
+    const h = setupMac(onExternal);
+    h.setOnline(laptopAlone);
+    h.runtime.handleDisplayRemoved(external);
+    h.setOnline(external, laptop);
+    assert.equal(h.runtime.handleDisplayAdded(external), true);
+    assert.deepEqual(h.runtime.getPetWindowBounds(), onExternal);
+    assert.equal(flushes(h), 1);
+  });
+
+  it("does not remember a removal of a display the pet was not on", () => {
+    const h = setupMac({ x: 3840, y: 467, width: 100, height: 100 });
+    h.setOnline(laptopAlone);
+    h.runtime.handleDisplayRemoved(external);
+    h.setOnline(external, laptop);
+    assert.equal(h.runtime.handleDisplayAdded(external), false);
+    assert.ok(!h.calls.some(([name]) => name === "flushRuntimeStateToPrefs"));
+  });
+
+  // macOS moves the native window before Electron reports the display change,
+  // so reconcile may rebase the logical bounds onto that position first.
+  function rebaseToNative(h, bounds) {
+    wireNativeGeometryListeners(h);
+    h.clock.advance(500);
+    h.renderWin.bounds = { ...bounds };
+    h.renderWin.emit("move");
+    h.clock.advance(200);
+    assert.deepEqual(h.runtime.getPetWindowBounds(), bounds);
+  }
+
+  it("restores the user's position after a rebase onto a system-moved window", () => {
+    const h = setupMac(onExternal);
+    rebaseToNative(h, { x: 344, y: 141, width: 100, height: 100 });
+    h.setOnline(laptopAlone);
+    h.runtime.handleDisplayRemoved(external);
+    h.setOnline(externalReconnectedRight, laptop);
+    assert.equal(h.runtime.handleDisplayAdded(externalReconnectedRight), true);
+    assert.deepEqual(h.runtime.getPetWindowBounds(), { x: 2054, y: 474, width: 100, height: 100 });
+    assert.equal(flushes(h), 1);
+  });
+
+  it("does not remember a removal after a rebase when the pet is on the surviving display", () => {
+    const h = setupMac({ x: 3840, y: 467, width: 100, height: 100 });
+    rebaseToNative(h, { x: 3840, y: 500, width: 100, height: 100 });
+    h.setOnline(laptopAlone);
+    h.runtime.handleDisplayRemoved(external);
+    h.setOnline(external, laptop);
+    assert.equal(h.runtime.handleDisplayAdded(external), false);
+    assert.ok(!h.calls.some(([name]) => name === "flushRuntimeStateToPrefs"));
+  });
+
+  it("keeps a pending restore when a manual placement writes the unchanged position", () => {
+    const h = setupMac(onExternal);
+    h.setOnline(laptopAlone);
+    h.runtime.handleDisplayRemoved(external);
+    const current = h.runtime.getPetWindowBounds();
+    h.runtime.applyPetWindowBounds(current, { manualPlacement: true });
+    h.setOnline(externalReconnectedRight, laptop);
+    assert.equal(h.runtime.handleDisplayAdded(externalReconnectedRight), true);
+    assert.deepEqual(h.runtime.getPetWindowBounds(), { x: 2054, y: 474, width: 100, height: 100 });
+    assert.equal(flushes(h), 1);
+  });
+
+  it("cancels a pending restore when a manual placement moves the pet", () => {
+    const h = setupMac(onExternal);
+    h.setOnline(laptopAlone);
+    h.runtime.handleDisplayRemoved(external);
+    const chosen = { ...h.runtime.getPetWindowBounds(), x: 244 };
+    h.runtime.applyPetWindowBounds(chosen, { manualPlacement: true });
+    h.setOnline(externalReconnectedRight, laptop);
+    assert.equal(h.runtime.handleDisplayAdded(externalReconnectedRight), false);
+    // The regular reflow decides the final position; it must not be the restore target.
+    assert.notEqual(h.runtime.getPetWindowBounds().x, 2054);
+    assert.ok(!h.calls.some(([name]) => name === "flushRuntimeStateToPrefs"));
+  });
+
+  it("cancels a pending restore when a quick Windows drop fills in an unsampled move", () => {
+    const h = setup();
+    h.unplug(c);
+    h.runtime.setDragLocked(true);
+    h.runtime.beginDragSnapshot();
+    h.runtime.setDragLocked(false, { x: 44, y: 16 });
+    h.runtime.clearDragSnapshot();
+    assert.equal(h.plug(c), false);
+    assert.ok(!h.calls.some(([name]) => name === "flushRuntimeStateToPrefs"));
   });
 });
 
