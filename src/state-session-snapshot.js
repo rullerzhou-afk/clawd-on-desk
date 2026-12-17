@@ -17,6 +17,7 @@ const {
 const { bareCodexSessionId, readCodexThreadName, readCodexThreadNames } = require("../hooks/codex-session-index");
 const { isWslSourced } = require("./remote-process-metadata");
 const { normalizePlanProgress } = require("../hooks/codex-plan-progress");
+const { isCustomApplicationId } = require("./custom-applications");
 
 // ── Session source derivation ────────────────────────────────────────
 
@@ -278,6 +279,19 @@ function sessionDisplayFolder(id, sessionLike) {
   return cwdBasename || "";
 }
 
+// The server prefixes custom agent session ids with `<customId>:` so separate
+// applications cannot overwrite each other's sessions. That namespace is an
+// isolation detail, not a name the user chose, so drop it before shortening.
+function stripCustomApplicationNamespace(displayId, agentId) {
+  const sep = displayId.indexOf(":");
+  if (sep < 0) return displayId;
+  const namespace = displayId.slice(0, sep);
+  if (!isCustomApplicationId(namespace)) return displayId;
+  if (agentId && agentId !== namespace) return displayId;
+  const stripped = displayId.slice(sep + 1);
+  return stripped.trim() ? stripped : displayId;
+}
+
 function shortenSessionIdForDisplay(value, sessionLike) {
   if (value === null || value === undefined) return value;
   let displayId = String(value);
@@ -293,6 +307,7 @@ function shortenSessionIdForDisplay(value, sessionLike) {
     if (stripped.trim()) displayId = stripped;
     break;
   }
+  displayId = stripCustomApplicationNamespace(displayId, agentId);
   return displayId.length > 6 ? `${displayId.slice(0, 6)}..` : displayId;
 }
 

@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const http = require("node:http");
+const { Readable } = require("node:stream");
 const { isCustomApplicationId } = require("../src/custom-applications");
 const {
   messageToState, createLineSplitter, parseArgs, validateOptions, readRuntimePort, run,
@@ -17,13 +18,14 @@ const msg = (tags, extra = {}) => ({ id: "x1", event: "message", topic: "t1", ta
 describe("ntfy bridge", () => {
   it("maps a state tag to a /state body with a default event", () => {
     assert.deepStrictEqual(messageToState(msg(["clawd-working"]), AGENT), {
-      agent_id: AGENT, session_id: "ntfy", state: "working", event: "PreToolUse",
+      agent_id: AGENT, session_id: "ntfy", session_title: "ntfy", state: "working", event: "PreToolUse",
     });
   });
 
   it("honours session and event tags", () => {
     const body = messageToState(msg(["clawd-attention", "clawd-session-job_7", "clawd-event-Stop"]), AGENT);
     assert.strictEqual(body.session_id, "job_7");
+    assert.strictEqual(body.session_title, "job_7", "the HUD shows the session tag as the session name");
     assert.strictEqual(body.event, "Stop");
   });
 
@@ -54,6 +56,14 @@ describe("ntfy bridge", () => {
     assert.strictEqual(opts.token, "tk");
     assert.match(validateOptions(parseArgs([], {})), /topic/);
     assert.match(validateOptions({ topic: "a", agentId: AGENT, server: "ftp://x" }), /http/);
+  });
+
+  it("rejects --server values that would break the topic path or carry credentials", () => {
+    const check = server => validateOptions({ topic: "a", agentId: AGENT, server });
+    assert.match(check("https://ntfy.sh/?x=1"), /query or fragment/);
+    assert.match(check("https://ntfy.sh/#a"), /query or fragment/);
+    assert.match(check("https://user:pass@ntfy.sh"), /credentials; use NTFY_TOKEN/);
+    assert.strictEqual(check("https://ntfy.example.com/sub/path"), null);
   });
 });
 
@@ -87,6 +97,14 @@ async function replay(homeDir, streams, forward) {
     },
   });
   return { cursors, logs };
+}
+
+// A body that yields `first` and then stalls until the connection is aborted.
+function stalledBody(signal, first) {
+  const body = new Readable({ read() {} });
+  body.push(Buffer.from(first));
+  signal.addEventListener("abort", () => body.destroy(new Error("idle")), { once: true });
+  return body;
 }
 
 describe("ntfy lifecycle", () => {
@@ -134,6 +152,81 @@ describe("ntfy lifecycle", () => {
     assert.deepStrictEqual(received, ["Stop", "PreToolUse", "UserPromptSubmit"]);
   });
 
+  it("keeps the cursor on the newest message when a reconnect replays it out of order", async t => {
+    const { homeDir, setPort } = runtime(t);
+    setPort(4200);
+    const a = frame("AAAAAAAAAAAA");
+    const b = frame("BBBBBBBBBBBB");
+    const bodies = [];
+    const { cursors } = await replay(homeDir, [[a, b], [b + a], []], async (_, body) => { bodies.push(body); return 200; });
+    assert.deepStrictEqual(cursors, [null, "BBBBBBBBBBBB", "BBBBBBBBBBBB"]);
+    assert.strictEqual(bodies.length, 2, "replayed duplicates are not forwarded again");
+  });
+
+  it("reconnects when the stream goes silent and keeps the topic out of the log", async t => {
+    const { homeDir, setPort } = runtime(t);
+    setPort(4200);
+    const control = new AbortController();
+    const logs = [];
+    const forwards = [];
+    let calls = 0;
+    await run(options, {
+      homeDir, signal: control.signal, idleMs: 50,
+      log: line => logs.push(line),
+      forward: async (_, body) => { forwards.push(body); return 200; },
+      wait: async () => { if (calls >= 2) control.abort(); },
+      fetchImpl: async (url, { signal }) => {
+        calls++;
+        const since = new URL(url).searchParams.get("since");
+        if (calls === 1) return { ok: true, body: stalledBody(signal, frame("AAAAAAAAAAAA")) };
+        return { ok: true, body: [Buffer.from(frame("BBBBBBBBBBBB"))] };
+      },
+    });
+    assert.strictEqual(calls, 2);
+    assert.deepStrictEqual(forwards.map(body => body.state), ["working", "working"]);
+    assert.match(logs[0], /^ntfy stream idle for \d+s, reconnecting$/);
+    assert.strictEqual(logs[1], "ntfy stream ended, retrying in 1000ms");
+    assert.ok(!logs.join("").includes(options.topic));
+  });
+
+  it("logs the subscription status code without the topic", async t => {
+    const { homeDir } = runtime(t);
+    const control = new AbortController();
+    const logs = [];
+    let calls = 0;
+    await run(options, {
+      homeDir, signal: control.signal,
+      log: line => logs.push(line),
+      wait: async () => { if (++calls >= 2) control.abort(); },
+      fetchImpl: async () => (calls === 0 ? { ok: false, status: 401 } : { ok: true, body: [] }),
+    });
+    assert.deepStrictEqual(logs, [
+      "ntfy subscription returned 401, retrying in 1000ms",
+      "ntfy stream ended, retrying in 2000ms",
+    ]);
+    assert.ok(!logs.join("").includes(options.topic));
+  });
+
+  it("resets the backoff only after a connection delivers a chunk", async t => {
+    const { homeDir } = runtime(t);
+    const control = new AbortController();
+    const delays = [];
+    const logs = [];
+    let calls = 0;
+    await run(options, {
+      homeDir, signal: control.signal,
+      log: line => logs.push(line),
+      wait: async ms => { delays.push(ms); if (delays.length >= 4) control.abort(); },
+      fetchImpl: async () => {
+        calls++;
+        return { ok: true, body: calls === 4 ? [Buffer.from(frame("AAAAAAAAAAAA"))] : [] };
+      },
+    });
+    assert.deepStrictEqual(delays, [1000, 2000, 4000, 1000]);
+    assert.strictEqual(logs.filter(line => line.includes("retrying")).length, 4, "one log line per reconnect");
+    assert.ok(!logs.join("").includes(options.topic));
+  });
+
   it("serializes forwarding within and across chunks and re-reads the port", async t => {
     const { homeDir, setPort } = runtime(t);
     setPort(4200);
@@ -150,7 +243,8 @@ describe("ntfy lifecycle", () => {
       return 200;
     });
     assert.deepStrictEqual(seen, [[4200, "working"], [4201, "attention"], [4201, "idle"]]);
-    assert.strictEqual(logs.length, 1);
+    // One forwarding failure, plus the "stream ended" line for the reconnect.
+    assert.strictEqual(logs.length, 2);
     assert.ok(!logs.join("").includes(options.topic));
   });
 
@@ -215,9 +309,9 @@ describe("ntfy lifecycle", () => {
     });
     assert.deepStrictEqual(subscriptions, ["/private-topic/json", "/private-topic/json?since=BBBBBBBBBBBB"]);
     assert.deepStrictEqual(requests, [
-      ["POST", "/state", { agent_id: AGENT, session_id: "ntfy", state: "attention", event: "Stop" }],
-      ["POST", "/state", { agent_id: AGENT, session_id: "ntfy", state: "working", event: "PreToolUse" }],
-      ["POST", "/state", { agent_id: AGENT, session_id: "ntfy", state: "thinking", event: "UserPromptSubmit" }],
+      ["POST", "/state", { agent_id: AGENT, session_id: "ntfy", session_title: "ntfy", state: "attention", event: "Stop" }],
+      ["POST", "/state", { agent_id: AGENT, session_id: "ntfy", session_title: "ntfy", state: "working", event: "PreToolUse" }],
+      ["POST", "/state", { agent_id: AGENT, session_id: "ntfy", session_title: "ntfy", state: "thinking", event: "UserPromptSubmit" }],
     ]);
   });
 });

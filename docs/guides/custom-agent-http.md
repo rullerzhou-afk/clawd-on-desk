@@ -85,6 +85,7 @@ Useful optional fields:
 | Field | Type | Purpose |
 |---|---|---|
 | `cwd` | string | Project directory shown in session UI |
+| `session_title` | string | Session name shown in the HUD, Dashboard and menus |
 | `tool_name` | string | Current tool name |
 | `tool_use_id` | string | Correlates tool lifecycle events |
 | `source_pid` | positive integer | Local terminal/process focus metadata |
