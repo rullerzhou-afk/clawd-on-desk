@@ -9,7 +9,10 @@ const { windowsUpdateMarkerPath } = require("../hooks/server-config");
 // already checked the downloaded file and whether installation is enabled.
 function guardWindowsInstaller(updater, options = {}) {
   const install = updater.doInstall;
-  if (typeof install !== "function") return;
+  if (typeof install !== "function") {
+    options.log?.("Could not guard the Windows update installer: updater has no doInstall function; cold start is not blocked while an update installs.");
+    return null;
+  }
 
   const marker = windowsUpdateMarkerPath(options.installDir || path.dirname(process.execPath), options);
   function clear() {
@@ -18,13 +21,31 @@ function guardWindowsInstaller(updater, options = {}) {
     }
   }
 
+  // A leftover marker is removed first so it is recreated with a fresh mtime;
+  // `wx` still refuses to follow a link planted in that gap.
+  function writeMarker() {
+    try { fs.unlinkSync(marker); } catch (err) {
+      if (err.code !== "ENOENT") throw err;
+    }
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(marker, "", { flag: "wx", mode: 0o600 });
+  }
+
+  function markInstallPending() {
+    try {
+      writeMarker();
+    } catch (err) {
+      // The guard is best-effort; quitting must never depend on it.
+      options.log?.("Could not create the Windows update marker: " + err.code);
+    }
+  }
+
   // Only the primary app reaches updater setup. A competing launch must
   // never clear the marker while the original instance is shutting down.
   clear();
   updater.doInstall = function guardedInstall(...args) {
     try {
-      fs.mkdirSync(path.dirname(marker), { recursive: true });
-      fs.writeFileSync(marker, "", { flag: "wx", mode: 0o600 });
+      writeMarker();
     } catch (err) {
       // The guard is best-effort. Preserve the installer's original result.
       options.log?.("Could not create the Windows update marker: " + err.code);
@@ -44,6 +65,8 @@ function guardWindowsInstaller(updater, options = {}) {
       }
     }
   };
+
+  return { markInstallPending };
 }
 
 module.exports = { guardWindowsInstaller };

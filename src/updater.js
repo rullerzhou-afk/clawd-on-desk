@@ -338,6 +338,7 @@ function initUpdater(ctx, deps = {}) {
   let activeCheck = null;
   let repoRootCache;
   let autoUpdaterInstance = null;
+  let windowsInstallGuard = null;
   let installRequested = false;
   // Same-process download fact. electron-updater owns the verified payload;
   // a bubble closing must not discard it or invent a persisted installer path.
@@ -1044,7 +1045,7 @@ function initUpdater(ctx, deps = {}) {
       autoUpdaterInstance.autoInstallOnAppQuit = true;
       if (app.isPackaged && runtimePlatform === "win32") {
         const { guardWindowsInstaller } = require("./windows-update-guard");
-        guardWindowsInstaller(autoUpdaterInstance, {
+        windowsInstallGuard = guardWindowsInstaller(autoUpdaterInstance, {
           installDir: deps.installDir, homeDir: deps.homeDir, log,
         });
       }
@@ -1052,6 +1053,22 @@ function initUpdater(ctx, deps = {}) {
     } catch (err) {
       log(`ERROR: electron-updater load failed: ${err.message}`);
       return null;
+    }
+  }
+
+  // electron-updater installs a downloaded update in its own quit handler,
+  // long after the hook server has stopped. Write the marker now so the hook
+  // does not cold start Clawd into that installer. If the app then exits without
+  // installing (for example with a non-zero exit code), the marker only keeps
+  // the hook from cold starting for up to 5 minutes; a manual start clears it.
+  function markWindowsInstallOnQuit() {
+    try {
+      if (!app.isPackaged || runtimePlatform !== "win32") return;
+      if (!downloadedUpdate || installRequested) return;
+      if (!autoUpdaterInstance || !autoUpdaterInstance.autoInstallOnAppQuit) return;
+      windowsInstallGuard?.markInstallPending();
+    } catch (err) {
+      log(`Could not mark the Windows install on quit: ${err && err.message}`);
     }
   }
 
@@ -1854,6 +1871,7 @@ function initUpdater(ctx, deps = {}) {
     clearUpdateError,
     getUpdateMenuItem,
     getUpdateMenuLabel,
+    markWindowsInstallOnQuit,
     // ── #329 scheduler hooks (Phase 2+3) ──
     quietDiscover,
     handlePendingVersion,

@@ -5590,6 +5590,7 @@ const {
   clearUpdateError,
   getUpdateMenuItem,
   getUpdateMenuLabel,
+  markWindowsInstallOnQuit,
   reconcilePendingOnStartup,
   onSilentModeExit: updaterOnSilentModeExit,
   startUpdateScheduler,
@@ -7020,6 +7021,12 @@ if (!gotTheLock) {
     if (_codexRemoteFallbackNotice) _codexRemoteFallbackNotice.dispose();
     claudeTurnAskReminder.dispose();
     _perm.cleanup();
+    // Must precede _server.cleanup(): once the hook port is gone, a SessionStart
+    // hook that finds no marker would cold start Clawd into the installer that
+    // electron-updater is about to run on quit.
+    try { markWindowsInstallOnQuit(); } catch (err) {
+      updateLog(`Could not mark the Windows install on quit: ${err && err.message}`);
+    }
     _server.cleanup();
     if (_lanWss) _lanWss.cleanup();
     _updateBubble.cleanup();

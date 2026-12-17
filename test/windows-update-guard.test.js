@@ -6,8 +6,9 @@ const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { NsisUpdater } = require("electron-updater");
+const { BaseUpdater, NsisUpdater } = require("electron-updater");
 const initUpdater = require("../src/updater");
+const { guardWindowsInstaller } = require("../src/windows-update-guard");
 const { windowsUpdateMarkerPath } = require("../hooks/server-config");
 const {
   AUTO_START_ARG,
@@ -144,13 +145,15 @@ test("a fresh marker skips both the launch and the port polling", (t) => {
   const f = fixture(t);
   fs.mkdirSync(path.dirname(f.marker), { recursive: true });
   fs.writeFileSync(f.marker, "");
+  const timers = [];
   const calls = f.launch({
     setTimeout() {
-      calls.push("timer");
+      timers.push("poll-timer");
       return "poll-timer";
     },
   });
   assert.deepEqual(calls, ["probe", 0]);
+  assert.deepEqual(timers, []);
 });
 
 test("an expired marker launches with the auto-start flag and hands the child to the port wait", (t) => {
@@ -260,4 +263,152 @@ test("source builds and non-Windows updaters never arm the guard", (t) => {
     setup(f, () => true, options).quit(0);
     assert.equal(fs.existsSync(f.marker), false);
   }
+});
+
+function writeStaleMarker(f, content = "") {
+  fs.mkdirSync(path.dirname(f.marker), { recursive: true });
+  fs.writeFileSync(f.marker, content);
+  const stale = new Date(Date.now() - 6 * 60 * 1000);
+  fs.utimesSync(f.marker, stale, stale);
+}
+
+function markerIsFresh(f) {
+  return Math.abs(fs.statSync(f.marker).mtimeMs - Date.now()) < 60 * 1000;
+}
+
+// The updater as quit-time marking sees it: the real install / quit-handler
+// methods, a fake NSIS doInstall, and a way to simulate update-downloaded.
+function quitFixture(t, overrides = {}) {
+  const f = fixture(t);
+  const handlers = {};
+  const updater = new EventEmitter();
+  Object.assign(updater, {
+    doInstall: () => true,
+    autoDownload: false,
+    autoInstallOnAppQuit: true,
+    on(event, handler) { handlers[event] = handler; },
+    checkForUpdates: async () => null,
+    quitAndInstall: () => true,
+    downloadUpdate() {},
+  });
+  const api = initUpdater({ updateLog() {}, t: key => key }, {
+    platform: "win32", arch: "x64", app: { isPackaged: true, getVersion: () => "1.0.0" },
+    autoUpdaterFactory: () => updater, installDir: f.installDir, homeDir: f.homeDir,
+    ...overrides,
+  });
+  api.setupAutoUpdater();
+  return { f, updater, api, downloaded: (version) => handlers["update-downloaded"]({ version }) };
+}
+
+test("markInstallPending recreates a stale marker as a fresh empty file", (t) => {
+  const f = fixture(t);
+  const guard = guardWindowsInstaller(Object.assign(new EventEmitter(), { doInstall: () => true }), {
+    installDir: f.installDir, homeDir: f.homeDir,
+  });
+  writeStaleMarker(f, "leftover");
+  assert.equal(markerIsFresh(f), false);
+  guard.markInstallPending();
+  assert.equal(fs.statSync(f.marker).size, 0);
+  assert.ok(fs.statSync(f.marker).isFile());
+  assert.ok(markerIsFresh(f));
+  assert.deepEqual(f.launch(), ["probe", 0]);
+});
+
+test("markInstallPending reports an unwritable marker instead of throwing", (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.homeDir, ".clawd"), "preserve");
+  const logs = [];
+  const guard = guardWindowsInstaller(Object.assign(new EventEmitter(), { doInstall: () => true }), {
+    installDir: f.installDir, homeDir: f.homeDir, log: (message) => logs.push(message),
+  });
+  assert.doesNotThrow(() => guard.markInstallPending());
+  assert.ok(logs.some((message) => /^Could not create the Windows update marker: /.test(message)));
+  assert.equal(fs.readFileSync(path.join(f.homeDir, ".clawd"), "utf8"), "preserve");
+});
+
+test("an updater without doInstall logs that cold start protection is off", (t) => {
+  const f = fixture(t);
+  const logs = [];
+  const updater = new EventEmitter();
+  Object.assign(updater, { autoInstallOnAppQuit: true, on() {}, checkForUpdates: async () => null });
+  const api = initUpdater({ updateLog: (message) => logs.push(message), t: key => key }, {
+    platform: "win32", arch: "x64", app: { isPackaged: true, getVersion: () => "1.0.0" },
+    autoUpdaterFactory: () => updater, installDir: f.installDir, homeDir: f.homeDir,
+  });
+  api.setupAutoUpdater();
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /no doInstall function; cold start is not blocked/);
+  assert.doesNotThrow(() => api.markWindowsInstallOnQuit());
+  assert.equal(fs.existsSync(f.marker), false);
+});
+
+test("quitting with a downloaded update marks the install before the hook server stops", async (t) => {
+  const h = quitFixture(t);
+  h.api.markWindowsInstallOnQuit();
+  assert.equal(fs.existsSync(h.f.marker), false, "no downloaded update: nothing to mark");
+  await h.downloaded("1.1.0");
+  h.api.markWindowsInstallOnQuit();
+  assert.equal(fs.existsSync(h.f.marker), true);
+  assert.ok(markerIsFresh(h.f));
+  assert.deepEqual(h.f.launch(), ["probe", 0]);
+});
+
+test("the quit marker is skipped after quitAndInstall or when install-on-quit is off", async (t) => {
+  const requested = quitFixture(t);
+  await requested.downloaded("1.1.0");
+  await requested.api.getUpdateMenuItem().click();
+  requested.api.markWindowsInstallOnQuit();
+  assert.equal(fs.existsSync(requested.f.marker), false, "quitAndInstall writes the marker itself in doInstall");
+
+  const disabled = quitFixture(t);
+  await disabled.downloaded("1.1.0");
+  disabled.updater.autoInstallOnAppQuit = false;
+  disabled.api.markWindowsInstallOnQuit();
+  assert.equal(fs.existsSync(disabled.f.marker), false);
+  disabled.updater.autoInstallOnAppQuit = true;
+  disabled.api.markWindowsInstallOnQuit();
+  assert.equal(fs.existsSync(disabled.f.marker), true);
+});
+
+test("the quit marker is never written by non-Windows or unpackaged updaters", async (t) => {
+  for (const options of [{ platform: "darwin" }, { app: { isPackaged: false } }]) {
+    const h = quitFixture(t, options);
+    await h.downloaded("1.1.0");
+    h.api.markWindowsInstallOnQuit();
+    assert.equal(fs.existsSync(h.f.marker), false);
+  }
+});
+
+test("doInstall refreshes a pre-written marker and still clears it when the installer fails", (t) => {
+  const f = fixture(t);
+  const failed = setup(f, () => false);
+  writeStaleMarker(f);
+  assert.equal(failed.updater.doInstall(), false);
+  assert.equal(fs.existsSync(f.marker), false);
+  const started = setup(f, function () {
+    assert.equal(fs.readFileSync(f.marker, "utf8"), "");
+    assert.ok(markerIsFresh(f));
+    return true;
+  });
+  writeStaleMarker(f);
+  assert.equal(started.updater.doInstall(), true);
+  assert.ok(markerIsFresh(f));
+  started.updater.emit("error", new Error("spawn failed"));
+  assert.equal(fs.existsSync(f.marker), false);
+});
+
+test("electron-updater still exposes the NSIS doInstall hook the guard wraps", () => {
+  assert.equal(typeof NsisUpdater.prototype.doInstall, "function");
+  assert.equal(NsisUpdater.prototype.install, BaseUpdater.prototype.install);
+  assert.match(BaseUpdater.prototype.install.toString(), /this\.doInstall\(/);
+  assert.match(BaseUpdater.prototype.addQuitHandler.toString(), /this\.install\(true, false\)/);
+});
+
+test("main.js marks the Windows install on quit before the hook server stops", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8").replace(/\r\n/g, "\n");
+  const cleanupStart = source.indexOf("quitCleanupStarted = true;");
+  const markIndex = source.search(/try \{ markWindowsInstallOnQuit\(\); \} catch \(err\) \{/);
+  const serverCleanupIndex = source.search(/\n[ \t]*_server\.cleanup\(\);/);
+  assert.ok(cleanupStart !== -1 && markIndex > cleanupStart && serverCleanupIndex !== -1);
+  assert.ok(markIndex < serverCleanupIndex, "the marker must exist before _server.cleanup() closes the hook port");
 });
