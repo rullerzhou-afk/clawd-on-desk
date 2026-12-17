@@ -452,6 +452,7 @@ const updateRegistry = {
   sessionHudEnabled: requireBoolean("sessionHudEnabled"),
   sessionStatusBadgeEnabled: requireBoolean("sessionStatusBadgeEnabled"),
   sessionHudShowStateLabels: requireBoolean("sessionHudShowStateLabels"),
+  sessionHudStateLabelStyle: requireEnum("sessionHudStateLabelStyle", ["classic", "text", "dot-text"]),
   sessionHudShowElapsed: requireBoolean("sessionHudShowElapsed"),
   sessionHudShowContextUsage: requireBoolean("sessionHudShowContextUsage"),
   sessionHudHideCompletedCodexEphemeral: requireBoolean("sessionHudHideCompletedCodexEphemeral"),

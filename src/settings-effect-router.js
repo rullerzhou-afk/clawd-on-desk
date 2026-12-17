@@ -383,6 +383,7 @@ function createSettingsEffectRouter(options = {}) {
       "sessionHudEnabled" in changes
       || "sessionStatusBadgeEnabled" in changes
       || "sessionHudShowStateLabels" in changes
+      || "sessionHudStateLabelStyle" in changes
       || "sessionHudShowElapsed" in changes
       || "sessionHudShowContextUsage" in changes
       || "sessionHudShowQuota" in changes

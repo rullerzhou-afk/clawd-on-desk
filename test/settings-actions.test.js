@@ -224,6 +224,16 @@ describe("updateRegistry pure-data validators", () => {
     assert.strictEqual(updateRegistry.preMiniY(Infinity, deps).status, "error");
   });
 
+  it("accepts only the supported HUD status label styles", () => {
+    const validate = updateRegistry.sessionHudStateLabelStyle;
+    for (const style of ["classic", "text", "dot-text"]) {
+      assert.strictEqual(validate(style).status, "ok");
+    }
+    for (const invalid of ["", "other", true, null]) {
+      assert.strictEqual(validate(invalid).status, "error");
+    }
+  });
+
   it("function-form boolean fields reject non-booleans", () => {
     const deps = { snapshot: baseSnapshot };
     for (const key of [

@@ -114,6 +114,7 @@ describe("prefs.getDefaults", () => {
     assert.strictEqual(d.sessionHudEnabled, true);
     assert.strictEqual(d.sessionStatusBadgeEnabled, false);
     assert.strictEqual(d.sessionHudShowStateLabels, true);
+    assert.strictEqual(d.sessionHudStateLabelStyle, "classic");
     assert.strictEqual(d.sessionHudShowElapsed, false);
     assert.strictEqual(d.sessionHudShowContextUsage, true);
     assert.strictEqual(d.sessionHudShowQuota, true);
@@ -339,6 +340,7 @@ describe("prefs.validate", () => {
       sessionHudEnabled: "yes",
       sessionStatusBadgeEnabled: "yes",
       sessionHudShowStateLabels: "yes",
+      sessionHudStateLabelStyle: "unknown",
       sessionHudShowElapsed: "yes",
       sessionHudShowContextUsage: "yes",
       quotaRingDisplayMode: "available",
@@ -372,6 +374,7 @@ describe("prefs.validate", () => {
     assert.strictEqual(v.sessionHudEnabled, true);
     assert.strictEqual(v.sessionStatusBadgeEnabled, false);
     assert.strictEqual(v.sessionHudShowStateLabels, true);
+    assert.strictEqual(v.sessionHudStateLabelStyle, "classic");
     assert.strictEqual(v.sessionHudShowElapsed, false);
     assert.strictEqual(v.sessionHudShowContextUsage, true);
     assert.strictEqual(v.quotaRingDisplayMode, "used");
@@ -522,6 +525,7 @@ describe("prefs.validate", () => {
       sessionHudEnabled: false,
       sessionStatusBadgeEnabled: true,
       sessionHudShowStateLabels: false,
+      sessionHudStateLabelStyle: "text",
       sessionHudShowElapsed: false,
       sessionHudShowContextUsage: false,
       sessionHudCleanupDetached: true,
@@ -554,6 +558,7 @@ describe("prefs.validate", () => {
     assert.strictEqual(v.sessionHudEnabled, false);
     assert.strictEqual(v.sessionStatusBadgeEnabled, true);
     assert.strictEqual(v.sessionHudShowStateLabels, false);
+    assert.strictEqual(v.sessionHudStateLabelStyle, "text");
     assert.strictEqual(v.sessionHudShowElapsed, false);
     assert.strictEqual(v.sessionHudShowContextUsage, false);
     assert.strictEqual(v.sessionHudCleanupDetached, true);

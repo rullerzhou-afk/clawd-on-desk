@@ -332,6 +332,14 @@ describe("settings-effect-router", () => {
     ]);
 
     calls.length = 0;
+    emit({ sessionHudStateLabelStyle: "text" });
+    assert.deepStrictEqual(calls, [
+      ["updateMirrors", { sessionHudStateLabelStyle: "text" }],
+      ["syncSessionHudVisibility"],
+      ["repositionFloatingBubbles"],
+    ]);
+
+    calls.length = 0;
     emit({ sessionHudShowContextUsage: false });
     assert.deepStrictEqual(calls, [
       ["updateMirrors", { sessionHudShowContextUsage: false }],

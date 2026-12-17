@@ -728,6 +728,7 @@ module.exports = function initSessionHud(ctx) {
     hudWindow.webContents.send("session-hud:session-snapshot", {
       ...snapshot,
       hudShowStateLabels: ctx.sessionHudShowStateLabels !== false,
+      hudStateLabelStyle: ctx.sessionHudStateLabelStyle,
       hudShowElapsed: ctx.sessionHudShowElapsed !== false,
       hudShowContextUsage: ctx.sessionHudShowContextUsage !== false,
       hudShowQuota: ctx.sessionHudShowQuota !== false,

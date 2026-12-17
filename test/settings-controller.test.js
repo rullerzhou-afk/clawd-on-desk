@@ -64,6 +64,25 @@ describe("createSettingsController construction", () => {
   });
 });
 
+describe("session HUD status label style", () => {
+  it("preserves the old label switch and restores the selected style on relaunch", async () => {
+    const prefsPath = makeTempPath();
+    const old = { ...prefs.getDefaults(), sessionHudShowStateLabels: false };
+    delete old.sessionHudStateLabelStyle;
+    fs.writeFileSync(prefsPath, JSON.stringify(old));
+    const controller = createSettingsController({ prefsPath });
+    assert.strictEqual(controller.get("sessionHudStateLabelStyle"), "classic");
+    assert.strictEqual(controller.get("sessionHudShowStateLabels"), false);
+    for (const style of ["text", "dot-text", "classic"]) {
+      const result = await controller.applyUpdate("sessionHudStateLabelStyle", style);
+      assert.strictEqual(result.status, "ok");
+      const restored = createSettingsController({ prefsPath });
+      assert.strictEqual(restored.get("sessionHudStateLabelStyle"), style);
+      assert.strictEqual(restored.get("sessionHudShowStateLabels"), false);
+    }
+  });
+});
+
 describe("quota ring display mode persistence", () => {
   it("accepts remaining through the controller and restores it after relaunch", async () => {
     const p = makeTempPath();
