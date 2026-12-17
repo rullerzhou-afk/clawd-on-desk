@@ -1342,8 +1342,19 @@ function createPetWindowRuntime(options = {}) {
     lastLogicalBounds = { x: next.x, y: next.y, width: next.width, height: next.height };
     if (!opts.adoptNative) {
       const display = findDisplayForPoint(next.x + next.width / 2, next.y + next.height / 2);
+      const bounds = display && isValidWorkArea(display.bounds) ? display.bounds : null;
       lastPlacement = display && Number.isFinite(display.id)
-        ? { displayId: display.id, x: next.x - display.workArea.x, y: next.y - display.workArea.y }
+        ? {
+          displayId: display.id,
+          x: next.x - display.workArea.x,
+          y: next.y - display.workArea.y,
+          // The display's bounds origin at placement time. A later topology
+          // change that moves it (macOS primary unplug) is what "follow the
+          // display" keys on; bounds rather than workArea, so a Dock or
+          // menu bar auto-hide that only reshapes the workArea never triggers it.
+          boundsX: bounds ? bounds.x : null,
+          boundsY: bounds ? bounds.y : null,
+        }
         : null;
     }
     writeGen += 1;
@@ -2811,11 +2822,18 @@ function createPetWindowRuntime(options = {}) {
     repositionAnchoredSurfaces();
   }
 
+  // Places the pet at an offset into a display's workArea, using the size that
+  // display resolves to and the visual clamp for the pet's visible margins.
+  function placePetAtWorkAreaOffset(workArea, x, y) {
+    const { width, height } = getEffectiveCurrentPixelSize(workArea);
+    const clamped = clampToScreenVisual(workArea.x + x, workArea.y + y, width, height, { workArea });
+    applyPetWindowBounds({ ...clamped, width, height }, { workArea });
+    syncHitWin();
+  }
+
   function rematerializePetAfterTopologyChange(removedDisplay) {
     const current = getPetWindowBounds();
-    if (!current) return;
-    const size = getEffectiveCurrentPixelSize();
-    const clamped = clampToScreenVisual(current.x, current.y, size.width, size.height);
+    if (!current) return false;
 
     // Remember the user's placement only when the pet stood on the display
     // going away. lastPlacement must be read before the write below, which
@@ -2828,6 +2846,29 @@ function createPetWindowRuntime(options = {}) {
         x: lastPlacement.x,
         y: lastPlacement.y,
       };
+    }
+
+    // Follow the display the pet is on when that display itself moved:
+    // unplugging the primary screen on macOS re-roots the surviving screen at
+    // (0,0), and clamping the stale coordinates would push the pet to that
+    // screen's edge instead of keeping its offset. The test is on the display's
+    // bounds origin, not its workArea origin: a Dock or menu bar auto-hide only
+    // reshapes the workArea and must leave the pet where it is. Enabled on
+    // macOS only — Windows and Linux move windows their own way on a primary
+    // switch, and this has only been verified on a Mac. Unmoved bounds never
+    // follow, so an ordinary metrics change cannot pull the pet back through a
+    // stale lastPlacement (see its comment above).
+    if (isMac && lastPlacement && !dragLocked && !settingsSizePreviewSyncFrozen
+      && !isRoamAnimating()) {
+      const display = getAllDisplays().find((item) => item.id === lastPlacement.displayId);
+      const workArea = display && display.workArea;
+      const bounds = display && isValidWorkArea(display.bounds) ? display.bounds : null;
+      if (isValidWorkArea(workArea) && bounds
+        && Number.isFinite(lastPlacement.boundsX) && Number.isFinite(lastPlacement.boundsY)
+        && (bounds.x !== lastPlacement.boundsX || bounds.y !== lastPlacement.boundsY)) {
+        placePetAtWorkAreaOffset(workArea, lastPlacement.x, lastPlacement.y);
+        return true;
+      }
     }
 
     // Only mini transitions defer topology changes: mini caches its workArea
@@ -2843,8 +2884,11 @@ function createPetWindowRuntime(options = {}) {
     // the old physical clamp/viewport offset must then be cleared. Always
     // refresh the materialization snapshot; applyPetWindowBounds() already
     // skips the native setBounds() call when the physical rect is unchanged.
+    const size = getEffectiveCurrentPixelSize();
+    const clamped = clampToScreenVisual(current.x, current.y, size.width, size.height);
     applyPetWindowBounds({ ...clamped, width: size.width, height: size.height });
     syncHitWin();
+    return false;
   }
 
   function handleDisplayMetricsChanged() {
@@ -2859,7 +2903,7 @@ function createPetWindowRuntime(options = {}) {
     clearObservedClampInsets();
     reapplyMacVisibility();
     const win = getRenderWindow();
-    if (!isLiveWindow(win)) return;
+    if (!isLiveWindow(win)) return false;
     // §4.5 point 4.5-4: a topology change mid-mini-transition (enter/exit
     // animation in flight) used to be dropped here entirely — reflowing
     // against the OLD topology under the animation would fight the
@@ -2881,17 +2925,18 @@ function createPetWindowRuntime(options = {}) {
     // bug 4.5-4 already fixed for full transitions, just not peeks.
     if (getMiniTransitioning() || isMiniAnimating()) {
       notifyMiniTopologyChangedDuringTransition();
-      return;
+      return false;
     }
     if (getMiniMode()) {
       handleMiniDisplayChange();
-      return;
+      return false;
     }
     // #408 remains covered by the unconditional logical re-materialization:
     // a Windows sleep/wake size drift is snapped back to the effective size,
     // while a fully unchanged physical rect still avoids a native write.
-    rematerializePetAfterTopologyChange();
+    const placed = rematerializePetAfterTopologyChange();
     repositionAnchoredSurfaces();
+    return placed;
   }
 
   function handleDisplayRemoved(display) {
@@ -2903,7 +2948,7 @@ function createPetWindowRuntime(options = {}) {
     clearObservedClampInsets();
     reapplyMacVisibility();
     const win = getRenderWindow();
-    if (!isLiveWindow(win)) return;
+    if (!isLiveWindow(win)) return false;
     // §4.5 point 4.5-4 (coordinator-directed follow-up, batch 3): the same
     // gap handleDisplayMetricsChanged() had — a topology change landing
     // mid-mini-transition used to be silently dropped here too. Hand it to
@@ -2915,14 +2960,15 @@ function createPetWindowRuntime(options = {}) {
     // animation — see handleDisplayMetricsChanged()'s own comment above.
     if (getMiniTransitioning() || isMiniAnimating()) {
       notifyMiniTopologyChangedDuringTransition();
-      return;
+      return false;
     }
     if (getMiniMode()) {
       exitMiniMode();
-      return;
+      return false;
     }
-    rematerializePetAfterTopologyChange(display);
+    const placed = rematerializePetAfterTopologyChange(display);
     repositionAnchoredSurfaces();
+    return placed;
   }
 
   function handleDisplayAdded(display) {
@@ -2930,7 +2976,7 @@ function createPetWindowRuntime(options = {}) {
       ? pendingDisplayRestore : null;
     // Consume this reconnect even when a protected interaction takes priority.
     if (restore) pendingDisplayRestore = null;
-    let restored = false;
+    let placed = false;
     invalidateDisplaysCache();
     invalidateHitGeometryForTopologyChange();
     // PR #751 second-review C-4 (Codex B4): see handleDisplayMetricsChanged()'s
@@ -2953,21 +2999,15 @@ function createPetWindowRuntime(options = {}) {
         handleMiniDisplayChange();
       } else if (restore && isValidWorkArea(display.workArea)
         && !dragLocked && !settingsSizePreviewSyncFrozen && !isRoamAnimating()) {
-        const workArea = display.workArea;
-        const { width, height } = getEffectiveCurrentPixelSize(workArea);
-        const clamped = clampToScreenVisual(
-          workArea.x + restore.x, workArea.y + restore.y, width, height, { workArea }
-        );
-        applyPetWindowBounds({ ...clamped, width, height }, { workArea });
-        syncHitWin();
+        placePetAtWorkAreaOffset(display.workArea, restore.x, restore.y);
         flushRuntimeStateToPrefs();
-        restored = true;
+        placed = true;
       } else {
-        rematerializePetAfterTopologyChange();
+        placed = rematerializePetAfterTopologyChange();
       }
     }
     repositionAnchoredSurfaces();
-    return restored;
+    return placed;
   }
 
   return {
