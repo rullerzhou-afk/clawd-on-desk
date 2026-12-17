@@ -21,14 +21,23 @@ function guardWindowsInstaller(updater, options = {}) {
     }
   }
 
-  // A leftover marker is removed first so it is recreated with a fresh mtime;
-  // `wx` still refuses to follow a link planted in that gap.
+  // The marker is written to a temp file and renamed over the old one, so a
+  // hook never observes a moment without a marker and a leftover gets a fresh
+  // mtime. rename replaces the path itself and so cannot follow a link there,
+  // and `wx` keeps the temp file from following one either.
   function writeMarker() {
-    try { fs.unlinkSync(marker); } catch (err) {
+    const tmp = marker + ".tmp";
+    try { fs.unlinkSync(tmp); } catch (err) {
       if (err.code !== "ENOENT") throw err;
     }
     fs.mkdirSync(path.dirname(marker), { recursive: true });
-    fs.writeFileSync(marker, "", { flag: "wx", mode: 0o600 });
+    fs.writeFileSync(tmp, "", { flag: "wx", mode: 0o600 });
+    try {
+      fs.renameSync(tmp, marker);
+    } catch (err) {
+      try { fs.unlinkSync(tmp); } catch {}
+      throw err;
+    }
   }
 
   function markInstallPending() {

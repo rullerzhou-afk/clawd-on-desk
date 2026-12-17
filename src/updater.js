@@ -339,6 +339,7 @@ function initUpdater(ctx, deps = {}) {
   let repoRootCache;
   let autoUpdaterInstance = null;
   let windowsInstallGuard = null;
+  let quitStarted = false;
   let installRequested = false;
   // Same-process download fact. electron-updater owns the verified payload;
   // a bubble closing must not discard it or invent a persisted installer path.
@@ -1058,10 +1059,14 @@ function initUpdater(ctx, deps = {}) {
 
   // electron-updater installs a downloaded update in its own quit handler,
   // long after the hook server has stopped. Write the marker now so the hook
-  // does not cold start Clawd into that installer. If the app then exits without
-  // installing (for example with a non-zero exit code), the marker only keeps
-  // the hook from cold starting for up to 5 minutes; a manual start clears it.
+  // does not cold start Clawd into that installer. A download that finishes
+  // during the quit drain re-enters here from update-downloaded, because the
+  // second before-quit round no longer reaches the cleanup. If the app then
+  // exits without installing (for example with a non-zero exit code), the
+  // marker only keeps the hook from cold starting for up to 5 minutes; a
+  // manual start clears it.
   function markWindowsInstallOnQuit() {
+    quitStarted = true;
     try {
       if (!app.isPackaged || runtimePlatform !== "win32") return;
       if (!downloadedUpdate || installRequested) return;
@@ -1600,6 +1605,7 @@ function initUpdater(ctx, deps = {}) {
       downloadedUpdate = Object.freeze({ version });
       clearActiveCheck();
       installRequested = false;
+      if (quitStarted) markWindowsInstallOnQuit();
       publishUpdateCheckSnapshot("ready", downloadedUpdate);
       rebuildMenus();
       clearOverlay();

@@ -20,6 +20,7 @@ const INITIAL_DISCOVER_TIMEOUT_MS = 300;
 const STARTUP_READY_TIMEOUT_MS = 6000;
 const STARTUP_DISCOVER_TIMEOUT_MS = 100;
 const STARTUP_POLL_INTERVAL_MS = 100;
+const WINDOWS_UPDATE_MARKER_FUTURE_TOLERANCE_MS = 2 * 1000;
 
 function waitForClawdPort(options, callback) {
   const discover = options.discoverClawdPort || discoverClawdPort;
@@ -198,7 +199,11 @@ function windowsInstallInProgress(installDir, options) {
     const marker = windowsUpdateMarkerPath(installDir, options);
     const stat = fs.lstatSync(marker);
     const age = (options.now || Date.now)() - Math.floor(stat.mtimeMs);
-    return stat.isFile() && stat.size === 0 && age >= 0 && age < 5 * 60 * 1000;
+    // On Windows a file's mtime can be about 1 ms ahead of Date.now() right
+    // after writing, so allow a small negative age. A marker clearly from the
+    // future (clock moved back) must still not suppress the cold start.
+    return stat.isFile() && stat.size === 0
+      && age >= -WINDOWS_UPDATE_MARKER_FUTURE_TOLERANCE_MS && age < 5 * 60 * 1000;
   } catch {
     return false;
   }
