@@ -363,6 +363,7 @@ module.exports = function initSessionHud(ctx) {
   let latestSnapshot = null;
   let hudFlippedAbove = false;
   let lastReservedOffset = 0;
+  let statusBadgeWasVisible = false;
   const hiddenDestroyTimers = { hud: null, ring: null, badge: null };
   // Pet-attached quota ring — a sibling floating window (quota-ring.html) that
   // shares this module's reveal / pin / grace / hot-zone lifecycle. The HUD now
@@ -737,7 +738,10 @@ module.exports = function initSessionHud(ctx) {
         && ringWindow.webContents && !ringWindow.webContents.isDestroyed()) {
       ringWindow.webContents.send("quota-ring:lang-change", payload);
     }
-    if (statusBadgeWindow && !statusBadgeWindow.isDestroyed() && statusBadgeDidFinishLoad
+    // A marker window can outlive its preference (default mode keeps hidden
+    // renderers warm). Once the preference is off it must receive no IPC.
+    if (ctx.sessionStatusBadgeEnabled
+        && statusBadgeWindow && !statusBadgeWindow.isDestroyed() && statusBadgeDidFinishLoad
         && statusBadgeWindow.webContents && !statusBadgeWindow.webContents.isDestroyed()) {
       statusBadgeWindow.webContents.send("session-hud:lang-change", payload);
     }
@@ -804,13 +808,14 @@ module.exports = function initSessionHud(ctx) {
       cancelHiddenDestroy("badge");
       statusBadgeWindow = null;
       statusBadgeDidFinishLoad = false;
-      notifyReservedOffsetIfChanged();
+      notifyStatusBadgeVisibilityChanged();
     });
     return statusBadgeWindow;
   }
 
   function hideStatusBadge() {
     if (statusBadgeWindow && !statusBadgeWindow.isDestroyed()) statusBadgeWindow.hide();
+    notifyStatusBadgeVisibilityChanged();
     scheduleHiddenDestroy("badge");
   }
 
@@ -822,6 +827,7 @@ module.exports = function initSessionHud(ctx) {
       keepOutOfTaskbar(win);
       if (isMac) deferMacFloatingVisibility(ctx, win);
       else if (typeof ctx.reapplyMacVisibility === "function") ctx.reapplyMacVisibility();
+      notifyStatusBadgeVisibilityChanged();
     }
   }
 
@@ -1252,6 +1258,17 @@ module.exports = function initSessionHud(ctx) {
     if (next === lastReservedOffset) return;
     lastReservedOffset = next;
     if (typeof ctx.onReservedOffsetChange === "function") ctx.onReservedOffsetChange(next);
+  }
+
+  // The marker is avoided by its own bounds (not the reserved offset), so its
+  // appear/disappear edges ride the same bubble repositioning callback. The
+  // window only ever exists while the preference is on, which keeps the
+  // preference-off path identical to main.
+  function notifyStatusBadgeVisibilityChanged() {
+    const visible = !!(statusBadgeWindow && !statusBadgeWindow.isDestroyed() && statusBadgeWindow.isVisible());
+    if (visible === statusBadgeWasVisible) return;
+    statusBadgeWasVisible = visible;
+    if (typeof ctx.onReservedOffsetChange === "function") ctx.onReservedOffsetChange(lastReservedOffset);
   }
 
   function cleanup() {

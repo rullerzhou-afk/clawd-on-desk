@@ -80,6 +80,9 @@ function createTopmostRuntime(options = {}) {
   const getUpdateBubbleWindow = options.getUpdateBubbleWindow || (() => null);
   const getSessionHudWindow = options.getSessionHudWindow || (() => null);
   const getQuotaRingWindow = options.getQuotaRingWindow || (() => null);
+  // The attention marker sits beside the pet like the quota ring: created
+  // non-topmost on macOS, so it depends on the same replay and watchdog.
+  const getSessionStatusBadgeWindow = options.getSessionStatusBadgeWindow || (() => null);
   const getContextMenuOwner = options.getContextMenuOwner || (() => null);
   const getNearestWorkArea = options.getNearestWorkArea || (() => null);
   const getPetWindowBounds = options.getPetWindowBounds || (() => null);
@@ -375,6 +378,7 @@ function createTopmostRuntime(options = {}) {
     apply(getUpdateBubbleWindow());
     apply(getSessionHudWindow());
     apply(getQuotaRingWindow());
+    apply(getSessionStatusBadgeWindow());
     apply(getContextMenuOwner());
     syncImeEditingPetDodge();
   }
@@ -772,6 +776,11 @@ function createTopmostRuntime(options = {}) {
       const quotaRingWin = getQuotaRingWindow();
       if (isLiveWindow(quotaRingWin) && quotaRingWin.isVisible()) {
         reassertWindowAndTaskbar(quotaRingWin, { topmost: floatingTopmostMode });
+      }
+
+      const statusBadgeWin = getSessionStatusBadgeWindow();
+      if (isLiveWindow(statusBadgeWin) && statusBadgeWin.isVisible()) {
+        reassertWindowAndTaskbar(statusBadgeWin, { topmost: floatingTopmostMode });
       }
 
       const contextMenuOwner = getContextMenuOwner();

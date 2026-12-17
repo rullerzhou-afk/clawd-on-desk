@@ -63,23 +63,17 @@ describe("session attention marker renderer contract", () => {
   const hud = fs.readFileSync(path.join(root, "session-hud.js"), "utf8");
 
   it("receives only the marker kind and opens the dashboard without exposing counts", () => {
-    assert.match(hud, /"session-status-badge:snapshot", \{ kind: attention.current\(\) \}/);
     assert.match(renderer, /sessionStatusBadgeAPI\.openDashboard\(\)/);
     assert.doesNotMatch(renderer, /ackCompletion|metric-count|toggleCollapsed/);
     assert.match(html, /\.marker-attention/);
     assert.match(html, /\.marker-done/);
   });
 
-  it("keeps the badge independent from the click-revealed legacy list", () => {
-    assert.match(hud, /function syncStatusBadge\(/);
-    assert.match(hud, /function statusBadgeEligible\(/);
-    assert.match(hud, /enabled: ctx\.sessionStatusBadgeEnabled/);
-    assert.doesNotMatch(
-      hud.match(/function statusBadgeEligible\([\s\S]*?\n  \}/)[0],
-      /ctx\.sessionHudEnabled/
-    );
-    assert.match(hud, /syncStatusBadge\(snapshot, scale, statusBadgeComputed, options\)/);
-    assert.match(hud, /session-status-badge\.html/);
+  // The snapshot payload shape is verified behaviourally below (the renderer
+  // only ever receives `{ kind }`); here we only guard the channel name.
+  it("publishes the marker on its own channel", () => {
+    assert.match(hud, /"session-status-badge:snapshot"/);
+    assert.match(hud, /"session-hud:lang-change"/);
   });
 
   it("wires the independent preference through preferences, settings, and main", () => {
@@ -88,14 +82,16 @@ describe("session attention marker renderer contract", () => {
     const main = fs.readFileSync(path.join(root, "main.js"), "utf8");
     assert.match(prefs, /sessionStatusBadgeEnabled: \{ type: "boolean", default: false \}/);
     assert.match(sessions, /key: "sessionStatusBadgeEnabled"/);
-    assert.match(main, /let sessionStatusBadgeEnabled = _settingsController\.get\("sessionStatusBadgeEnabled"\)/);
+    // Guards that the preference is read from the store and mirrored into the
+    // HUD context; the exact declaration form is free to change.
+    assert.match(main, /sessionStatusBadgeEnabled = _settingsController\.get\("sessionStatusBadgeEnabled"\)/);
     assert.match(main, /get sessionStatusBadgeEnabled\(\) \{ return sessionStatusBadgeEnabled; \}/);
     assert.match(main, /sessionStatusBadgeEnabled: \(v\) => \{ sessionStatusBadgeEnabled = v; \}/);
   });
 });
 
 // Exercise the production HUD coordinator without opening desktop windows.
-function createMarkerHarness() {
+function createMarkerHarness(extraCtx = {}) {
   const { EventEmitter } = require("node:events");
   const file = path.join(__dirname, "../src/session-hud.js");
   const localRequire = require("node:module").createRequire(file);
@@ -104,12 +100,13 @@ function createMarkerHarness() {
       super();
       this.visible = false;
       this.messages = [];
+      this.loadedFiles = [];
       this.webContents = Object.assign(new EventEmitter(), {
         isDestroyed: () => false,
         send: (name, payload) => this.messages.push([name, payload]),
       });
     }
-    loadFile() {}
+    loadFile(target) { this.loadedFiles.push(String(target)); }
     setBounds() {}
     showInactive() { this.visible = true; }
     hide() { this.visible = false; }
@@ -123,17 +120,20 @@ function createMarkerHarness() {
     setTimeout, clearTimeout, console,
   };
   require("node:vm").runInNewContext(fs.readFileSync(file, "utf8"), context);
+  const repositions = [];
   const ctx = {
     win: new Window(), sessionHudEnabled: true, sessionHudPinned: true,
     sessionStatusBadgeEnabled: true,
     getPetWindowBounds: () => ({ x: 260, y: 180, width: 100, height: 100 }),
     getHitRectScreen: () => ({ left: 260, top: 180, right: 360, bottom: 280 }),
+    onReservedOffsetChange: () => repositions.push("reposition"),
+    ...extraCtx,
   };
-  return { hud: context.module.exports(ctx), ctx };
+  return { hud: context.module.exports(ctx), ctx, repositions };
 }
 
 describe("attention marker window", () => {
-  it("clears only visible rows and leaves a folded event until Dashboard opens", () => {
+  it("loads its own page and clears only visible rows, leaving a folded event until Dashboard opens", () => {
     const { hud } = createMarkerHarness();
     const sessions = Array.from({ length: 6 }, (_, i) => ({
       id: String(i), state: "working", badge: "running",
@@ -149,6 +149,7 @@ describe("attention marker window", () => {
     sessions[5] = done;
     hud.broadcastSessionSnapshot({ sessions });
     const marker = hud.getStatusBadgeWindow();
+    assert.match(marker.loadedFiles[0], /session-status-badge\.html$/);
     marker.webContents.emit("did-finish-load");
     assert.strictEqual(marker.isVisible(), true);
     assert.strictEqual(JSON.stringify(marker.messages.at(-1)[1]), '{"kind":"done"}');
@@ -178,6 +179,63 @@ describe("attention marker window", () => {
     assert.strictEqual(marker.isVisible(), true);
     hud.broadcastSessionSnapshot({ sessions: [] });
     assert.strictEqual(marker.isVisible(), false);
+    hud.cleanup();
+  });
+
+  // The update and permission bubbles avoid the marker by its window bounds.
+  // The first layout pass runs before the marker page has loaded, so the
+  // moment the marker actually appears (and disappears) must re-run the same
+  // bubble repositioning the HUD show/hide edges use.
+  it("repositions the bubbles when the marker appears and disappears", () => {
+    const { hud, ctx, repositions } = createMarkerHarness();
+    // Only the marker is on screen: the HUD's own show/hide edges use the
+    // same callback and would otherwise be counted too.
+    ctx.sessionHudEnabled = false;
+    const sessions = [{ id: "a", state: "idle", badge: "done", updatedAt: Date.now() }];
+    hud.syncSessionHud({ sessions });
+    const marker = hud.getStatusBadgeWindow();
+    assert.deepStrictEqual(repositions, [], "a marker page that has not loaded is not on screen yet");
+    marker.webContents.emit("did-finish-load");
+    assert.strictEqual(marker.isVisible(), true);
+    assert.strictEqual(repositions.length, 1, "the marker becoming visible repositions the bubbles once");
+
+    hud.repositionQuotaRing();
+    hud.syncSessionHud({ sessions });
+    assert.strictEqual(repositions.length, 1, "a sync that keeps the marker visible does not reposition again");
+
+    hud.noteDashboardShown();
+    assert.strictEqual(marker.isVisible(), false);
+    assert.strictEqual(repositions.length, 2, "the marker disappearing repositions the bubbles again");
+    hud.syncSessionHud({ sessions });
+    assert.strictEqual(repositions.length, 2, "staying hidden does not reposition again");
+    hud.cleanup();
+  });
+
+  it("does not reposition the bubbles while the preference is off", () => {
+    const { hud, ctx, repositions } = createMarkerHarness();
+    ctx.sessionHudEnabled = false;
+    ctx.sessionStatusBadgeEnabled = false;
+    hud.syncSessionHud({ sessions: [{ id: "a", state: "idle", badge: "done", updatedAt: Date.now() }] });
+    hud.syncSessionHud({ sessions: [] });
+    assert.strictEqual(hud.getStatusBadgeWindow(), null);
+    assert.deepStrictEqual(repositions, []);
+    hud.cleanup();
+  });
+
+  it("sends no IPC to the marker once the preference is turned off", () => {
+    const i18nPayload = { lang: "en" };
+    const { hud, ctx } = createMarkerHarness({ getI18n: () => i18nPayload });
+    hud.syncSessionHud({ sessions: [{ id: "a", pendingAttention: true }] });
+    const marker = hud.getStatusBadgeWindow();
+    marker.webContents.emit("did-finish-load");
+    const before = marker.messages.length;
+    assert.ok(marker.messages.slice(0, before).some(([name]) => name === "session-hud:lang-change"));
+
+    ctx.sessionStatusBadgeEnabled = false;
+    hud.syncSessionHud();
+    assert.strictEqual(marker.isVisible(), false);
+    hud.sendI18n();
+    assert.strictEqual(marker.messages.length, before, "a hidden marker of a disabled preference gets no IPC");
     hud.cleanup();
   });
 });

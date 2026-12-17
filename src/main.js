@@ -2317,6 +2317,7 @@ const topmostRuntime = createTopmostRuntime({
   getUpdateBubbleWindow: () => _updateBubble.getBubbleWindow(),
   getSessionHudWindow: () => getSessionHudWindow(),
   getQuotaRingWindow: () => getQuotaRingWindow(),
+  getSessionStatusBadgeWindow: () => getSessionStatusBadgeWindow(),
   getContextMenuOwner: () => contextMenuOwner,
   getNearestWorkArea,
   getPetWindowBounds,

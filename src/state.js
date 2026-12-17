@@ -1502,6 +1502,7 @@ function buildSessionSnapshot() {
   // Codex/Kiro/Copilot set.
   const hudPendingAttentionIds = getHudPendingAttentionIds();
   const projected = projectPendingAttention(pendingAttentionIds);
+  const waitingForInputBySession = getWaitingForInputBySession();
   return buildSessionSnapshotFromSessions(sessions, {
     getSessionPresentation: (id) => ({
       effectiveState: projected.get(id)?.state,
@@ -1510,6 +1511,10 @@ function buildSessionSnapshot() {
         : codexSubagentPresentation.count(id),
       pendingAttention: hudPendingAttentionIds.has(id),
     }),
+    getSessionWaitingForInput: (id) => {
+      const ordinal = waitingForInputBySession.get(id);
+      return ordinal ? `permission:${ordinal}` : null;
+    },
     t: ctx.t,
     sessionAliases: getSessionAliases(),
     claudeConfigDirs: typeof ctx.getClaudeConfigDirs === "function" ? ctx.getClaudeConfigDirs() : [],
@@ -4629,6 +4634,35 @@ function hasPendingClaudeInteractionForSession(sessionId) {
     && entry.sessionId === sessionId
     && isPendingPermissionConnectionLive(entry)
   ));
+}
+
+// Identity of the request each local session is still waiting on. An ordinary
+// approval or question never reaches the session's event history, so this is
+// the only fact that says "waiting for input"; the ordinal lets the HUD tell a
+// second request in the same session apart from the first one the user saw.
+// Same local filters as getPendingAttentionIds(); Codex waits are excluded by
+// isBlockingPermissionEntry because they already project pendingAttention.
+const waitingRequestOrdinals = new WeakMap();
+let nextWaitingRequestOrdinal = 1;
+
+function getWaitingForInputBySession() {
+  const bySession = new Map();
+  for (const entry of ctx.pendingPermissions || []) {
+    if (!isBlockingPermissionEntry(entry)) continue;
+    if (!entry.sessionId || entry.host || entry.wslDistro
+      || entry.platform === "wsl" || (entry.profileId && entry.profileId !== "local")) continue;
+    let ordinal = waitingRequestOrdinals.get(entry);
+    if (!ordinal) {
+      ordinal = nextWaitingRequestOrdinal;
+      nextWaitingRequestOrdinal += 1;
+      waitingRequestOrdinals.set(entry, ordinal);
+    }
+    const current = bySession.get(entry.sessionId);
+    // The newest request decides: a request that arrived after the one the
+    // user saw is a new reminder, even while the older one is still open.
+    if (!current || ordinal > current) bySession.set(entry.sessionId, ordinal);
+  }
+  return bySession;
 }
 
 // HUD-only view of the same set plus Claude Desktop's wrap_up question card

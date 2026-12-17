@@ -873,6 +873,9 @@ module.exports = function initDashboard(ctx) {
         if (dashboardWindow.isMinimized()) dashboardWindow.restore();
         dashboardWindow.show();
       } catch {}
+      // The ordinary list is now on screen, so it counts as seen like every
+      // other ordinary open.
+      ctx.onSessionListShown?.();
       focusPage();
       return dashboardWindow;
     },
