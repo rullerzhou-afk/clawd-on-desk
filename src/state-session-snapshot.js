@@ -390,14 +390,46 @@ function isSessionAwaitingActivity(session) {
     && session.awaitingActivity === true;
 }
 
+// A submit-only Desktop thread can send Interrupt shortly before SessionEnd.
+// Both opt-ins must be set. Only continue a collapse that the HUD has already
+// applied to this exact turn; never hide a previously visible interruption.
+const HUD_INTERRUPT_GRACE_MS = 2200;
+const SHORT_SUBMIT_MAX_MS = 30000;
+
+function retainCollapsedSubmit(id, session, badge, options) {
+  if (options.sessionHudHideActiveCodexEphemeral !== true
+      || options.sessionHudHideCompletedCodexEphemeral !== true
+      || badge !== "idle" || session?.state !== "idle" || session.agentId !== "codex"
+      || session.codexClientEphemeral !== true || !Array.isArray(session.recentEvents)
+      || session.recentEvents.length !== 2 || session.requiresCompletionAck
+      || hasSubagentHoldEvidence(session)) return false;
+  const [submit, interrupt] = session.recentEvents;
+  if (submit?.event !== "UserPromptSubmit" || submit.state !== "thinking"
+      || interrupt?.event !== "Interrupt" || interrupt.state !== "idle"
+      || !Number.isFinite(interrupt.at) || !Number.isFinite(submit.at)
+      || interrupt.at < submit.at || interrupt.at - submit.at > SHORT_SUBMIT_MAX_MS) return false;
+
+  const previous = options.previousHudSessions?.find(entry => entry.id === id);
+  if (previous?.hudHiddenByPreference !== true || previous.codexClientEphemeral !== true
+      || previous.hasAlias || previous.sessionTitle || previous.pendingAttention
+      || previous.activeSubagentCount > 0) return false;
+  const prior = previous.lastEvent;
+  const sameTurn = (previous.state === "thinking" && prior?.rawEvent === "UserPromptSubmit" && prior.at === submit.at)
+    || (previous.state === "idle" && prior?.rawEvent === "Interrupt" && prior.at === interrupt.at);
+  // The state layer owns the grace timer, so the hold ends after real elapsed
+  // time even when the system clock changes. Without it nothing is held.
+  // Asking starts that timer, so ask only after every other check has passed.
+  return sameTurn && options.claimInterruptGrace?.(id, interrupt.at) === true;
+}
+
 // An opt-in HUD presentation preference, not internal-source classification or
 // session retirement. Keep every canonical entry available to other consumers.
-function shouldHideCodexEphemeralFromHud(id, session, badge, options = {}) {
+function shouldHideCodexEphemeralFromHud(id, session, badge, options = {}, holdInterrupt = false) {
   const hideCompleted = options.sessionHudHideCompletedCodexEphemeral === true
     && session?.state === "idle" && badge === "done";
   const hideActive = options.sessionHudHideActiveCodexEphemeral === true
     && (session?.state === "thinking" || session?.state === "working");
-  if (!hideCompleted && !hideActive) return false;
+  if (!hideCompleted && !hideActive && !holdInterrupt) return false;
   const originator = session && (session.codexOriginator || session.originator);
   const source = typeof session?.codexSource === "string" ? session.codexSource.trim().toLowerCase() : "";
   if (!session
@@ -502,7 +534,10 @@ function buildSessionSnapshotEntry(id, session, sessionAliases = {}, options = {
   const hideAwaitingActivity = isSessionAwaitingActivity(session) && effectiveState === "idle";
   const hiddenFromHud = (hiddenByExistingReason && activeSubagentCount === 0 && !pendingAttention)
     || hideAwaitingActivity;
-  const hudHiddenByPreference = shouldHideCodexEphemeralFromHud(id, session, badge, options);
+  const sessionTitle = getEffectiveSessionTitle(id, session, options);
+  const holdInterrupt = !alias?.title && !sessionTitle && !pendingAttention && !activeSubagentCount
+    && retainCollapsedSubmit(id, session, badge, options);
+  const hudHiddenByPreference = shouldHideCodexEphemeralFromHud(id, session, badge, options, holdInterrupt);
   const startupRecovered = !!(session && session.startupRecovered === true);
   const focusTarget = session && !session.headless && !startupRecovered && state !== "sleeping" && !hiddenByExistingReason
     ? getSessionFocusTarget({ ...(session || {}), id }, {
@@ -537,7 +572,7 @@ function buildSessionSnapshotEntry(id, session, sessionAliases = {}, options = {
     hiddenFromHud,
     hudHiddenByPreference,
     hasAlias: !!(alias && typeof alias.title === "string" && alias.title),
-    sessionTitle: getEffectiveSessionTitle(id, session, options),
+    sessionTitle,
     displayTitle: sessionDisplayTitle(id, session, sessionAliases, options),
     displayFolder: sessionDisplayFolder(id, session),
     cwd: (session && session.cwd) || "",
@@ -872,6 +907,7 @@ function sessionSnapshotSignature(snapshot) {
 }
 
 module.exports = {
+  HUD_INTERRUPT_GRACE_MS,
   EVENT_LABEL_KEYS,
   INTERNAL_WORKSPACE_AGENTS,
   SESSION_TITLE_MAX,

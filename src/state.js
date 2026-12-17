@@ -37,6 +37,7 @@ const {
   isDoneEvent,
   normalizeTitle,
   shouldAutoClearDetachedSession: shouldAutoClearDetachedSessionWithDeps,
+  HUD_INTERRUPT_GRACE_MS,
   buildSessionSnapshot: buildSessionSnapshotFromSessions,
   getActiveSessionAliasKeys: getActiveSessionAliasKeysFromSessions,
   sessionSnapshotSignature,
@@ -409,6 +410,7 @@ const CLAUDE_ELICITATION_COMPLETION_PROBE_MAX_MS = 5 * 60 * 1000;
 const CLAUDE_ELICITATION_COMPLETION_TOOLS = new Set(["AskUserQuestion"]);
 let lastSessionSnapshotSignature = null;
 let lastSessionSnapshot = null;
+const hudInterruptGraces = new Map();
 let startupRecoveryActive = false;
 let startupRecoveryTimer = null;
 const STARTUP_RECOVERY_MAX_MS = 300000;
@@ -1503,7 +1505,10 @@ function buildSessionSnapshot() {
   const hudPendingAttentionIds = getHudPendingAttentionIds();
   const projected = projectPendingAttention(pendingAttentionIds);
   const waitingForInputBySession = getWaitingForInputBySession();
-  return buildSessionSnapshotFromSessions(sessions, {
+  const hudInterruptGraceIds = new Set();
+  const snapshot = buildSessionSnapshotFromSessions(sessions, {
+    previousHudSessions: lastSessionSnapshot?.sessions,
+    claimInterruptGrace: (id, interruptAt) => claimHudInterruptGrace(id, interruptAt, hudInterruptGraceIds),
     getSessionPresentation: (id) => ({
       effectiveState: projected.get(id)?.state,
       activeSubagentCount: sessions.get(id)?.agentId === "qoder"
@@ -1536,6 +1541,12 @@ function buildSessionSnapshot() {
       ? ctx.getPermissionAutomationMode()
       : "off",
   });
+  // A row that did not ask for the grace no longer qualifies (its session is
+  // gone, or a new event, title or preference change ended the collapse).
+  for (const id of [...hudInterruptGraces.keys()]) {
+    if (!hudInterruptGraceIds.has(id)) releaseHudInterruptGrace(id);
+  }
+  return snapshot;
 }
 
 function getActiveSessionAliasKeys() {
@@ -1545,6 +1556,31 @@ function getActiveSessionAliasKeys() {
 function broadcastSessionSnapshot(snapshot) {
   if (typeof ctx.broadcastSessionSnapshot !== "function") return;
   try { ctx.broadcastSessionSnapshot(snapshot); } catch {}
+}
+
+// Each held row ends its grace on its own timer. The limit is real elapsed
+// time: measuring Date.now() against the interrupt would stretch or cut the
+// hold whenever the system clock is adjusted.
+function claimHudInterruptGrace(id, interruptAt, askedIds) {
+  askedIds.add(id);
+  const held = hudInterruptGraces.get(id);
+  if (held && held.interruptAt === interruptAt) return !held.expired;
+  if (held) clearTimeout(held.timer);
+  const grace = { interruptAt, expired: false, timer: null };
+  grace.timer = setTimeout(() => {
+    grace.expired = true;
+    grace.timer = null;
+    emitSessionSnapshot();
+  }, HUD_INTERRUPT_GRACE_MS);
+  grace.timer.unref?.();
+  hudInterruptGraces.set(id, grace);
+  return true;
+}
+
+function releaseHudInterruptGrace(id) {
+  const grace = hudInterruptGraces.get(id);
+  if (grace?.timer) clearTimeout(grace.timer);
+  hudInterruptGraces.delete(id);
 }
 
 function emitSessionSnapshot(options = {}) {
@@ -5053,6 +5089,7 @@ function cleanup() {
   kimiPermissionSuspectTimers.clear();
   kimiPermissionGateLedgers.clear();
   for (const id of [...codexExitProbes.keys()]) clearCodexExitProbe(id);
+  for (const id of [...hudInterruptGraces.keys()]) releaseHudInterruptGrace(id);
   stopStaleCleanup();
 }
 
