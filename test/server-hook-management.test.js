@@ -2080,7 +2080,10 @@ function clawdHookCommandCount(settingsPath) {
     if (!Array.isArray(entries)) continue;
     for (const entry of entries) {
       for (const hook of Array.isArray(entry.hooks) ? entry.hooks : [entry]) {
-        if (hook && typeof hook.command === "string" && hook.command.includes("clawd-hook.js")) count++;
+        if (!hook) continue;
+        // Windows writes the exec form (command + args) once Claude Code 2.1.160+ is detected.
+        const parts = [hook.command, ...(Array.isArray(hook.args) ? hook.args : [])];
+        if (parts.some((part) => typeof part === "string" && part.includes("clawd-hook.js"))) count++;
       }
     }
   }
