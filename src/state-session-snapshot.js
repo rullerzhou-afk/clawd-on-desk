@@ -466,6 +466,13 @@ function buildSessionSnapshotEntry(id, session, sessionAliases = {}, options = {
     && presentation.activeSubagentCount > 0 && presentation.activeSubagentCount <= 200
     ? presentation.activeSubagentCount : 0;
   const pendingAttention = presentation?.pendingAttention === true;
+  // A local request that still waits for the user (approval, question). It is
+  // deliberately not part of `presentation`: the HUD does not read it, so the
+  // row it renders is unchanged; only the attention marker consumes it.
+  const waitingForInputKey = isLocalSession
+    && typeof options.getSessionWaitingForInput === "function"
+    ? options.getSessionWaitingForInput(id)
+    : null;
   const effectiveState = pendingAttention ? "notification"
     : activeSubagentCount > 0 && presentation.effectiveState === "juggling" ? "juggling" : state;
   // Existing hidden reasons also disable focus (there is nothing to jump to).
@@ -509,6 +516,7 @@ function buildSessionSnapshotEntry(id, session, sessionAliases = {}, options = {
     iconUrl: getAgentIconUrl(agentId),
     state,
     ...(presentation ? { effectiveState, activeSubagentCount, pendingAttention } : {}),
+    ...(waitingForInputKey ? { waitingForInput: true, waitingForInputKey } : {}),
     startupRecovered,
     badge,
     hiddenFromHud,
@@ -795,6 +803,8 @@ function sessionSnapshotSignature(snapshot) {
       effectiveState: entry.effectiveState,
       activeSubagentCount: entry.activeSubagentCount,
       pendingAttention: entry.pendingAttention,
+      waitingForInput: entry.waitingForInput === true,
+      waitingForInputKey: entry.waitingForInputKey || null,
       startupRecovered: !!entry.startupRecovered,
       badge: entry.badge,
       hasAlias: entry.hasAlias,

@@ -351,6 +351,7 @@ const updateRegistry = {
   telegramMigrationLastNotified: requireString("telegramMigrationLastNotified", { allowEmpty: true }),
   feishuApprovalMigrationLastNotified: requireString("feishuApprovalMigrationLastNotified", { allowEmpty: true }),
   lowPowerIdleMode: requireBoolean("lowPowerIdleMode"),
+  deepSleepAnimationOnAc: requireBoolean("deepSleepAnimationOnAc"),
   keepAwakeWhileWorking: requireBoolean("keepAwakeWhileWorking"),
   petTint(value) {
     if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -449,6 +450,7 @@ const updateRegistry = {
     "bottom-right",
   ]),
   sessionHudEnabled: requireBoolean("sessionHudEnabled"),
+  sessionStatusBadgeEnabled: requireBoolean("sessionStatusBadgeEnabled"),
   sessionHudShowStateLabels: requireBoolean("sessionHudShowStateLabels"),
   sessionHudStateLabelStyle: requireEnum("sessionHudStateLabelStyle", ["classic", "text", "dot-text"]),
   sessionHudShowElapsed: requireBoolean("sessionHudShowElapsed"),

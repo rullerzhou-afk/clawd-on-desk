@@ -37,7 +37,7 @@ contextBridge.exposeInMainWorld("hitAPI", {
   // Theme config push (for hot-switch; additionalArguments won't update on reload)
   onThemeConfig: (cb) => ipcRenderer.on("theme-config", (_, cfg) => cb(cfg)),
   // Sends → main
-  dragLock: (locked) => ipcRenderer.send("drag-lock", locked),
+  dragLock: (locked, pointerType, dragId, releaseDelta) => ipcRenderer.send("drag-lock", locked, pointerType, dragId, releaseDelta),
   dragMove: () => ipcRenderer.invoke("drag-move"),
   dragEnd: (intentional) => ipcRenderer.send("drag-end", intentional === true),
   showContextMenu: () => ipcRenderer.send("show-context-menu"),
@@ -63,5 +63,5 @@ contextBridge.exposeInMainWorld("hitAPI", {
   onCancelReaction: (cb) => ipcRenderer.on("hit-cancel-reaction", () => cb()),
   // Main released a drag lock from a user-invoked recovery action; drop any
   // local capture so the next gesture starts clean.
-  onForceDragRelease: (cb) => ipcRenderer.on("force-drag-release", () => cb()),
+  onForceDragRelease: (cb) => ipcRenderer.on("force-drag-release", (_, dragId) => cb(dragId)),
 });

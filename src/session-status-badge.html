@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self';">
+<title>Session reminder</title>
+<style>
+* { box-sizing: border-box; }
+
+html, body, .badge-shell {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+}
+
+body { padding: 1px; }
+
+.status-badge {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  /* A thin translucent dark rim reads on both light and dark backgrounds. */
+  border: 1px solid rgba(0, 0, 0, 0.35);
+  border-radius: 50%;
+  cursor: pointer;
+  color: white;
+  font: 800 13px/1 "Segoe UI", system-ui, sans-serif;
+}
+
+.marker-attention { background: #b45309; }
+.marker-done { background: #1d4ed8; }
+.status-badge:hover { filter: brightness(1.15); }
+
+@media (prefers-color-scheme: dark) {
+  .status-badge { color: #18181b; }
+  .marker-attention { background: #fbbf24; }
+  .marker-done { background: #93c5fd; }
+}
+</style>
+</head>
+<body>
+  <div id="badgeShell" class="badge-shell" aria-live="polite"></div>
+  <script src="./session-status-badge-renderer.js"></script>
+</body>
+</html>
