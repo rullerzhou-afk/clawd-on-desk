@@ -620,6 +620,26 @@ function handleStatePost(req, res, options) {
         res.end();
         return;
       }
+      // The DSH bridge reports a pending user question on its own channel. DSH
+      // keeps the answer, so Clawd only raises a read-only reminder. This is
+      // deliberately outside the lifecycle sequence fence: a question is not a
+      // session event and must never consume an upstream sequence.
+      if (agentId === "deepseek-harness" && data.hook_source === "dsh-plugin"
+        && data.dsh_question && typeof data.dsh_question === "object"
+        && data.dsh_question.phase === "request") {
+        if (typeof ctx.showDshUserInputBubble === "function" && !headless) {
+          ctx.showDshUserInputBubble({
+            sessionId: sessionIdentity.sessionId,
+            sourcePid: source_pid,
+            agentPid,
+            dshCarrier,
+            host,
+          });
+        }
+        res.writeHead(200, { [CLAWD_SERVER_HEADER]: CLAWD_SERVER_ID });
+        res.end("ok");
+        return;
+      }
       if (agentId === "deepseek-harness" && metadataOnly && (
         hookSource !== "dsh-plugin"
         || !sessionIdentity.rawSessionId.startsWith("deepseek-harness:")
@@ -1325,6 +1345,13 @@ function handleStatePost(req, res, options) {
         }
         if (grokFenceDecision && typeof grokFenceDecision.commit === "function" && sessionUpdateApplied) {
           grokFenceDecision.commit();
+        }
+        // A pending question is opened by the bridge's own channel above. Any
+        // lifecycle event means DSH moved on (the answer landed, the turn
+        // ended, or the session closed), so the read-only reminder goes away.
+        if (agentId === "deepseek-harness" && hookSource === "dsh-plugin" && !effHeadless
+          && typeof ctx.clearDshUserInputBubbles === "function") {
+          ctx.clearDshUserInputBubbles(sid, "dsh-agent-moved-on");
         }
         // Decorative only: the lifecycle update above remains authoritative.
         // Main owns the opt-in / DND / visibility / mini / drag gate; a visual

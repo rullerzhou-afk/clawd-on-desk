@@ -494,6 +494,46 @@ describe("permission passive notify auto-close refresh", () => {
     assert.deepStrictEqual(harness.focused, []);
   });
 
+  it("shows one passive DSH reminder per session and focuses DSH on click", () => {
+    const harness = createPermissionHarness();
+    const { api } = harness;
+    const shown = api.showDshUserInputBubble({
+      sessionId: "deepseek-harness:s1",
+      sourcePid: 42,
+      agentPid: 43,
+      dshCarrier: "desktop",
+    });
+
+    assert.strictEqual(shown, true);
+    assert.strictEqual(api.pendingPermissions.length, 1);
+    const entry = api.pendingPermissions[0];
+    assert.strictEqual(entry.isDshUserInputNotify, true);
+    assert.strictEqual(entry.agentId, "deepseek-harness");
+    assert.strictEqual(entry.autoExpireTimer, null, "a blocking question must not use notification auto-expiry");
+    assert.strictEqual(api.buildPermissionBubblePayload(entry).isDshUserInputNotify, true);
+    assert.strictEqual(api.refreshPassiveNotifyAutoClose(), 0);
+
+    // A later question in the same session refreshes the card instead of stacking.
+    assert.strictEqual(api.showDshUserInputBubble({ sessionId: "deepseek-harness:s1" }), true);
+    assert.strictEqual(api.pendingPermissions.length, 1);
+
+    api.handleDecide({ sender: { __window: entry.bubble } }, "codex-user-input-focus");
+    assert.strictEqual(api.pendingPermissions.length, 0);
+    assert.strictEqual(harness.focused.length, 1);
+    assert.strictEqual(harness.focused[0][0], "deepseek-harness:s1");
+  });
+
+  it("clears DSH reminders per session", () => {
+    const { api } = createPermissionHarness();
+    api.showDshUserInputBubble({ sessionId: "deepseek-harness:a" });
+    api.showDshUserInputBubble({ sessionId: "deepseek-harness:b" });
+
+    assert.strictEqual(api.clearDshUserInputBubbles("deepseek-harness:a"), 1);
+    assert.deepStrictEqual(api.pendingPermissions.map((entry) => entry.sessionId), ["deepseek-harness:b"]);
+    assert.strictEqual(api.clearDshUserInputBubbles(), 1);
+    assert.strictEqual(api.pendingPermissions.length, 0);
+  });
+
   it("clears only the matching Codex user-input call", () => {
     const { api } = createPermissionHarness();
     for (const callId of ["call_1", "call_2"]) {
