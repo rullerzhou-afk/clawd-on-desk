@@ -348,8 +348,9 @@ function buildCleanupOptionsForHome(homeDirInput, options = {}) {
       mimocode: {
         ...common,
         homeDir,
-        managedRoot: options.managedRoot,
-        configPath: path.join(homeDir, ".config", "mimocode", "mimocode.jsonc"),
+        platform: options.platform || process.platform,
+        // Pass the target profile rather than pinning cleanup to the CLI file.
+        env: options.appData ? { APPDATA: options.appData } : options.env,
       },
       pi: {
         ...common,
