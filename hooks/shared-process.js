@@ -148,6 +148,40 @@ function herdrPaneFromEnv(env = process.env) {
   return { paneId, socket: normalizeTmuxSocketPath(env.HERDR_SOCKET_PATH) };
 }
 
+const CMUX_WRAPPER_MARKERS = [
+  "CMUX_TUI_CLAUDE_WRAPPER_ACTIVE",
+  "CMUX_TUI_CODEX_WRAPPER_ACTIVE",
+];
+
+// cmux 2.0 (#1506) exposes CMUX_TUI_TERMINAL_ID ("term_<32 hex>", the terminal
+// whose tab `cmux tab caller focus` switches to) and CMUX_TUI_SOCKET. A plain
+// shell keeps TERM_PROGRAM=cmux, while cmux 2.0's claude/codex wrappers rewrite
+// it to "ghostty" and add a wrapper marker (observed on cmux 2.0.0-rc,
+// 2026-12-18, with value "1"); ghostty without a marker is treated as a real
+// Ghostty that inherited the variables and rejected. NESTED_TERMINAL_ENV, tmux
+// and herdr (HERDR_ENV) are vetoed separately, and the click side additionally
+// requires sourcePid itself to be cmux-tui. Remote hooks never send it: the
+// terminal belongs to a cmux instance on the remote host, which the local CLI
+// cannot reach (the server strips it as well).
+function cmuxTerminalFromEnv(env = process.env) {
+  if (!env) return null;
+  const wrapperActive = CMUX_WRAPPER_MARKERS.some((key) => {
+    const value = env[key];
+    return typeof value === "string" && value.trim() !== "";
+  });
+  const isCmuxShell = env.TERM_PROGRAM === "cmux";
+  const isCmuxWrapper = env.TERM_PROGRAM === "ghostty" && wrapperActive;
+  if (!isCmuxShell && !isCmuxWrapper) return null;
+  if (isRemoteHookMode({ env })) return null;
+  if (NESTED_TERMINAL_ENV.some((key) => env[key])) return null;
+  // Like tmux, herdr takes over the session from here, so cmux must stand down.
+  if (env.HERDR_ENV === "1") return null;
+  const raw = env.CMUX_TUI_TERMINAL_ID;
+  const terminalId = typeof raw === "string" ? raw.trim() : "";
+  if (!/^term_[0-9a-f]{32}$/.test(terminalId)) return null;
+  return { terminalId, socket: normalizeTmuxSocketPath(env.CMUX_TUI_SOCKET) };
+}
+
 // Deliberately NOT part of the resolver result: the #674 red line freezes the
 // no-arg resolve() shape, and this value owes nothing to the process walk
 // anyway. Reading it per body instead also means it survives a cache hit or a
@@ -155,8 +189,9 @@ function herdrPaneFromEnv(env = process.env) {
 // it. `env` is injectable so a body-shape assertion stays hermetic instead of
 // depending on whether the suite happens to be running inside Orca.
 //
-// Also carries the herdr pane (#1139) for the same reasons, so every adapter
-// that already ships the Orca key ships this one without another call site.
+// Also carries the herdr pane (#1139) and the cmux 2.0 terminal (#1506) for the
+// same reasons, so every adapter that already ships the Orca key ships these
+// without another call site.
 function applyOrcaPaneKey(body, env = process.env) {
   const orcaPaneKey = orcaPaneKeyFromEnv(env);
   if (orcaPaneKey) body.orca_pane_key = orcaPaneKey;
@@ -164,6 +199,11 @@ function applyOrcaPaneKey(body, env = process.env) {
   if (herdr) {
     body.herdr_pane_id = herdr.paneId;
     if (herdr.socket) body.herdr_socket = herdr.socket;
+  }
+  const cmux = cmuxTerminalFromEnv(env);
+  if (cmux) {
+    body.cmux_terminal_id = cmux.terminalId;
+    if (cmux.socket) body.cmux_socket = cmux.socket;
   }
   return body;
 }
@@ -1649,6 +1689,7 @@ module.exports = {
   orcaPaneKeyFromEnv,
   applyOrcaPaneKey,
   herdrPaneFromEnv,
+  cmuxTerminalFromEnv,
   NESTED_TERMINAL_ENV,
   processAlive,
   WINDOWS_TERMINAL_WINDOW_CLASS,

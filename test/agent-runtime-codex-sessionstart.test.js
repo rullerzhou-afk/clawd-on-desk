@@ -22,6 +22,8 @@ const START_MS = Date.parse("2026-10-11T12:00:00.000Z");
 const THREAD_A = "aaaaaaaa-1111-4111-8111-111111111111";
 const THREAD_B = "bbbbbbbb-2222-4222-8222-222222222222";
 const TURN_A = "turn-a";
+const CMUX_TUI_TERMINAL_ID = "term_1ff0e0b12c4704fb9d5ec1cb4e27dbb7";
+const CMUX_TUI_SOCKET = "/var/folders/5q/T/cmux-tui-501/cmux-app-rc.sock";
 const keyFor = (thread, profileId = "local") => makeSessionKey({ profileId, rawSessionId: `codex:${thread}` });
 
 function makeHarness(t, { writerPid = null, staleConfig = null, ctxOverrides = {} } = {}) {
@@ -425,4 +427,58 @@ describe("Codex SessionStart after an accepted rollout turn", () => {
       }
     });
   }
+
+  it("issue #1506: late Codex SessionStart stores a newly reported cmux terminal", (t) => {
+    const h = makeHarness(t);
+    h.startTurn(); const id = keyFor(THREAD_A);
+    h.advance(10500);
+    h.runtime.updateSessionFromServer(id, "idle", "SessionStart", h.official(THREAD_A, {
+      sourcePid: 701, agentPid: 702, pidChain: [701, 702],
+      cmuxTerminalId: CMUX_TUI_TERMINAL_ID, cmuxSocket: CMUX_TUI_SOCKET,
+    }));
+    assertRunning(h, id);
+    const session = h.state.sessions.get(id);
+    assert.equal(session.cmuxTerminalId, CMUX_TUI_TERMINAL_ID);
+    assert.equal(session.cmuxSocket, CMUX_TUI_SOCKET);
+  });
+
+  it("issue #1506: late Codex SessionStart clears an old cmux terminal when process identity changes", (t) => {
+    const h = makeHarness(t);
+    h.startTurn(); const id = keyFor(THREAD_A);
+    h.runtime.updateSessionFromServer(id, "working", "PostToolUse", h.official(THREAD_A, {
+      turnId: TURN_A, sourcePid: 701, agentPid: 702, wtHwnd: "123456", pidChain: [701, 702],
+      cmuxTerminalId: CMUX_TUI_TERMINAL_ID, cmuxSocket: CMUX_TUI_SOCKET,
+    }));
+    const session = h.state.sessions.get(id);
+    assert.equal(session.cmuxTerminalId, CMUX_TUI_TERMINAL_ID);
+    assert.equal(session.cmuxSocket, CMUX_TUI_SOCKET);
+    const activityBefore = activityFields(session);
+    h.advance(10500);
+    h.runtime.updateSessionFromServer(id, "idle", "SessionStart", h.official(THREAD_A, {
+      sourcePid: 801, agentPid: 802, wtHwnd: "123456",
+    }));
+    assert.equal(session.cmuxTerminalId, null);
+    assert.equal(session.cmuxSocket, null);
+    assert.deepEqual(activityFields(session), activityBefore, "process replacement is metadata, not a new turn");
+  });
+
+  it("issue #1506: late Codex SessionStart keeps the cmux terminal when the process is unchanged", (t) => {
+    const h = makeHarness(t);
+    h.startTurn(); const id = keyFor(THREAD_A);
+    h.runtime.updateSessionFromServer(id, "working", "PostToolUse", h.official(THREAD_A, {
+      turnId: TURN_A, sourcePid: 701, agentPid: 702, wtHwnd: "123456", pidChain: [701, 702],
+      cmuxTerminalId: CMUX_TUI_TERMINAL_ID, cmuxSocket: CMUX_TUI_SOCKET,
+    }));
+    const session = h.state.sessions.get(id);
+    assert.equal(session.cmuxTerminalId, CMUX_TUI_TERMINAL_ID);
+    assert.equal(session.cmuxSocket, CMUX_TUI_SOCKET);
+    const activityBefore = activityFields(session);
+    h.advance(10500);
+    h.runtime.updateSessionFromServer(id, "idle", "SessionStart", h.official(THREAD_A, {
+      sourcePid: 701, agentPid: 702, wtHwnd: "123456",
+    }));
+    assert.equal(session.cmuxTerminalId, CMUX_TUI_TERMINAL_ID);
+    assert.equal(session.cmuxSocket, CMUX_TUI_SOCKET);
+    assert.deepEqual(activityFields(session), activityBefore, "initialization is metadata, not a new turn");
+  });
 });

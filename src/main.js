@@ -3181,6 +3181,8 @@ function focusTerminalSession(session, sessionId, requestSource) {
     orcaPaneKey: session.orcaPaneKey,
     herdrPaneId: session.herdrPaneId,
     herdrSocket: session.herdrSocket,
+    cmuxTerminalId: session.cmuxTerminalId,
+    cmuxSocket: session.cmuxSocket,
     ghosttyTerminalId: session.ghosttyTerminalId,
     sessionId: String(sessionId),
     agentId: session.agentId,

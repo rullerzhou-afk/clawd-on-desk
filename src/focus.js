@@ -746,6 +746,19 @@ function normalizeHerdrSocket(value) {
   return /[\0\r\n]/.test(trimmed) ? null : trimmed;
 }
 
+// "term_<32 lowercase hex>" from $CMUX_TUI_TERMINAL_ID (#1506). It becomes a
+// CLI argument, so the shape is pinned to exactly what cmux emits.
+function normalizeCmuxTerminalId(value) {
+  if (typeof value !== "string") return null;
+  const terminalId = value.trim();
+  return /^term_[0-9a-f]{32}$/.test(terminalId) ? terminalId : null;
+}
+
+// Same rules as the herdr socket: an absolute, single-line path.
+function normalizeCmuxSocket(value) {
+  return normalizeHerdrSocket(value);
+}
+
 function normalizeFocusRequest(sourcePidOrRequest, cwd, editor, pidChain, meta = {}) {
   if (sourcePidOrRequest && typeof sourcePidOrRequest === "object" && !Array.isArray(sourcePidOrRequest)) {
     const request = sourcePidOrRequest;
@@ -764,6 +777,8 @@ function normalizeFocusRequest(sourcePidOrRequest, cwd, editor, pidChain, meta =
       orcaPaneKey: normalizeOrcaPaneKey(request.orcaPaneKey ?? request.orca_pane_key),
       herdrPaneId: normalizeHerdrPaneId(request.herdrPaneId ?? request.herdr_pane_id),
       herdrSocket: normalizeHerdrSocket(request.herdrSocket ?? request.herdr_socket),
+      cmuxTerminalId: normalizeCmuxTerminalId(request.cmuxTerminalId ?? request.cmux_terminal_id),
+      cmuxSocket: normalizeCmuxSocket(request.cmuxSocket ?? request.cmux_socket),
     };
   }
 
@@ -782,6 +797,8 @@ function normalizeFocusRequest(sourcePidOrRequest, cwd, editor, pidChain, meta =
     orcaPaneKey: normalizeOrcaPaneKey(meta && (meta.orcaPaneKey ?? meta.orca_pane_key)),
     herdrPaneId: normalizeHerdrPaneId(meta && (meta.herdrPaneId ?? meta.herdr_pane_id)),
     herdrSocket: normalizeHerdrSocket(meta && (meta.herdrSocket ?? meta.herdr_socket)),
+    cmuxTerminalId: normalizeCmuxTerminalId(meta && (meta.cmuxTerminalId ?? meta.cmux_terminal_id)),
+    cmuxSocket: normalizeCmuxSocket(meta && (meta.cmuxSocket ?? meta.cmux_socket)),
   };
 }
 
@@ -958,6 +975,7 @@ function logFocusRequest(request) {
     `ghosttyId=${summarizeOpaqueId(request.ghosttyTerminalId)}`,
     `orcaPane=${summarizeOpaqueId(request.orcaPaneKey)}`,
     `herdrPane=${summarizeOpaqueId(request.herdrPaneId)}`,
+    `cmuxTerm=${summarizeOpaqueId(request.cmuxTerminalId)}`,
   ].join(" "));
 }
 
@@ -1978,6 +1996,72 @@ function scheduleCmuxWorkspaceSwitch(pidChain) {
   });
 }
 
+const CMUX_CLI_TIMEOUT_MS = 6000;
+
+// cmux 2.0 (#1506) hosts its terminals under a detached `cmux-tui` daemon, so
+// the pid walk ends at that daemon and the generic raise only brings cmux
+// forward. `cmux tab caller focus` targets the terminal id from the hook's env
+// without cmux having to recognize which agent runs inside it, and a stale id
+// fails with selector.not_found instead of selecting some other tab. Only the
+// session's own terminal process (sourcePid) is checked: a real cmux session
+// reports cmux-tui there, whereas a terminal started from a cmux shell reports
+// itself even though cmux-tui sits further up its chain. A process whose path
+// ends in `.app/Contents/Resources/bin/cmux-tui` identifies the bundle; agent
+// binaries can live inside their own `.app`, which must not donate a bundle or
+// an executable. The CLI is derived from that cmux app bundle in this request's
+// own process table: a path reported by a hook is never executed, same as
+// herdr. In testing the switch happened on the daemon side and the attached app
+// followed it, so it needs no ordering against the window raise. A stale terminal
+// id makes cmux wait about 3s before reporting selector.not_found, hence the 6s
+// timeout. Resolves — never rejects — with { ok, reason }.
+function scheduleCmuxTabFocus(request) {
+  const terminalId = normalizeCmuxTerminalId(request && request.cmuxTerminalId);
+  if (!isMac || !terminalId) return Promise.resolve({ ok: false, reason: "no-terminal-id" });
+  const socket = normalizeCmuxSocket(request.cmuxSocket);
+  const sourcePid = Number(request && request.sourcePid);
+  return new Promise((resolve) => {
+    const done = (ok, reason, detail = "") => {
+      logFocusResult(`branch=cmux2 reason=${reason}${detail}`);
+      resolve({ ok, reason });
+    };
+    if (!Number.isFinite(sourcePid) || sourcePid <= 0) {
+      return done(false, "cmux2-app-not-found", " source=-");
+    }
+    readMacProcessComms([sourcePid], (commByPid) => {
+      const comm = commByPid.get(sourcePid);
+      const bundlePath = extractCmuxTuiAppBundlePath(comm);
+      if (!bundlePath) {
+        const commText = typeof comm === "string" ? comm.trim() : "";
+        const sourceName = commText ? path.posix.basename(commText) : "";
+        return done(false, "cmux2-app-not-found", ` source=${safeLogValue(sourceName)}`);
+      }
+      const cliPath = path.posix.join(bundlePath, "Contents/Resources/bin/cmux");
+      if (!fs.existsSync(cliPath)) return done(false, "cmux2-cli-not-found");
+      // Clawd itself may have been launched from a cmux terminal and inherited
+      // another terminal's ids; drop every CMUX_* copy before setting this one.
+      const env = { ...process.env };
+      for (const key of Object.keys(env)) {
+        if (key.startsWith("CMUX_")) delete env[key];
+      }
+      env.CMUX_TUI_TERMINAL_ID = terminalId;
+      if (socket) env.CMUX_TUI_SOCKET = socket;
+      const args = socket
+        ? ["--socket", socket, "tab", "caller", "focus"]
+        : ["tab", "caller", "focus"];
+      execFile(cliPath, args, {
+        timeout: CMUX_CLI_TIMEOUT_MS,
+        encoding: "utf8",
+        env,
+      }, (err, _stdout, stderr) => {
+        if (!err) return done(true, "cmux2-tab-focused");
+        if (err.killed) return done(false, "cmux2-cli-timeout");
+        const detail = String(stderr || "").split("\n")[0].slice(0, 160);
+        return done(false, "cmux2-focus-failed", ` code=${safeLogValue(err.code)} detail=${safeLogValue(detail)}`);
+      });
+    });
+  });
+}
+
 function clearMacFocusCooldownTimer() {
   if (macFocusCooldownTimer) {
     clearTimeout(macFocusCooldownTimer);
@@ -2100,7 +2184,16 @@ function executeMacFocusRequest(request) {
   scheduleTerminalTabFocus(request.editor, request.pidChain);
   scheduleITermTabFocus(request.sourcePid, request.pidChain);
   scheduleTmuxPaneFocus(request.pidChain, request.tmuxSocket, request.tmuxClient);
-  scheduleCmuxWorkspaceSwitch(request.pidChain);
+  if (normalizeCmuxTerminalId(request.cmuxTerminalId)) {
+    scheduleCmuxTabFocus(request).then((result) => {
+      // Without cmux-tui as sourcePid, cmux 2.0 is not this terminal; try 0.x: its
+      // chains include a process whose basename is exactly cmux, which cmux-tui
+      // and cmux-holder never match.
+      if (result && result.reason === "cmux2-app-not-found") scheduleCmuxWorkspaceSwitch(request.pidChain);
+    });
+  } else {
+    scheduleCmuxWorkspaceSwitch(request.pidChain);
+  }
   scheduleSupersetFocus(request.sourcePid, request.cwd);
   scheduleGhosttyFocus(request.sourcePid, request.cwd, request.pidChain, request.ghosttyTerminalId);
   // Unlike the siblings above, this one needs no `ps` comm check to know its host:
@@ -2384,7 +2477,16 @@ function extractMacAppBundlePath(commPath) {
   return idx > 0 ? text.slice(0, idx + 4) : null;
 }
 
-function resolveMacAppBundle(pidCandidates, callback) {
+const CMUX_TUI_COMM_SUFFIX = "/Contents/Resources/bin/cmux-tui";
+
+function extractCmuxTuiAppBundlePath(commPath) {
+  const text = typeof commPath === "string" ? commPath.trim() : "";
+  if (!text.startsWith("/") || !text.endsWith(CMUX_TUI_COMM_SUFFIX)) return null;
+  const bundlePath = text.slice(0, -CMUX_TUI_COMM_SUFFIX.length);
+  return bundlePath.endsWith(".app") ? bundlePath : null;
+}
+
+function readMacProcessComms(pidCandidates, callback) {
   execFile("ps", ["-o", "pid=,comm=", "-p", pidCandidates.join(",")], { encoding: "utf8", timeout: 1000 }, (_err, stdout) => {
     // ps exits non-zero when any pid in the list is already gone but still
     // prints the live rows, so parse stdout regardless of the exit code.
@@ -2393,6 +2495,12 @@ function resolveMacAppBundle(pidCandidates, callback) {
       const match = line.match(/^\s*(\d+)\s+(.+)$/);
       if (match) commByPid.set(Number(match[1]), match[2]);
     }
+    callback(commByPid);
+  });
+}
+
+function resolveMacAppBundle(pidCandidates, callback) {
+  readMacProcessComms(pidCandidates, (commByPid) => {
     for (const pid of pidCandidates) {
       const bundlePath = extractMacAppBundlePath(commByPid.get(pid));
       if (bundlePath) return callback(bundlePath);
@@ -2741,6 +2849,9 @@ return {
     scheduleHerdrPaneFocus,
     normalizeHerdrPaneId,
     herdrCliCandidates,
+    scheduleCmuxTabFocus,
+    executeMacFocusRequest,
+    normalizeCmuxTerminalId,
     ORCA_PANE_FOCUS_DELAY_MS,
     __setTmuxBin,
     resolveTmuxBin,
