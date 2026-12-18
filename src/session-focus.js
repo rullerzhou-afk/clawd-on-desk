@@ -2,6 +2,7 @@
 
 const { CODEX_THREAD_ID_RE, getCodexThreadId } = require("./codex-thread-id");
 const { isCodexDesktopOriginator } = require("../hooks/codex-originator");
+const COWORK_SESSION_ID = /^claude-desktop:(local_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
 
 function normalizeString(value) {
   return typeof value === "string" ? value.trim() : "";
@@ -102,6 +103,14 @@ function getSessionFocusTarget(entry, options = {}) {
     return { canFocus: false, type: null, url: null, reason: "codex-profile-not-active" };
   }
   if (entry.platform === "webui") return { canFocus: false, type: null, url: null };
+  if (entry.agentId === "claude-desktop") {
+    const session = COWORK_SESSION_ID.exec(entry.rawSessionId || "");
+    if (session && !entry.host && !entry.wslDistro && entry.platform !== "wsl"
+      && (!entry.profileId || entry.profileId === "local")) {
+      return { canFocus: true, type: "cowork-session", url: `claude://claude.ai/cowork/${session[1]}` };
+    }
+    return { canFocus: false, type: null, url: null };
+  }
 
   // Orca forwards its local pane identity into managed SSH PTYs. That key can
   // target the local Orca UI without treating the remote process PID as local.
@@ -172,6 +181,9 @@ function getSessionFocusTarget(entry, options = {}) {
 function getDirectSendFocusTarget(entry, options = {}) {
   if (entry && entry.agentId === "codex" && entry.codexClientEphemeral === true) {
     return { canFocus: false, type: "codex-app", url: null, reason: "codex_desktop_requires_manual_paste" };
+  }
+  if (entry && entry.agentId === "claude-desktop") {
+    return { canFocus: false, type: "cowork-session", url: null, reason: "cowork_requires_manual_paste" };
   }
   const isCodexDesktop = !!entry
     && entry.agentId === "codex"

@@ -8,6 +8,7 @@ describe("Agent Registry", () => {
     const ids = agents.map((a) => a.id);
     assert.deepStrictEqual(ids, [
       "claude-code",
+      "claude-desktop",
       "deepseek-harness",
       "codex",
       "copilot-cli",

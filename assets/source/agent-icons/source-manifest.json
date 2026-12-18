@@ -150,6 +150,18 @@
       "license": "MIT",
       "variant": "light"
     },
+    "claude-desktop": {
+      "agentId": "claude-desktop",
+      "originalFilename": "claude-color.png",
+      "sourceFilename": "claude-code.png",
+      "sourceType": "png",
+      "sha256": "97b53fb85b3bf401ffeb8ee7c5ebad734ce9f6edc3038f242021c53bcc18e23d",
+      "fallback": false,
+      "upstreamPackage": "@lobehub/icons-static-png",
+      "upstreamVersion": "1.95.0",
+      "license": "MIT",
+      "variant": "light"
+    },
     "deepseek-harness": {
       "agentId": "deepseek-harness",
       "originalFilename": "deepseek-color.png",
@@ -497,6 +509,12 @@
     "claude-code": {
       "agentId": "claude-code",
       "outputFilename": "claude-code.png",
+      "outputSha256": "1e047c9c72130a1cbafc1797dfd6fabe31daf0dca350e08d3b8bed3f02374f4f",
+      "generatedFromSourceSha256": "97b53fb85b3bf401ffeb8ee7c5ebad734ce9f6edc3038f242021c53bcc18e23d"
+    },
+    "claude-desktop": {
+      "agentId": "claude-desktop",
+      "outputFilename": "claude-desktop.png",
       "outputSha256": "1e047c9c72130a1cbafc1797dfd6fabe31daf0dca350e08d3b8bed3f02374f4f",
       "generatedFromSourceSha256": "97b53fb85b3bf401ffeb8ee7c5ebad734ce9f6edc3038f242021c53bcc18e23d"
     },

@@ -2,6 +2,7 @@
 // Used by main.js for process detection and session tracking
 
 const claudeCode = require("./claude-code");
+const claudeDesktop = require("./claude-desktop");
 const deepseekHarness = require("./deepseek-harness");
 const codex = require("./codex");
 const copilotCli = require("./copilot-cli");
@@ -33,6 +34,7 @@ const minimax = require("./minimax");
 
 const AGENTS = [
   claudeCode,
+  claudeDesktop,
   deepseekHarness,
   codex,
   copilotCli,

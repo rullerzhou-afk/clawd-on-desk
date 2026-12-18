@@ -272,6 +272,12 @@ function mapAgentMetadata(agent) {
   if (typeof agent.category === "string" && agent.category) {
     metadata.category = agent.category;
   }
+  if (agent.id === "claude-desktop") {
+    const { defaultProfileRoots } = require("../agents/claude-desktop-monitor");
+    metadata.localLogAvailable = defaultProfileRoots().some(root =>
+      defaultFs.existsSync(defaultPath.join(root, "logs", "main.log"))
+    );
+  }
   return metadata;
 }
 

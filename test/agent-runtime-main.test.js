@@ -135,6 +135,51 @@ describe("agent-runtime-main", () => {
     }
   });
 
+  it("presents Claude Desktop lifecycle events separately from Claude Code and honors disable/quit", () => {
+    const harness = makeRealStateHarness();
+    let enabled = true;
+    let emit;
+    let stopped = false;
+    class Monitor {
+      constructor(onEvent) { emit = onEvent; }
+      start() { stopped = false; }
+      stop() { stopped = true; }
+    }
+    const runtime = createAgentRuntimeMain({
+      ClaudeDesktopMonitor: Monitor,
+      isAgentEnabled: () => enabled,
+      updateSession: harness.state.updateSession,
+    });
+    const desktop = "claude-desktop";
+    const rawId = "local_unit";
+    const key = localSessionKey(`${desktop}:${rawId}`);
+    try {
+      runtime.startMonitorForAgent(desktop);
+      emit(rawId, "working", "CoworkRunning");
+      assert.equal(harness.state.sessions.get(key).agentId, desktop);
+      assert.equal(harness.state.sessions.get(key).sessionTitle, null);
+      assert.equal(harness.state.getCurrentState(), "working");
+      emit(rawId, "attention", "Stop", { title: "整理季度报表" });
+      assert.equal(harness.state.getCurrentState(), "attention");
+      assert.equal(harness.state.sessions.get(key).sessionTitle, "整理季度报表");
+      emit(rawId, "working", "CoworkRunning", {});
+      assert.equal(harness.state.sessions.get(key).sessionTitle, "整理季度报表");
+      emit(rawId, "attention", "Stop", { title: "季度报表 v2" });
+      assert.equal(harness.state.sessions.get(key).sessionTitle, "季度报表 v2");
+      enabled = false;
+      runtime.stopMonitorForAgent(desktop);
+      assert.equal(stopped, true);
+      emit("disabled", "working", "CoworkRunning");
+      enabled = true;
+      runtime.cleanup();
+      emit("after-quit", "working", "CoworkRunning");
+      assert.equal(harness.state.sessions.size, 1);
+    } finally {
+      runtime.cleanup();
+      harness.state.cleanup();
+    }
+  });
+
   it("keeps creating Interrupt rows for remote, WSL, non-official and other-agent events", () => {
     for (const source of [
       { profileId: "remote", host: "remote" },

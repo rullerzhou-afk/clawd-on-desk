@@ -115,6 +115,10 @@ Cursor Agent 状态同步（command hook，stdin JSON，非阻塞）：
     → hooks/cursor-hook.js（hook_event_name → 映射为 PascalCase event + HTTP POST；beforeSubmitPrompt 的 stdout 为 {continue:true}，其余为 {}，不接管权限）
     → 同上状态机（agent_id: cursor-agent）
 
+Claude Desktop（Chat/Cowork）按独立 agent `claude-desktop` 启停。桌面客户端写入本机 `logs/main.log` 的运行状态转换后，`agents/claude-desktop-monitor.js` 校验同一 profile 下 `local-agent-mode-sessions` 中的会话标记，直接通知 `agent-runtime-main.js` 更新本地会话。每个会话使用带 agent 前缀的 ID；Code 页签继续走 Claude Code hooks。此监听器默认关闭，设置页可直接启用。准入只看会话标记文件是否存在、不依赖其内容；会话标题在准入与回合成功（`Turn succeeded`，Cowork 通常在首回合后自动命名）时从该文件读取，只取顶层字符串 `title`（4 MiB 上限，解析失败/缺字段即不带标题、保留已有标题），文件里的 prompt、目录、账号等其余字段不保留、不记录、不转发。
+
+点击本地 Cowork 会话时，主进程从监听器的 `claude-desktop:local_<UUID>` 构造 `claude://claude.ai/cowork/local_<UUID>`，交给系统打开。Windows Claude Desktop 18.35363.2 已实测分别加载两个目标对话。此入口仅用于导航。
+
 Codex CLI 状态同步（official hooks primary + JSONL fallback）：
   Codex 触发 SessionStart / UserPromptSubmit / PreToolUse / PostToolUse / PreCompact / PostCompact / Stop / Interrupt / SessionEnd
     → hooks/codex-hook.js（stdin JSON，session_id 优先与 transcript_path 的 rollout UUID 对齐）

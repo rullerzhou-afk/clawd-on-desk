@@ -1,6 +1,6 @@
 "use strict";
 
-const { getAllAgents } = require("../agents/registry");
+const { getAgent, getAllAgents } = require("../agents/registry");
 const {
   isCustomApplicationId,
   isCustomApplicationNamespace,
@@ -19,7 +19,9 @@ const MAX_SUBAGENT_TYPE_LENGTH = 128;
 // ids registered in agents/registry.js are agent identities — anything else
 // is a CC subagent marker and must not leak into per-agent gates, permEntry
 // stamps, or session labels (#451).
-const KNOWN_HOOK_AGENT_IDS = new Set(getAllAgents().map((agent) => agent.id));
+const KNOWN_HOOK_AGENT_IDS = new Set(getAllAgents()
+  .filter((agent) => agent.eventSource !== "log-poll")
+  .map((agent) => agent.id));
 
 const HOOK_SOURCE_AGENT_IDS = new Map([
   ["antigravity-hook", "antigravity-cli"],
@@ -49,6 +51,9 @@ function resolveHookAgentId(data, options = {}) {
   const explicit = normalizeHookText(data && data.agent_id);
   if (explicit && KNOWN_HOOK_AGENT_IDS.has(explicit)) {
     return { agentId: explicit, source: "explicit", defaulted: false };
+  }
+  if (getAgent(explicit)?.eventSource === "log-poll") {
+    return { agentId: null, source: "local-monitor", rejected: true, rawAgentId: explicit };
   }
   const customAgentIds = options.customAgentIds instanceof Set
     ? options.customAgentIds

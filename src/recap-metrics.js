@@ -10,6 +10,7 @@ const STANDARD_COMPLETION = Object.freeze(["Stop"]);
 // must choose a proven boundary or opt out instead of inheriting a guess.
 const AGENT_METRIC_POLICIES = Object.freeze({
   "claude-code": policy("fresh-session-source", STANDARD_COMPLETION, STANDARD_TOOL_START),
+  "claude-desktop": policy(null, null, null),
   "deepseek-harness": policy(null, STANDARD_COMPLETION, STANDARD_TOOL_START),
   codex: policy(null, ["Stop", "event_msg:task_complete"], [
     "PreToolUse",
