@@ -13,6 +13,10 @@ const TERMINAL_ID = "term_1ff0e0b12c4704fb9d5ec1cb4e27dbb7";
 const SOCKET = "/var/folders/5q/g96gxshn0_52qs0lvmc08dr40000gn/T/cmux-tui-501/cmux-app-rc.sock";
 const CMUX_BIN_REL = "Contents/Resources/bin/cmux";
 
+// makeCmuxBundle() builds a real macOS-style `.app` on disk and the cmux 2.0
+// path only accepts POSIX comm paths, so a Windows host cannot stand in for it.
+const posixOnly = { skip: process.platform === "win32" ? "the cmux 2.0 bundle fixture needs a POSIX path on disk" : false };
+
 function makeCmuxBundle({ withCli = true } = {}) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cmux2-focus-"));
   const bundlePath = path.join(tmpDir, "cmux RC.app");
@@ -350,7 +354,7 @@ describe("cmuxTerminalFromEnv (hook side)", () => {
 });
 
 describe("scheduleCmuxTabFocus (focus side)", () => {
-  it("issue #1506: runs `cmux tab caller focus` with the terminal id and socket", async () => {
+  it("issue #1506: runs `cmux tab caller focus` with the terminal id and socket", posixOnly, async () => {
     const fixture = makeCmuxBundle();
     const saved = saveEnv(["CMUX_MUX_SOCKET", "CMUX_TUI_TERMINAL_ID", "CMUX_SOCKET_PATH", "CMUX_TUI_SOCKET"]);
     process.env.CMUX_MUX_SOCKET = "/tmp/old-mux.sock";
@@ -389,7 +393,7 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
     }
   });
 
-  it("issue #1506: omits --socket when the request has no socket", async () => {
+  it("issue #1506: omits --socket when the request has no socket", posixOnly, async () => {
     const fixture = makeCmuxBundle();
     const saved = saveEnv(["CMUX_TUI_SOCKET"]);
     process.env.CMUX_TUI_SOCKET = "/tmp/inherited.sock";
@@ -416,7 +420,7 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
     }
   });
 
-  it("issue #1506: a request with a cmux terminal id skips the old workspace path", async () => {
+  it("issue #1506: a request with a cmux terminal id skips the old workspace path", posixOnly, async () => {
     const fixture = makeCmuxBundle();
     try {
       const cli = mockExecFile({
@@ -454,7 +458,7 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
     }
   });
 
-  it("issue #1506: a request without a cmux terminal id keeps the old workspace path", async () => {
+  it("issue #1506: a request without a cmux terminal id keeps the old workspace path", posixOnly, async () => {
     const fixture = makeCmuxBundle();
     try {
       const cli = mockExecFile({
@@ -479,7 +483,7 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
     }
   });
 
-  it("issue #1506: falls back to the cmux 0.x workspace switch when cmux-tui is not sourcePid", async () => {
+  it("issue #1506: falls back to the cmux 0.x workspace switch when cmux-tui is not sourcePid", posixOnly, async () => {
     const fixture = makeCmuxBundle();
     try {
       const cli = mockExecFile({
@@ -513,7 +517,7 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
     }
   });
 
-  it("issue #1506: does not fall back to cmux 0.x when the cmux2 CLI fails", async () => {
+  it("issue #1506: does not fall back to cmux 0.x when the cmux2 CLI fails", posixOnly, async () => {
     const fixture = makeCmuxBundle();
     try {
       const failed = Object.assign(new Error("exit 1"), { code: 1 });
@@ -546,7 +550,7 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
     }
   });
 
-  it("issue #1506: does not fall back to cmux 0.x when the cmux2 CLI is not found", async () => {
+  it("issue #1506: does not fall back to cmux 0.x when the cmux2 CLI is not found", posixOnly, async () => {
     const fixture = makeCmuxBundle({ withCli: false });
     try {
       const cli = mockExecFile({
@@ -582,7 +586,7 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
     }
   });
 
-  it("issue #1506: does not fall back to cmux 0.x when the cmux2 CLI times out", async () => {
+  it("issue #1506: does not fall back to cmux 0.x when the cmux2 CLI times out", posixOnly, async () => {
     const fixture = makeCmuxBundle();
     try {
       const timeout = Object.assign(new Error("killed"), { killed: true, signal: "SIGTERM" });
@@ -636,7 +640,7 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
     });
   });
 
-  it("issue #1506: checks only sourcePid and rejects an inner terminal above cmux-tui", async () => {
+  it("issue #1506: checks only sourcePid and rejects an inner terminal above cmux-tui", posixOnly, async () => {
     const fixture = makeCmuxBundle();
     try {
       const cli = mockExecFile({
@@ -731,7 +735,7 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
     });
   });
 
-  it("issue #1506: ignores an earlier app bundle in pidChain and uses the cmux-tui bundle's CLI", async () => {
+  it("issue #1506: ignores an earlier app bundle in pidChain and uses the cmux-tui bundle's CLI", posixOnly, async () => {
     const fixture = makeCmuxBundle();
     const otherCli = path.join(fixture.tmpDir, "Other.app", CMUX_BIN_REL);
     fs.mkdirSync(path.dirname(otherCli), { recursive: true });
@@ -758,7 +762,7 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
     }
   });
 
-  it("issue #1506: rejects another process from the cmux app bundle", async () => {
+  it("issue #1506: rejects another process from the cmux app bundle", posixOnly, async () => {
     const fixture = makeCmuxBundle();
     try {
       const comm = path.join(fixture.bundlePath, "Contents/MacOS/cmux");
@@ -781,7 +785,7 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
     }
   });
 
-  it("issue #1506: rejects a cmux-tui path outside an app bundle", async () => {
+  it("issue #1506: rejects a cmux-tui path outside an app bundle", posixOnly, async () => {
     const fixture = makeCmuxBundle();
     try {
       const comm = path.join(fixture.tmpDir, "notanapp", "Contents/Resources/bin/cmux-tui");
@@ -803,7 +807,7 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
     }
   });
 
-  it("issue #1506: reports cmux2-app-not-found when only non-cmux apps are in the process table", async () => {
+  it("issue #1506: reports cmux2-app-not-found when only non-cmux apps are in the process table", posixOnly, async () => {
     const fixture = makeCmuxBundle();
     const otherCli = path.join(fixture.tmpDir, "Other.app", CMUX_BIN_REL);
     fs.mkdirSync(path.dirname(otherCli), { recursive: true });
@@ -829,7 +833,7 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
     }
   });
 
-  it("issue #1506: reports cmux2-cli-not-found when the bundle has no bin/cmux", async () => {
+  it("issue #1506: reports cmux2-cli-not-found when the bundle has no bin/cmux", posixOnly, async () => {
     const fixture = makeCmuxBundle({ withCli: false });
     try {
       const cli = mockExecFile({
@@ -847,7 +851,7 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
     }
   });
 
-  it("issue #1506: reports CLI failure details and timeouts distinctly", async () => {
+  it("issue #1506: reports CLI failure details and timeouts distinctly", posixOnly, async () => {
     const fixture = makeCmuxBundle();
     try {
       const failed = Object.assign(new Error("exit 1"), { code: 1 });
@@ -881,7 +885,7 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
     }
   });
 
-  it("issue #1506: never calls the CLI on Linux or Windows", async () => {
+  it("issue #1506: never calls the CLI on Linux or Windows", posixOnly, async () => {
     for (const platform of ["linux", "win32"]) {
       const fixture = makeCmuxBundle();
       try {
