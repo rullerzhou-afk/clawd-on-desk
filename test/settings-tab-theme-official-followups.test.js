@@ -1126,6 +1126,15 @@ describe("official card license line", () => {
     return card.children.findIndex(predicate);
   }
 
+  function recordCommands(h) {
+    const commands = [];
+    h.window.settingsAPI.command = (name, payload) => {
+      commands.push({ name, payload });
+      return Promise.resolve({ status: "ok" });
+    };
+    return commands;
+  }
+
   test("renders the localized notice as a button after the description and before the capabilities", () => {
     const h = mountIn("en", [
       licensed("hash-sage", { officialThemeDescription: { en: "Catalog description." } }),
@@ -1170,38 +1179,67 @@ describe("official card license line", () => {
     assert.strictEqual(btn.getAttribute("aria-label"), `许可与署名: ${NOTICE.zh}`);
   });
 
-  test("clicking the license line opens the pinned LICENSE URL without selecting the theme", () => {
-    const h = mountIn("en", [licensed("hash-sage")]);
-    const commands = [];
-    h.window.settingsAPI.command = (name, payload) => {
-      commands.push({ name, payload });
-      return Promise.resolve({ status: "ok" });
-    };
+  test("control: an installed, inactive official card reports setThemeSelection on click and Enter", async () => {
+    // Only an installed official card is selectable (see attachActivation's
+    // gate in buildThemeCard); this control proves the harness observes that
+    // command, so the license-line tests below cannot pass vacuously.
+    const h = mountIn("en", [
+      licensed("hash-sage", { officialThemeState: "installed" }),
+      licensed("whale-chan", { officialThemeState: "installed" }),
+    ]);
+    const commands = recordCommands(h);
+
+    const clicked = h.card("hash-sage");
+    assert.strictEqual(clicked.getAttribute("aria-checked"), "false");
+    assert.ok(clicked.listeners.get("click"), "the installed card has an activation handler");
+
+    bubble(clicked, "click");
+    await settle();
+    // The clicked card becomes active and is no longer selectable, so Enter is
+    // checked on the other installed, still inactive card.
+    const entered = h.card("whale-chan");
+    assert.strictEqual(entered.getAttribute("aria-checked"), "false");
+    bubble(entered, "keydown", { key: "Enter" });
+    await settle();
+
+    assert.deepStrictEqual(commands.map((entry) => entry.name), ["setThemeSelection", "setThemeSelection"]);
+    assert.deepStrictEqual(commands.map((entry) => entry.payload.themeId), ["hash-sage", "whale-chan"]);
+  });
+
+  test("clicking the license line opens the pinned LICENSE URL without selecting the theme", async () => {
+    const h = mountIn("en", [licensed("hash-sage", { officialThemeState: "installed" })]);
+    const commands = recordCommands(h);
     const opened = [];
     h.window.settingsAPI.openExternal = (url) => {
       opened.push(url);
       return Promise.resolve({ status: "ok" });
     };
 
-    const license = h.card("hash-sage").querySelector(".theme-card-license");
+    const card = h.card("hash-sage");
+    assert.strictEqual(card.getAttribute("aria-checked"), "false");
+    const license = card.querySelector(".theme-card-license");
+    assert.ok(license, "the license button renders");
+
     bubble(license, "click");
+    await settle();
 
     assert.deepStrictEqual(opened, [LICENSE_URL]);
     assert.deepStrictEqual(commands, [], "the card's activation handler must not run");
   });
 
-  test("Enter on the focused license button does not select the theme", () => {
-    const h = mountIn("en", [licensed("hash-sage")]);
-    const commands = [];
-    h.window.settingsAPI.command = (name, payload) => {
-      commands.push({ name, payload });
-      return Promise.resolve({ status: "ok" });
-    };
+  test("Enter or Space on the license button does not select the theme", async () => {
+    const h = mountIn("en", [licensed("hash-sage", { officialThemeState: "installed" })]);
+    const commands = recordCommands(h);
 
-    const license = h.card("hash-sage").querySelector(".theme-card-license");
+    const card = h.card("hash-sage");
+    assert.strictEqual(card.getAttribute("aria-checked"), "false");
+    const license = card.querySelector(".theme-card-license");
     assert.ok(license, "the license button renders");
+
     bubble(license, "keydown", { key: "Enter" });
+    await settle();
     bubble(license, "keydown", { key: " " });
+    await settle();
 
     assert.deepStrictEqual(commands, [], "neither Enter nor Space may reach the card's activation");
   });

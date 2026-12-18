@@ -2798,7 +2798,7 @@ html, body {
 .theme-card-license {
   display: block;
   width: 100%;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   font-size: 11px;
   line-height: 1.4;
   text-align: left;
@@ -2820,7 +2820,7 @@ button.theme-card-license {
   cursor: pointer;
 }
 button.theme-card-license:hover {
-  color: var(--text-secondary);
+  color: var(--text-primary);
   text-decoration: underline;
 }
 button.theme-card-license:focus-visible {
