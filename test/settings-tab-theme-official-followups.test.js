@@ -1086,3 +1086,183 @@ describe("official terminal refresh freshness", () => {
     assert.strictEqual(h.cards().length, 4, "the new local card appears");
   });
 });
+
+// ── License line (issue #1484) ───────────────────────────────────────────
+describe("official card license line", () => {
+  const NOTICE = { en: "All rights reserved.", zh: "保留所有权利。" };
+  const LICENSE_URL = `https://github.com/rullerzhou-afk/clawd-themes/blob/${"1".repeat(40)}/themes/hash-sage/LICENSE`;
+
+  function licensed(id, extra = {}) {
+    return official(id, "available", {
+      capabilities: { miniMode: true },
+      officialThemeLicenseNotice: NOTICE,
+      officialThemeLicenseUrl: LICENSE_URL,
+      ...extra,
+    });
+  }
+
+  function mountIn(lang, officialThemes) {
+    const h = createHarness({ localThemes: [builtin()], officialThemes });
+    h.core.state.snapshot.lang = lang;
+    h.mount();
+    return h;
+  }
+
+  // The fake DOM has no bubbling; this walk models it so a handler that calls
+  // stopPropagation (the license row) keeps the card's own activation handlers
+  // from running, exactly as in a browser.
+  function bubble(el, type, init = {}) {
+    let stopped = false;
+    const ev = { key: init.key, stopPropagation() { stopped = true; }, preventDefault() {} };
+    for (let node = el; node; node = node.parentNode) {
+      const handler = node.listeners.get(type);
+      if (handler) handler(ev);
+      if (stopped) break;
+    }
+    return ev;
+  }
+
+  function indexIn(card, predicate) {
+    return card.children.findIndex(predicate);
+  }
+
+  function recordCommands(h) {
+    const commands = [];
+    h.window.settingsAPI.command = (name, payload) => {
+      commands.push({ name, payload });
+      return Promise.resolve({ status: "ok" });
+    };
+    return commands;
+  }
+
+  test("renders the localized notice as a button after the description and before the capabilities", () => {
+    const h = mountIn("en", [
+      licensed("hash-sage", { officialThemeDescription: { en: "Catalog description." } }),
+    ]);
+    const card = h.card("hash-sage");
+    const license = card.querySelector(".theme-card-license");
+    assert.ok(license, "the license line renders");
+    assert.strictEqual(license.tagName, "button");
+    assert.strictEqual(license.type, "button");
+    assert.strictEqual(license.textContent, NOTICE.en);
+    const licenseText = license.querySelector(".theme-card-license-text");
+    assert.ok(licenseText, "the clamped text lives in an inner span");
+    assert.strictEqual(licenseText.tagName, "span");
+    assert.strictEqual(licenseText.textContent, NOTICE.en);
+    assert.strictEqual(license.title, NOTICE.en);
+    assert.strictEqual(license.getAttribute("aria-label"), `License and credits: ${NOTICE.en}`);
+    assert.strictEqual(license.getAttribute("data-settings-focus-key"), "official-license:hash-sage");
+
+    const descriptionAt = indexIn(card, (el) => el.classList.contains("theme-card-description"));
+    const licenseAt = card.children.indexOf(license);
+    const capsAt = indexIn(card, (el) => el.classList.contains("theme-card-capabilities"));
+    assert.ok(descriptionAt >= 0 && capsAt >= 0, "the card has both a description and capability badges");
+    assert.ok(descriptionAt < licenseAt && licenseAt < capsAt, "license sits between description and capabilities");
+  });
+
+  test("follows the name or author when the catalog omits the description", () => {
+    const h = mountIn("en", [
+      licensed("hash-sage", { officialThemeDescription: "", officialThemeAuthor: "Artist" }),
+    ]);
+    const card = h.card("hash-sage");
+    assert.strictEqual(card.querySelector(".theme-card-description"), null);
+    const licenseAt = indexIn(card, (el) => el.classList.contains("theme-card-license"));
+    const authorAt = indexIn(card, (el) => el.classList.contains("theme-card-author"));
+    assert.ok(authorAt >= 0 && authorAt + 1 === licenseAt, "the license line directly follows the author");
+  });
+
+  test("localizes the notice text and the aria-label prefix per UI language", () => {
+    const zh = mountIn("zh", [licensed("hash-sage")]);
+    const btn = zh.card("hash-sage").querySelector(".theme-card-license");
+    assert.strictEqual(btn.textContent, NOTICE.zh);
+    assert.strictEqual(btn.title, NOTICE.zh);
+    assert.strictEqual(btn.getAttribute("aria-label"), `许可与署名: ${NOTICE.zh}`);
+  });
+
+  test("control: an installed, inactive official card reports setThemeSelection on click and Enter", async () => {
+    // Only an installed official card is selectable (see attachActivation's
+    // gate in buildThemeCard); this control proves the harness observes that
+    // command, so the license-line tests below cannot pass vacuously.
+    const h = mountIn("en", [
+      licensed("hash-sage", { officialThemeState: "installed" }),
+      licensed("whale-chan", { officialThemeState: "installed" }),
+    ]);
+    const commands = recordCommands(h);
+
+    const clicked = h.card("hash-sage");
+    assert.strictEqual(clicked.getAttribute("aria-checked"), "false");
+    assert.ok(clicked.listeners.get("click"), "the installed card has an activation handler");
+
+    bubble(clicked, "click");
+    await settle();
+    assert.strictEqual(h.card("hash-sage").getAttribute("aria-checked"), "true", "the clicked card became active");
+    // The clicked card is now active and no longer selectable, so Enter is
+    // checked on the other installed, still inactive card.
+    const entered = h.card("whale-chan");
+    assert.strictEqual(entered.getAttribute("aria-checked"), "false");
+    bubble(entered, "keydown", { key: "Enter" });
+    await settle();
+
+    assert.deepStrictEqual(commands.map((entry) => entry.name), ["setThemeSelection", "setThemeSelection"]);
+    assert.deepStrictEqual(commands.map((entry) => entry.payload.themeId), ["hash-sage", "whale-chan"]);
+  });
+
+  test("clicking the license line opens the pinned LICENSE URL without selecting the theme", async () => {
+    const h = mountIn("en", [licensed("hash-sage", { officialThemeState: "installed" })]);
+    const commands = recordCommands(h);
+    const opened = [];
+    h.window.settingsAPI.openExternal = (url) => {
+      opened.push(url);
+      return Promise.resolve({ status: "ok" });
+    };
+
+    const card = h.card("hash-sage");
+    assert.strictEqual(card.getAttribute("aria-checked"), "false");
+    assert.ok(card.listeners.get("click"), "the installed card has an activation handler");
+    const license = card.querySelector(".theme-card-license");
+    assert.ok(license, "the license button renders");
+
+    bubble(license, "click");
+    await settle();
+
+    assert.deepStrictEqual(opened, [LICENSE_URL]);
+    assert.deepStrictEqual(commands, [], "the card's activation handler must not run");
+  });
+
+  test("Enter or Space on the license button does not select the theme", async () => {
+    const h = mountIn("en", [licensed("hash-sage", { officialThemeState: "installed" })]);
+    const commands = recordCommands(h);
+
+    const card = h.card("hash-sage");
+    assert.strictEqual(card.getAttribute("aria-checked"), "false");
+    assert.ok(card.listeners.get("keydown"), "the installed card has a keyboard activation handler");
+    const license = card.querySelector(".theme-card-license");
+    assert.ok(license, "the license button renders");
+
+    bubble(license, "keydown", { key: "Enter" });
+    await settle();
+    bubble(license, "keydown", { key: " " });
+    await settle();
+
+    assert.deepStrictEqual(commands, [], "neither Enter nor Space may reach the card's activation");
+  });
+
+  test("renders a non-interactive line when there is a notice but no URL, and nothing without a notice", () => {
+    const h = mountIn("en", [
+      official("hash-sage", "available", { officialThemeLicenseNotice: NOTICE, officialThemeLicenseUrl: null }),
+      official("whale-chan", "available", { officialThemeLicenseNotice: null, officialThemeLicenseUrl: LICENSE_URL }),
+      official("third", "available", { officialThemeLicenseNotice: "", officialThemeLicenseUrl: null }),
+    ]);
+
+    const plain = h.card("hash-sage").querySelector(".theme-card-license");
+    assert.ok(plain, "the notice still renders without a URL");
+    assert.strictEqual(plain.tagName, "div");
+    assert.strictEqual(plain.textContent, NOTICE.en);
+    assert.ok(plain.querySelector(".theme-card-license-text"), "the non-interactive line also clamps via the inner span");
+    assert.strictEqual(plain.title, NOTICE.en);
+    assert.strictEqual(plain.getAttribute("data-settings-focus-key"), null);
+
+    assert.strictEqual(h.card("whale-chan").querySelector(".theme-card-license"), null);
+    assert.strictEqual(h.card("third").querySelector(".theme-card-license"), null);
+  });
+});
