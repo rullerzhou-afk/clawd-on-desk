@@ -2000,20 +2000,11 @@ const CMUX_CLI_TIMEOUT_MS = 6000;
 
 // cmux 2.0 (#1506) hosts its terminals under a detached `cmux-tui` daemon, so
 // the pid walk ends at that daemon and the generic raise only brings cmux
-// forward. `cmux tab caller focus` targets the terminal id from the hook's env
-// without cmux having to recognize which agent runs inside it, and a stale id
-// fails with selector.not_found instead of selecting some other tab. Only the
-// session's own terminal process (sourcePid) is checked: a real cmux session
-// reports cmux-tui there, whereas a terminal started from a cmux shell reports
-// itself even though cmux-tui sits further up its chain. A process whose path
-// ends in `.app/Contents/Resources/bin/cmux-tui` identifies the bundle; agent
-// binaries can live inside their own `.app`, which must not donate a bundle or
-// an executable. The CLI is derived from that cmux app bundle in this request's
-// own process table: a path reported by a hook is never executed, same as
-// herdr. In testing the switch happened on the daemon side and the attached app
-// followed it, so it needs no ordering against the window raise. A stale terminal
-// id makes cmux wait about 3s before reporting selector.not_found, hence the 6s
-// timeout. Resolves — never rejects — with { ok, reason }.
+// forward. On 2.0.0-rc, `tab caller focus` can change the daemon's focused
+// tab without changing the visible one. Resolve the hook's terminal to its
+// exact tab, then ask the app to show it even if the daemon says focused=true.
+// Only trust the CLI beside sourcePid's cmux-tui: a nested terminal can have
+// cmux-tui further up its ancestry, and a hook must never choose an executable.
 function scheduleCmuxTabFocus(request) {
   const terminalId = normalizeCmuxTerminalId(request && request.cmuxTerminalId);
   if (!isMac || !terminalId) return Promise.resolve({ ok: false, reason: "no-terminal-id" });
@@ -2045,18 +2036,34 @@ function scheduleCmuxTabFocus(request) {
       }
       env.CMUX_TUI_TERMINAL_ID = terminalId;
       if (socket) env.CMUX_TUI_SOCKET = socket;
-      const args = socket
-        ? ["--socket", socket, "tab", "caller", "focus"]
-        : ["tab", "caller", "focus"];
-      execFile(cliPath, args, {
-        timeout: CMUX_CLI_TIMEOUT_MS,
-        encoding: "utf8",
-        env,
-      }, (err, _stdout, stderr) => {
-        if (!err) return done(true, "cmux2-tab-focused");
-        if (err.killed) return done(false, "cmux2-cli-timeout");
-        const detail = String(stderr || "").split("\n")[0].slice(0, 160);
-        return done(false, "cmux2-focus-failed", ` code=${safeLogValue(err.code)} detail=${safeLogValue(detail)}`);
+      const prefix = socket ? ["--socket", socket, "--json"] : ["--json"];
+      const options = { timeout: CMUX_CLI_TIMEOUT_MS, encoding: "utf8", env };
+      function run(step, args, onResult) {
+        execFile(cliPath, [...prefix, ...args], options, (err, stdout, stderr) => {
+          if (err) {
+            if (err.killed) return done(false, "cmux2-cli-timeout", ` step=${step}`);
+            const detail = String(stderr || "").split("\n")[0].slice(0, 160);
+            return done(false, `cmux2-${step}-failed`, ` code=${safeLogValue(err.code)} detail=${safeLogValue(detail)}`);
+          }
+          // The response can include unrelated session state. Never log stdout.
+          let data = null;
+          try { data = JSON.parse(stdout); } catch {}
+          onResult(data);
+        });
+      }
+      run("lookup", ["tab", "caller", "show"], (tab) => {
+        if (tab?.content_kind !== "terminal" || tab.content_id !== terminalId ||
+            typeof tab.id !== "string" || !/^tab_[0-9a-f]{32}$/.test(tab.id)) {
+          return done(false, "cmux2-invalid-caller");
+        }
+        run("focus", ["agents", "terminal", "focus", tab.id], (data) => {
+          // Exit 0 can still mean app_not_shown=app.not_found on cmux 2.0.
+          const result = data?.result;
+          if (result?.app_shown !== true || result.value?.id !== tab.id) {
+            return done(false, "cmux2-focus-unconfirmed");
+          }
+          done(true, "cmux2-tab-focused");
+        });
       });
     });
   });

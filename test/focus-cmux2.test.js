@@ -1,5 +1,5 @@
 // test/focus-cmux2.test.js — cmux 2.0 tab focus (#1506): hook-side capture of
-// CMUX_TUI_TERMINAL_ID and the `cmux tab caller focus` call on click.
+// CMUX_TUI_TERMINAL_ID and the caller lookup and app-visible tab switch on click.
 const { describe, it } = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
@@ -10,6 +10,9 @@ const { loadFocusWithMock } = require("./helpers/load-focus-with-mock");
 const { cmuxTerminalFromEnv, applyOrcaPaneKey } = require("../hooks/shared-process");
 
 const TERMINAL_ID = "term_1ff0e0b12c4704fb9d5ec1cb4e27dbb7";
+const TAB_ID = "tab_abc12345678901234567890123456789";
+const CALLER = { id: TAB_ID, content_kind: "terminal", content_id: TERMINAL_ID, focused: false };
+const SHOWN = { result: { app_shown: true, value: CALLER } };
 const SOCKET = "/var/folders/5q/g96gxshn0_52qs0lvmc08dr40000gn/T/cmux-tui-501/cmux-app-rc.sock";
 const CMUX_BIN_REL = "Contents/Resources/bin/cmux";
 
@@ -44,9 +47,13 @@ function restoreEnv(saved) {
 
 // execFile mock for the cmux 2.0 path. `psComm` is what `ps -o pid=,comm=` reports:
 // a string for every PID or a function of PID, `oldPathComm` makes the legacy
-// workspace-switch probe look like cmux 0.x, and `cliResult` is what the derived
-// cmux binary returns.
-function mockExecFile({ psComm = null, cliPath = null, cliResult = { err: null }, oldPathComm = null } = {}) {
+// workspace-switch probe look like cmux 0.x, and the two results model the lookup
+// and the app-facing switch separately.
+function mockExecFile({
+  psComm = null, cliPath = null, oldPathComm = null,
+  lookup = { stdout: JSON.stringify(CALLER) },
+  focus = { stdout: JSON.stringify(SHOWN) },
+} = {}) {
   const calls = [];
   const mock = function (cmd, args, options, cb) {
     if (typeof options === "function") { cb = options; options = {}; }
@@ -73,6 +80,7 @@ function mockExecFile({ psComm = null, cliPath = null, cliResult = { err: null }
       return;
     }
     if (cliPath && cmd === cliPath) {
+      const cliResult = args.includes("show") ? lookup : focus;
       if (cb) cb(cliResult.err || null, cliResult.stdout || "", cliResult.stderr || "");
       return;
     }
@@ -354,7 +362,7 @@ describe("cmuxTerminalFromEnv (hook side)", () => {
 });
 
 describe("scheduleCmuxTabFocus (focus side)", () => {
-  it("issue #1506: runs `cmux tab caller focus` with the terminal id and socket", posixOnly, async () => {
+  it("issue #1506: resolves the caller and shows its tab in the app using the same socket", posixOnly, async () => {
     const fixture = makeCmuxBundle();
     const saved = saveEnv(["CMUX_MUX_SOCKET", "CMUX_TUI_TERMINAL_ID", "CMUX_SOCKET_PATH", "CMUX_TUI_SOCKET"]);
     process.env.CMUX_MUX_SOCKET = "/tmp/old-mux.sock";
@@ -374,14 +382,18 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
           cmuxSocket: SOCKET,
         });
         assert.deepStrictEqual(res, { ok: true, reason: "cmux2-tab-focused" });
-        const call = cli.calls.find((c) => c.cmd === fixture.cliPath);
-        assert.ok(call, `expected cmux CLI call, got ${JSON.stringify(cli.calls.map((c) => c.cmd))}`);
-        assert.deepStrictEqual(call.args, ["--socket", SOCKET, "tab", "caller", "focus"]);
-        assert.strictEqual(call.options.timeout, 6000);
-        assert.strictEqual(call.options.env.CMUX_TUI_TERMINAL_ID, TERMINAL_ID);
-        assert.strictEqual(call.options.env.CMUX_TUI_SOCKET, SOCKET);
-        assert.strictEqual(call.options.env.CMUX_MUX_SOCKET, undefined);
-        assert.strictEqual(call.options.env.CMUX_SOCKET_PATH, undefined);
+        const calls = cli.calls.filter((c) => c.cmd === fixture.cliPath);
+        assert.deepStrictEqual(calls.map(c => c.args), [
+          ["--socket", SOCKET, "--json", "tab", "caller", "show"],
+          ["--socket", SOCKET, "--json", "agents", "terminal", "focus", TAB_ID],
+        ]);
+        for (const call of calls) {
+          assert.strictEqual(call.options.timeout, 6000);
+          assert.strictEqual(call.options.env.CMUX_TUI_TERMINAL_ID, TERMINAL_ID);
+          assert.strictEqual(call.options.env.CMUX_TUI_SOCKET, SOCKET);
+          assert.strictEqual(call.options.env.CMUX_MUX_SOCKET, undefined);
+          assert.strictEqual(call.options.env.CMUX_SOCKET_PATH, undefined);
+        }
         assert.ok(
           logs.some((l) => l.includes("branch=cmux2 reason=cmux2-tab-focused")),
           JSON.stringify(logs)
@@ -410,12 +422,86 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
           cmuxSocket: null,
         });
         assert.deepStrictEqual(res, { ok: true, reason: "cmux2-tab-focused" });
-        const call = cli.calls.find((c) => c.cmd === fixture.cliPath);
-        assert.deepStrictEqual(call.args, ["tab", "caller", "focus"]);
-        assert.strictEqual(call.options.env.CMUX_TUI_SOCKET, undefined);
+        const calls = cli.calls.filter((c) => c.cmd === fixture.cliPath);
+        assert.deepStrictEqual(calls.map(c => c.args), [
+          ["--json", "tab", "caller", "show"],
+          ["--json", "agents", "terminal", "focus", TAB_ID],
+        ]);
+        for (const call of calls) assert.strictEqual(call.options.env.CMUX_TUI_SOCKET, undefined);
       });
     } finally {
       restoreEnv(saved);
+      fixture.cleanup();
+    }
+  });
+
+  it("issue #1506: never switches on an invalid or mismatched caller, even on exit 0", posixOnly, async () => {
+    const fixture = makeCmuxBundle();
+    try {
+      for (const stdout of [
+        "", "not JSON", "null", "{}",
+        JSON.stringify({ ...CALLER, id: "--help" }),
+        JSON.stringify({ ...CALLER, id: [TAB_ID] }),
+        JSON.stringify({ ...CALLER, id: TERMINAL_ID }),
+        JSON.stringify({ ...CALLER, content_kind: "browser" }),
+        JSON.stringify({ ...CALLER, content_id: `term_${"0".repeat(32)}` }),
+      ]) {
+        const cli = mockExecFile({
+          psComm: `${fixture.bundlePath}/Contents/Resources/bin/cmux-tui`,
+          cliPath: fixture.cliPath, lookup: { stdout },
+        });
+        await withFocus(cli, async (t) => {
+          const res = await t.scheduleCmuxTabFocus({ sourcePid: 900, cmuxTerminalId: TERMINAL_ID });
+          assert.deepStrictEqual(res, { ok: false, reason: "cmux2-invalid-caller" }, stdout);
+          assert.strictEqual(cli.calls.filter(c => c.cmd === fixture.cliPath).length, 1);
+        });
+      }
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("issue #1506: even a daemon-focused tab needs app focus, and that step can fail", posixOnly, async () => {
+    const fixture = makeCmuxBundle();
+    try {
+      for (const killed of [false, true]) {
+        const cli = mockExecFile({
+          psComm: `${fixture.bundlePath}/Contents/Resources/bin/cmux-tui`,
+          cliPath: fixture.cliPath,
+          lookup: { stdout: JSON.stringify({ ...CALLER, focused: true }) },
+          focus: { err: Object.assign(new Error("failed"), { code: 1, killed }) },
+        });
+        await withFocus(cli, async (t, logs) => {
+          const res = await t.scheduleCmuxTabFocus({ sourcePid: 900, cmuxTerminalId: TERMINAL_ID });
+          assert.deepStrictEqual(res, { ok: false, reason: killed ? "cmux2-cli-timeout" : "cmux2-focus-failed" });
+          assert.ok(cli.calls.some(c => c.cmd === fixture.cliPath && c.args.at(-1) === TAB_ID));
+          assert.ok(!logs.some(line => line.includes("cmux2-tab-focused")));
+        });
+      }
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it("issue #1506: daemon success alone does not confirm the app showed the intended tab", posixOnly, async () => {
+    const fixture = makeCmuxBundle();
+    try {
+      for (const stdout of [
+        "not JSON", "{}",
+        JSON.stringify({ result: { app_shown: false, app_not_shown: "app.not_found", value: CALLER } }),
+        JSON.stringify({ result: { app_shown: true, value: { ...CALLER, id: `tab_${"1".repeat(32)}` } } }),
+      ]) {
+        const cli = mockExecFile({
+          psComm: `${fixture.bundlePath}/Contents/Resources/bin/cmux-tui`,
+          cliPath: fixture.cliPath, focus: { stdout },
+        });
+        await withFocus(cli, async (t, logs) => {
+          const res = await t.scheduleCmuxTabFocus({ sourcePid: 900, cmuxTerminalId: TERMINAL_ID });
+          assert.deepStrictEqual(res, { ok: false, reason: "cmux2-focus-unconfirmed" });
+          assert.ok(!logs.some(line => line.includes("cmux2-tab-focused")));
+        });
+      }
+    } finally {
       fixture.cleanup();
     }
   });
@@ -440,7 +526,7 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
         });
         await new Promise((r) => setTimeout(r, 50));
         assert.ok(
-          cli.calls.some((c) => c.cmd === fixture.cliPath && c.args.join(" ") === `--socket ${SOCKET} tab caller focus`),
+          cli.calls.some((c) => c.cmd === fixture.cliPath && c.args.join(" ") === `--socket ${SOCKET} --json agents terminal focus ${TAB_ID}`),
           JSON.stringify(cli.calls.map((c) => [c.cmd, c.args]))
         );
         assert.ok(!cli.calls.some((c) => c.cmd === "mdfind"), "old cmux workspace path must not run");
@@ -524,7 +610,7 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
       const cli = mockExecFile({
         psComm: `${fixture.bundlePath}/Contents/Resources/bin/cmux-tui`,
         cliPath: fixture.cliPath,
-        cliResult: { err: failed, stderr: '{"code":"selector.not_found","message":"terminal gone"}\n' },
+        lookup: { err: failed, stderr: '{"code":"selector.not_found","message":"terminal gone"}\n' },
         oldPathComm: "/Applications/cmux.app/Contents/MacOS/cmux\n",
       });
       await withFocus(cli, async (_t, logs, api) => {
@@ -541,7 +627,7 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
         assert.ok(cli.calls.some((c) => c.cmd === fixture.cliPath), JSON.stringify(cli.calls.map((c) => c.cmd)));
         assert.ok(!cli.calls.some((c) => c.cmd === "mdfind"), "0.x fallback must not run after a CLI failure");
         assert.ok(
-          logs.some((l) => l.includes("branch=cmux2 reason=cmux2-focus-failed")),
+          logs.some((l) => l.includes("branch=cmux2 reason=cmux2-lookup-failed")),
           JSON.stringify(logs)
         );
       });
@@ -593,7 +679,7 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
       const cli = mockExecFile({
         psComm: `${fixture.bundlePath}/Contents/Resources/bin/cmux-tui`,
         cliPath: fixture.cliPath,
-        cliResult: { err: timeout },
+        lookup: { err: timeout },
         oldPathComm: "/Applications/cmux.app/Contents/MacOS/cmux\n",
       });
       await withFocus(cli, async (_t, logs, api) => {
@@ -858,13 +944,13 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
       const failureCli = mockExecFile({
         psComm: `${fixture.bundlePath}/Contents/Resources/bin/cmux-tui`,
         cliPath: fixture.cliPath,
-        cliResult: { err: failed, stderr: '{"code":"selector.not_found","message":"terminal gone"}\nsecond line\n' },
+        lookup: { err: failed, stderr: '{"code":"selector.not_found","message":"terminal gone"}\nsecond line\n' },
       });
       await withFocus(failureCli, async (t, logs) => {
         const res = await t.scheduleCmuxTabFocus({ sourcePid: 900, cmuxTerminalId: TERMINAL_ID });
-        assert.deepStrictEqual(res, { ok: false, reason: "cmux2-focus-failed" });
+        assert.deepStrictEqual(res, { ok: false, reason: "cmux2-lookup-failed" });
         assert.ok(
-          logs.some((l) => l.includes('branch=cmux2 reason=cmux2-focus-failed code=1 detail={"code":"selector.not_found","message":"terminal gone"}')),
+          logs.some((l) => l.includes('branch=cmux2 reason=cmux2-lookup-failed code=1 detail={"code":"selector.not_found","message":"terminal gone"}')),
           JSON.stringify(logs)
         );
       });
@@ -873,7 +959,7 @@ describe("scheduleCmuxTabFocus (focus side)", () => {
       const timeoutCli = mockExecFile({
         psComm: `${fixture.bundlePath}/Contents/Resources/bin/cmux-tui`,
         cliPath: fixture.cliPath,
-        cliResult: { err: timeout },
+        lookup: { err: timeout },
       });
       await withFocus(timeoutCli, async (t, logs) => {
         const res = await t.scheduleCmuxTabFocus({ sourcePid: 900, cmuxTerminalId: TERMINAL_ID });

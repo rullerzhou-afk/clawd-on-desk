@@ -154,7 +154,7 @@ const CMUX_WRAPPER_MARKERS = [
 ];
 
 // cmux 2.0 (#1506) exposes CMUX_TUI_TERMINAL_ID ("term_<32 hex>", the terminal
-// whose tab `cmux tab caller focus` switches to) and CMUX_TUI_SOCKET. A plain
+// whose tab `cmux tab caller show` identifies) and CMUX_TUI_SOCKET. A plain
 // shell keeps TERM_PROGRAM=cmux, while cmux 2.0's claude/codex wrappers rewrite
 // it to "ghostty" and add a wrapper marker (observed on cmux 2.0.0-rc,
 // 2026-12-18, with value "1"); ghostty without a marker is treated as a real
