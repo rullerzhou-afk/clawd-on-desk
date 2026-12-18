@@ -1195,7 +1195,8 @@ describe("official card license line", () => {
 
     bubble(clicked, "click");
     await settle();
-    // The clicked card becomes active and is no longer selectable, so Enter is
+    assert.strictEqual(h.card("hash-sage").getAttribute("aria-checked"), "true", "the clicked card became active");
+    // The clicked card is now active and no longer selectable, so Enter is
     // checked on the other installed, still inactive card.
     const entered = h.card("whale-chan");
     assert.strictEqual(entered.getAttribute("aria-checked"), "false");
@@ -1217,6 +1218,7 @@ describe("official card license line", () => {
 
     const card = h.card("hash-sage");
     assert.strictEqual(card.getAttribute("aria-checked"), "false");
+    assert.ok(card.listeners.get("click"), "the installed card has an activation handler");
     const license = card.querySelector(".theme-card-license");
     assert.ok(license, "the license button renders");
 
@@ -1233,6 +1235,7 @@ describe("official card license line", () => {
 
     const card = h.card("hash-sage");
     assert.strictEqual(card.getAttribute("aria-checked"), "false");
+    assert.ok(card.listeners.get("keydown"), "the installed card has a keyboard activation handler");
     const license = card.querySelector(".theme-card-license");
     assert.ok(license, "the license button renders");
 
