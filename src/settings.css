@@ -2795,6 +2795,39 @@ html, body {
   font-size: 11px;
   line-height: 1.4;
 }
+.theme-card-license {
+  display: block;
+  width: 100%;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: left;
+}
+.theme-card-license-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+button.theme-card-license {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+button.theme-card-license:hover {
+  color: var(--text-secondary);
+  text-decoration: underline;
+}
+button.theme-card-license:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
 .theme-card-badge {
   font-size: 10px;
   font-weight: 600;

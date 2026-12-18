@@ -172,6 +172,34 @@ describe("official theme main", () => {
     assert.strictEqual(listing.themes[0].officialThemeLicense, undefined);
   });
 
+  it("hands the catalog license notice and pinned LICENSE URL to the card, and drops both without a catalog entry", async () => {
+    const zip = hashSageFixture();
+    const entry = {
+      ...buildZipEntry(zip),
+      category: "community",
+      author: "Artist / 画师",
+      license: {
+        spdx: "LicenseRef",
+        noticeUrl: NOTICE_URL,
+        notice: { en: "All rights reserved.", zh: "保留所有权利。" },
+      },
+    };
+    let catalog = makeCatalog(entry);
+    const { manager } = createHarness({ zip, entry, fetchCatalogText: async () => JSON.stringify(catalog) });
+
+    const listed = (await manager.listOfficialThemes()).themes[0];
+    assert.deepStrictEqual(listed.officialThemeLicenseNotice, { en: "All rights reserved.", zh: "保留所有权利。" });
+    assert.strictEqual(listed.officialThemeLicenseUrl, NOTICE_URL);
+
+    assert.strictEqual((await manager.installTheme(entry.id)).status, "ok");
+    catalog = { schemaVersion: 1, catalogVersion: 2, themes: [] };
+    await manager.refreshCatalog({ force: true });
+    const removed = (await manager.listOfficialThemes()).themes[0];
+    assert.strictEqual(removed.officialThemeState, "installed");
+    assert.strictEqual(removed.officialThemeLicenseNotice, null);
+    assert.strictEqual(removed.officialThemeLicenseUrl, null);
+  });
+
   it("exposes only the verified local preview URL to Settings", async () => {
     const zip = hashSageFixture();
     const entry = buildZipEntry(zip);
