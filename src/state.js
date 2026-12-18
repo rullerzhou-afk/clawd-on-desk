@@ -316,8 +316,8 @@ function forgetCodexProcessExit(sessionId) {
 // check and leave a wrongly keyed row behind.
 const CODEX_INITIALIZATION_RECOVERY_KEYS = [
   "agentId", "profileId", "hookSource", "sourcePid", "agentPid", "wtHwnd", "editor",
-  "pidChain", "cwd", "tmuxSocket", "tmuxClient", "orcaPaneKey", "ghosttyTerminalId",
-  "sessionAutomationIdentity", "provider", "codexOriginator", "codexSource",
+  "pidChain", "cwd", "tmuxSocket", "tmuxClient", "orcaPaneKey", "cmuxTerminalId", "cmuxSocket",
+  "ghosttyTerminalId", "sessionAutomationIdentity", "provider", "codexOriginator", "codexSource",
   "codexClientEphemeral", "sessionTitle", "sessionTitleFromPrompt",
   "model", "contextUsage", "contextUsageOrigin",
 ];
@@ -691,6 +691,19 @@ function mergeHerdrPane(herdrPaneId, herdrSocket, existing, event, incoming, ide
   return {
     herdrPaneId: (existing && existing.herdrPaneId) || null,
     herdrSocket: (existing && existing.herdrPaneId && existing.herdrSocket) || null,
+  };
+}
+
+// The cmux 2.0 terminal (#1506) follows the herdr pane's lifecycle, and its
+// socket only ever travels with the terminal id it was captured alongside.
+function mergeCmuxTerminal(cmuxTerminalId, cmuxSocket, existing, event, incoming, identityChanged) {
+  if (cmuxTerminalId) return { cmuxTerminalId, cmuxSocket: cmuxSocket || null };
+  if (identityChanged || SESSION_START_EVENTS.has(event) || terminalIdentityChanged(existing, incoming)) {
+    return { cmuxTerminalId: null, cmuxSocket: null };
+  }
+  return {
+    cmuxTerminalId: (existing && existing.cmuxTerminalId) || null,
+    cmuxSocket: (existing && existing.cmuxTerminalId && existing.cmuxSocket) || null,
   };
 }
 
@@ -2060,6 +2073,8 @@ function acceptCodexLiveProcessProgress(sessionId, opts = {}) {
     session.tmuxClient = null;
     session.herdrPaneId = null;
     session.herdrSocket = null;
+    session.cmuxTerminalId = null;
+    session.cmuxSocket = null;
     session.dshCarrier = null;
     session.sessionAutomationIdentity = null;
     session.pidReachable = resolvePidReachable(null, session.agentPid, session.sourcePid);
@@ -2276,6 +2291,7 @@ function updateCodexInitializationMetadata(sessionId, opts = {}) {
     tmuxClient: opts.tmuxClient || session.tmuxClient || null,
     orcaPaneKey: processMetadata.identityChanged && !opts.orcaPaneKey
       ? null : mergeOrcaPaneKey(opts.orcaPaneKey, session, null, opts),
+    ...mergeCmuxTerminal(opts.cmuxTerminalId, opts.cmuxSocket, session, null, opts, processMetadata.identityChanged),
     platform: opts.platform || session.platform || null,
     provider: opts.provider || session.provider || null,
     codexOriginator: opts.codexOriginator || session.codexOriginator || null,
@@ -2811,6 +2827,8 @@ function updateSession(sessionId, state, event, opts = {}) {
     orcaPaneKey = null,
     herdrPaneId = null,
     herdrSocket = null,
+    cmuxTerminalId = null,
+    cmuxSocket = null,
     agentPid = null,
     agentId = null,
     profileId = "local",
@@ -2966,7 +2984,7 @@ function updateSession(sessionId, state, event, opts = {}) {
     const hasCodexPermissionMetadata = !!(
       sourcePid || wtHwnd || agentPid || (pidChain && pidChain.length) || cwd || host || wslDistro ||
       model || provider || codexOriginator || codexSource || Object.hasOwn(opts, "codexClientEphemeral") || platform || ghosttyTerminalId ||
-      tmuxSocket || tmuxClient || orcaPaneKey || herdrPaneId
+      tmuxSocket || tmuxClient || orcaPaneKey || herdrPaneId || cmuxTerminalId
     );
     const shouldPersistCodexPermissionFocus = permAgentId === "codex" && (
       hasCodexPermissionMetadata
@@ -2993,6 +3011,7 @@ function updateSession(sessionId, state, event, opts = {}) {
         ? null
         : mergeOrcaPaneKey(orcaPaneKey, existing, event, { sourcePid, wtHwnd });
       const srcHerdr = mergeHerdrPane(herdrPaneId, herdrSocket, existing, event, { sourcePid, wtHwnd }, processMetadata.identityChanged);
+      const srcCmux = mergeCmuxTerminal(cmuxTerminalId, cmuxSocket, existing, event, { sourcePid, wtHwnd }, processMetadata.identityChanged);
       const srcAgentPid = processMetadata.agentPid;
       const srcAgentId = resolveIncomingAgentId(existing, agentId, agentIdDefaulted);
       const srcHost = host || (existing && existing.host) || null;
@@ -3047,6 +3066,8 @@ function updateSession(sessionId, state, event, opts = {}) {
         orcaPaneKey: srcOrcaPaneKey,
         herdrPaneId: srcHerdr.herdrPaneId,
         herdrSocket: srcHerdr.herdrSocket,
+        cmuxTerminalId: srcCmux.cmuxTerminalId,
+        cmuxSocket: srcCmux.cmuxSocket,
         agentPid: srcAgentPid,
         agentId: srcAgentId,
         profileId: (existing && existing.profileId) || profileId || "local",
@@ -3164,6 +3185,7 @@ function updateSession(sessionId, state, event, opts = {}) {
     ? null
     : mergeOrcaPaneKey(orcaPaneKey, existing, event, { sourcePid, wtHwnd });
   const srcHerdr = mergeHerdrPane(herdrPaneId, herdrSocket, existing, event, { sourcePid, wtHwnd }, processMetadata.identityChanged);
+  const srcCmux = mergeCmuxTerminal(cmuxTerminalId, cmuxSocket, existing, event, { sourcePid, wtHwnd }, processMetadata.identityChanged);
   const srcAgentPid = processMetadata.agentPid;
   const srcAgentId = resolveIncomingAgentId(existing, agentId, agentIdDefaulted);
   const srcSessionAutomationIdentity = normalizedSessionAutomationIdentity
@@ -3565,7 +3587,7 @@ function updateSession(sessionId, state, event, opts = {}) {
     opencodeAttachUrl === undefined && existing && existing.opencodeAttachSource === attachSource
       ? existing.opencodeAttachUrl : opencodeAttachUrl
   ) : null;
-  const base = { opencodeAttachUrl: attachUrl, opencodeAttachSource: attachSource, sourcePid: srcPid, wtHwnd: srcWtHwnd, cwd: srcCwd, editor: srcEditor, pidChain: srcPidChain, tmuxSocket: srcTmuxSocket, tmuxClient: srcTmuxClient, orcaPaneKey: srcOrcaPaneKey, herdrPaneId: srcHerdr.herdrPaneId, herdrSocket: srcHerdr.herdrSocket, agentPid: srcAgentPid, agentId: srcAgentId, profileId: (existing && existing.profileId) || profileId || "local", rawSessionId: (existing && existing.rawSessionId) || rawSessionId || sessionId, sessionAutomationIdentity: srcSessionAutomationIdentity, host: srcHost, wslDistro: srcWslDistro, claudeConfigDir: srcClaudeConfigDir, claudeEntrypoint: srcClaudeEntrypoint, headless: srcHeadless, platform: srcPlatform, model: srcModel, provider: srcProvider, codexOriginator: srcCodexOriginator, codexSource: srcCodexSource, ...srcCodexProfile, codexClientEphemeral: mergeCodexClientEphemeral(existing, opts), codebuddyClient: srcCodebuddyClient, dshCarrier: srcDshCarrier, ghosttyTerminalId: srcGhosttyTerminalId, sessionTitle: srcSessionTitle, sessionTitleFromPrompt: srcSessionTitleFromPrompt, contextUsage: srcContextUsage, contextUsageOrigin: srcContextUsageOrigin, planProgress: srcPlanProgress, planProgressSource: srcPlanProgressSource, metadataUpdatedAt: srcMetadataUpdatedAt, assistantLastOutput: srcAssistantLastOutput, assistantLastOutputTruncated: srcAssistantLastOutputTruncated, lastToolName: srcToolName, transcriptPath: srcTranscriptPath, recentEvents, pidReachable, lastToolBoundaryAt: srcLastToolBoundaryAt, lastStopAt: srcLastStopAt, awaitingInputSinceStop: resolveAwaitingInputSinceStop(existing, event), muteNotificationSound: state === "notification" && muteNotificationSound === true, claudeBackgroundSubagentHoldAt };
+  const base = { opencodeAttachUrl: attachUrl, opencodeAttachSource: attachSource, sourcePid: srcPid, wtHwnd: srcWtHwnd, cwd: srcCwd, editor: srcEditor, pidChain: srcPidChain, tmuxSocket: srcTmuxSocket, tmuxClient: srcTmuxClient, orcaPaneKey: srcOrcaPaneKey, herdrPaneId: srcHerdr.herdrPaneId, herdrSocket: srcHerdr.herdrSocket, cmuxTerminalId: srcCmux.cmuxTerminalId, cmuxSocket: srcCmux.cmuxSocket, agentPid: srcAgentPid, agentId: srcAgentId, profileId: (existing && existing.profileId) || profileId || "local", rawSessionId: (existing && existing.rawSessionId) || rawSessionId || sessionId, sessionAutomationIdentity: srcSessionAutomationIdentity, host: srcHost, wslDistro: srcWslDistro, claudeConfigDir: srcClaudeConfigDir, claudeEntrypoint: srcClaudeEntrypoint, headless: srcHeadless, platform: srcPlatform, model: srcModel, provider: srcProvider, codexOriginator: srcCodexOriginator, codexSource: srcCodexSource, ...srcCodexProfile, codexClientEphemeral: mergeCodexClientEphemeral(existing, opts), codebuddyClient: srcCodebuddyClient, dshCarrier: srcDshCarrier, ghosttyTerminalId: srcGhosttyTerminalId, sessionTitle: srcSessionTitle, sessionTitleFromPrompt: srcSessionTitleFromPrompt, contextUsage: srcContextUsage, contextUsageOrigin: srcContextUsageOrigin, planProgress: srcPlanProgress, planProgressSource: srcPlanProgressSource, metadataUpdatedAt: srcMetadataUpdatedAt, assistantLastOutput: srcAssistantLastOutput, assistantLastOutputTruncated: srcAssistantLastOutputTruncated, lastToolName: srcToolName, transcriptPath: srcTranscriptPath, recentEvents, pidReachable, lastToolBoundaryAt: srcLastToolBoundaryAt, lastStopAt: srcLastStopAt, awaitingInputSinceStop: resolveAwaitingInputSinceStop(existing, event), muteNotificationSound: state === "notification" && muteNotificationSound === true, claudeBackgroundSubagentHoldAt };
   // Desktop apps can reopen a previous conversation on launch, so a start event
   // (see SESSION_START_EVENTS — "SessionStart", Copilot's raw "sessionStart",
   // Kiro's "agentSpawn") only means "opened" — not "used". A repeated start does

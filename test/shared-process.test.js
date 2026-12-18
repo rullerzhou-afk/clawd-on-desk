@@ -710,6 +710,55 @@ describe("createPidResolver() — herdr bridge (mocked, #1139)", () => {
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
+// createPidResolver() — cmux 2.0 wrapper chain (#1506)
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe("createPidResolver() — cmux 2.0 wrapper chain (#1506)", () => {
+  const { loadSharedProcessWithMock } = require("./helpers/load-shared-process-with-mock");
+
+  it("issue #1506: keeps cmux-tui as stablePid and includes it in pidChain", () => {
+    const tree = new Map([
+      [100, { ppid: 110, comm: "/Users/me/.local/bin/node", command: "node hooks/clawd-hook.js" }],
+      [110, { ppid: 200, comm: "/Users/me/.local/bin/claude", command: "claude" }],
+      [200, { ppid: 300, comm: "/bin/zsh", command: "-zsh" }],
+      [300, { ppid: 400, comm: "cmux-holder", command: "cmux-holder" }],
+      [400, { ppid: 1, comm: "/Applications/cmux RC.app/Contents/Resources/bin/cmux-tui", command: "cmux-tui" }],
+    ]);
+    const { mod, cleanup } = loadSharedProcessWithMock({
+      platform: "darwin",
+      env: { TMUX: undefined, TMUX_PANE: undefined, HERDR_ENV: undefined },
+      execFileSyncMock(command, args) {
+        assert.strictEqual(command, "ps", `unexpected command ${command}`);
+        const row = tree.get(Number(args[3]));
+        if (!row) {
+          const err = new Error(`unexpected PID ${args[3]}`);
+          err.code = "ENOENT";
+          throw err;
+        }
+        if (args[1] === "ppid=") return `${row.ppid}\n`;
+        if (args[1] === "comm=") return `${row.comm}\n`;
+        if (args[1] === "command=") return `${row.command}\n`;
+        throw new Error(`unexpected ps probe ${args[1]}`);
+      },
+    });
+    try {
+      const resolve = mod.createPidResolver({
+        ...LIVE_GATE,
+        platformConfig: mod.getPlatformConfig(),
+        agentNames: { mac: new Set(["claude"]), linux: new Set(["claude"]) },
+        startPid: 100,
+      });
+      const result = resolve();
+      assert.strictEqual(result.agentPid, 110);
+      assert.strictEqual(result.stablePid, 400);
+      assert.deepStrictEqual(result.pidChain, [100, 110, 200, 300, 400]);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
 // buildElectronLaunchConfig()
 // ═════════════════════════════════════════════════════════════════════════════
 
