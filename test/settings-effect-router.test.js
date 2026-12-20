@@ -552,6 +552,18 @@ describe("settings-effect-router", () => {
     ]);
   });
 
+  it("only sends the active theme's declared outfit and clears stale selections", () => {
+    const theme = { _id: "clawd", customization: require("../themes/clawd/theme.json").customization };
+    const { calls, emit } = createHarness({ routerOptions: { getActiveTheme: () => theme } });
+    emit({ petOutfit: { clawd: "work", other: "work" } });
+    assert.equal(calls[1][1], "pet-outfit-change");
+    assert.equal(calls[1][2].id, "work");
+    assert.equal(calls[1][2].bodyFill, "#DE886D");
+    theme.customization = {};
+    emit({ petOutfit: { clawd: "work" } });
+    assert.deepStrictEqual(calls.at(-1)[2], { themeId: "clawd", id: "none" });
+  });
+
   it("resolves the active theme's tint without rebuilding quick menus", () => {
     const clawd = { _id: "clawd", _builtin: true, _capabilities: { petTint: true } };
     const { calls, emit } = createHarness({

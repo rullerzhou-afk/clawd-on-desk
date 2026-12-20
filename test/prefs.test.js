@@ -2233,6 +2233,19 @@ describe("prefs.save", () => {
     assert.deepStrictEqual(prefs.validate({ petAccessory: "wizard-hat" }).petAccessory, {});
   });
 
+  it("round-trips only catalog outfits without overwriting tint", () => {
+    const p = makeTempPath();
+    assert.deepStrictEqual(prefs.validate({}).petOutfit, {});
+    prefs.save(p, {
+      ...prefs.getDefaults(),
+      petTint: { clawd: "gold" },
+      petOutfit: { clawd: "work", other: "work", "../unsafe": "work", foo: "none", bar: "unknown" },
+    });
+    const saved = prefs.load(p).snapshot;
+    assert.deepStrictEqual(saved.petOutfit, { clawd: "work", other: "work" });
+    assert.deepStrictEqual(saved.petTint, { clawd: "gold" });
+  });
+
   it("round-trips per-theme mouth accessories and stores only catalog ids", () => {
     const p = makeTempPath();
     prefs.save(p, {

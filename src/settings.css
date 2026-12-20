@@ -2928,6 +2928,7 @@ html, body {
     flex-direction: column;
   }
   .theme-customization-row .row-control,
+  .theme-customization-row .pet-outfit-select,
   .theme-customization-row .pet-tint-select,
   .theme-customization-row .pet-accessory-select {
     width: 100%;

@@ -272,10 +272,39 @@ The existing schema fields are the only runtime truth. They already act as the t
 | `workingTiers` | Optional multi-session working overrides. Omit to fall back to `states.working`. A tier may list several `files` to pick from (see Working Tiers). |
 | `jugglingTiers` | Optional subagent juggling overrides. Its legacy `minSessions` / `maxSessions` fields count live subagents, not top-level sessions. Omit to fall back to `states.juggling` if you provide that state. |
 | `customization.petTint` | Opts the theme into the app's built-in pet color filters. Omit it or set it to `false` when filters distort authored colors. Themes cannot provide custom CSS filter strings. |
+| `customization.outfits` | Declares SVG body patterns for catalog outfits. Omit it to hide the Outfit picker. |
 | `customization.accessories` | Opts the theme into Clawd's built-in **head** accessory catalog only when every reachable visual has a deterministic attachment or an explicit hidden policy. Exact `files` entries may also prepare optional assets exposed by the animation-override picker; those files become required theme assets. |
 | `customization.mouthAccessories` | Independently opts the theme into the built-in mouth accessory catalog under the same complete-coverage rule, including optional picker assets declared by exact `files` entries. Omit it for head-only themes. |
 
 The loader also derives read-only metadata such as `idleMode` (`tracked` / `animated` / `static`) from these fields, but that metadata is not a second schema authority.
+
+#### Outfits
+
+An outfit changes the fill of the SVG itself, so the clothing follows the body through animation and mirroring. Head and mouth accessories still use their own layers. Settings remembers the choice per theme and pauses the saved color filter until the user selects **None**.
+
+This example adds a jacket and tie to a theme that uses Clawd’s pixel grid. Replace the flat filename with your own, or omit both `flatFiles` and `flat` if every pose uses the same coordinates.
+
+```json
+{
+  "customization": {
+    "outfits": {
+      "bodyFill": "#DE886D",
+      "flatFiles": ["sleep.svg"],
+      "patterns": {
+        "work": {
+          "standing": [[-60, 11, 140, 60, "#2B2F3A"], [7, 11, 1, 2, "#C8323C"]],
+          "flat": [[-60, 14, 140, 60, "#2B2F3A"], [7, 14, 1, 1, "#C8323C"]]
+        }
+      }
+    }
+  }
+}
+```
+
+- `work` is the current catalog ID. Use a six-digit hex `fill` attribute on the body shapes or groups in every SVG. Matching ignores case. CSS fills and raster images do not participate.
+- Each pattern paints 1–128 rectangles in order over the original color. Each row is `[x, y, width, height, "#RRGGBB", optionalOpacity]` in SVG user units. Dimensions are positive and opacity ranges from 0 to 1. The repeating tile starts at (-60, -60) and measures 140 × 140. Raw SVG and CSS are unsupported.
+- For fixed glasses, also declare `lenses` (two openings) and `pupil` (the resting left pupil), each box given as `[x, y, width, height]`. Use matching geometry on the right. The renderer constrains single-target tracking and clips eyes in face coordinates. List CSS keyframe names for independent pupil translations in `gazeAnimations`. Keep blinking inside the gaze group.
+- See `themes/clawd/theme.json` for the complete Work outfit. Check all poses, including the flat files and any animation overrides, in the app.
 
 #### Accessory attachments
 

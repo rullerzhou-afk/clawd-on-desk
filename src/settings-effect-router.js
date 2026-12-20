@@ -3,6 +3,7 @@
 const {
   getPetTintIdForTheme,
   resolvePetTintPayload,
+  resolvePetOutfitPayload,
   getPetMouthAccessoryIdForTheme,
   buildPetAccessorySlotsCandidate,
 } = require("./pet-customization-catalog");
@@ -197,6 +198,9 @@ function createSettingsEffectRouter(options = {}) {
       // decision changes the asset (Cloudling's static sleep image), it asks
       // main to re-send the current state through low-power-visual-refresh.
       sendToRenderer("deep-sleep-animation-on-ac-change", changes.deepSleepAnimationOnAc === true);
+    }
+    if ("petOutfit" in changes) {
+      sendToRenderer("pet-outfit-change", resolvePetOutfitPayload(changes.petOutfit, getActiveTheme()));
     }
     if ("petTint" in changes) {
       const activeTheme = getActiveTheme();

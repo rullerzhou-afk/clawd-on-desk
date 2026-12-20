@@ -408,6 +408,7 @@
     const caps = theme && theme.capabilities;
     return !!(caps && (
       caps.petTint === true
+      || caps.outfits?.length > 0
       || caps.accessories === true
       || caps.mouthAccessories === true
       || caps.darkAppearance === true
@@ -503,6 +504,7 @@
       themeId: theme.id,
       themeAppearance: null,
       petTint: null,
+      petOutfit: null,
       petAccessory: null,
       petMouthAccessory: null,
       holidayAccessoryEnabled: null,
@@ -550,7 +552,15 @@
     if (caps.darkAppearance === true) section.appendChild(buildThemeAppearanceRow(theme));
     if (caps.petTint === true) section.appendChild(buildThemeTintRow(theme));
     if (caps.accessories === true) section.appendChild(buildThemeAccessoryRow(theme));
-    if (caps.mouthAccessories === true) section.appendChild(buildThemeMouthAccessoryRow(theme));
+    if (caps.mouthAccessories === true) {
+      section.appendChild(buildWearableRow(theme, "petMouthAccessory", getMouthAccessoryOptions(),
+        "rowPetMouthAccessory", "themePetMouthAccessoryDesc", "pet-mouth-accessory-select"));
+    }
+    if (caps.outfits?.length) {
+      section.appendChild(buildWearableRow(theme, "petOutfit", [
+        { id: "none", labelKey: "accessoryNone" }, ...caps.outfits,
+      ], "rowPetOutfit", "themePetOutfitDesc", "pet-outfit-select"));
+    }
     if (caps.accessories === true) section.appendChild(buildHolidayAccessoryRow(theme));
     parent.appendChild(section);
   }
@@ -607,8 +617,8 @@
       : [];
   }
 
-  function getThemeMouthAccessoryId(themeId, options) {
-    const selections = state.snapshot && state.snapshot.petMouthAccessory;
+  function getWearableId(themeId, key, options) {
+    const selections = state.snapshot && state.snapshot[key];
     const value = selections && typeof selections === "object" && !Array.isArray(selections)
       ? selections[themeId]
       : null;
@@ -748,7 +758,9 @@
     function syncFromSnapshot() {
       picker.setValue(getThemeTintId(theme.id, options));
       picker.setPending(false);
-      picker.setDisabled(options.length === 0);
+      const dressed = getWearableId(theme.id, "petOutfit", theme.capabilities.outfits || []) !== "none";
+      desc.textContent = t(dressed ? "themePetColorDressed" : "themePetColorDesc");
+      picker.setDisabled(dressed || options.length === 0);
     }
 
     if (mountedCustomizationControls && mountedCustomizationControls.themeId === theme.id) {
@@ -831,7 +843,7 @@
     return row;
   }
 
-  function buildThemeMouthAccessoryRow(theme) {
+  function buildWearableRow(theme, key, options, labelKey, descKey, className) {
     const row = document.createElement("div");
     row.className = "row theme-customization-row";
 
@@ -839,35 +851,34 @@
     text.className = "row-text";
     const label = document.createElement("span");
     label.className = "row-label";
-    label.textContent = t("rowPetMouthAccessory");
+    label.textContent = t(labelKey);
     const desc = document.createElement("span");
     desc.className = "row-desc";
-    desc.textContent = t("themePetMouthAccessoryDesc");
+    desc.textContent = t(descKey);
     text.appendChild(label);
     text.appendChild(desc);
 
     const control = document.createElement("div");
     control.className = "row-control";
-    const options = getMouthAccessoryOptions();
     const pickerOptions = options.length > 0
       ? options.map((entry) => ({ value: entry.id, label: t(entry.labelKey) }))
       : [{ value: "none", label: t("accessoryNone") }];
     const picker = helpers.buildSettingsSelect({
-      value: getThemeMouthAccessoryId(theme.id, options),
+      value: getWearableId(theme.id, key, options),
       options: pickerOptions,
-      ariaLabel: t("rowPetMouthAccessory"),
-      className: "pet-mouth-accessory-select",
+      ariaLabel: t(labelKey),
+      className,
       disabled: options.length === 0,
       onChange(next) {
-        const committed = getThemeMouthAccessoryId(theme.id, options);
+        const committed = getWearableId(theme.id, key, options);
         if (next === committed) return true;
-        const current = state.snapshot && state.snapshot.petMouthAccessory;
+        const current = state.snapshot && state.snapshot[key];
         const nextMap = current && typeof current === "object" && !Array.isArray(current)
           ? { ...current }
           : {};
         if (next === "none") delete nextMap[theme.id];
         else nextMap[theme.id] = next;
-        return Promise.resolve(window.settingsAPI.update("petMouthAccessory", nextMap))
+        return Promise.resolve(window.settingsAPI.update(key, nextMap))
           .then((result) => {
             if (result && result.status === "ok") return true;
             const message = (result && result.message) || "unknown error";
@@ -883,13 +894,13 @@
     });
 
     function syncFromSnapshot() {
-      picker.setValue(getThemeMouthAccessoryId(theme.id, options));
+      picker.setValue(getWearableId(theme.id, key, options));
       picker.setPending(false);
       picker.setDisabled(options.length === 0);
     }
 
     if (mountedCustomizationControls && mountedCustomizationControls.themeId === theme.id) {
-      mountedCustomizationControls.petMouthAccessory = syncFromSnapshot;
+      mountedCustomizationControls[key] = syncFromSnapshot;
     }
 
     control.appendChild(picker.element);
@@ -994,12 +1005,14 @@
     const customizationKeys = new Set([
       "themeAppearance",
       "petTint",
+      "petOutfit",
       "petAccessory",
       "petMouthAccessory",
       "holidayAccessoryEnabled",
     ]);
     if (keys.length === 0 || !keys.every((key) => customizationKeys.has(key))) return false;
 
+    if (keys.includes("petOutfit") && !keys.includes("petTint")) keys.push("petTint");
     for (const key of keys) {
       const syncControl = mountedCustomizationControls[key];
       if (typeof syncControl === "function") syncControl();
