@@ -33,6 +33,8 @@ const { createPermissionIngressHarness, postPermission, waitUntil } = require(".
 const { resolveSessionIdentity } = require("../src/session-key");
 const { ROUTE, PROTOCOL } = require("../hooks/codebuddy-native-wire");
 const { assessSessionAutomationIdentity } = require("../src/session-automation-identity");
+const createPermissionPresentationRefresh = require("../src/permission-presentation-refresh");
+const { createAttentionTracker } = require("../src/session-status-summary");
 const initState = require("../src/state");
 const themeLoader = require("../src/theme-loader");
 const { createTranslator } = require("../src/i18n");
@@ -55,13 +57,15 @@ async function harness(t, extra = {}, realState = false) {
     stateCtx = { theme: themeLoader.loadTheme("clawd"), t: createTranslator(() => "en"),
       lang: "en", pendingPermissions: [], playSound() {}, sendToRenderer() {}, sendToHitWin() {},
       syncHitWin() {}, buildContextMenu() {}, buildTrayMenu() {},
+      broadcastSessionSnapshot: extra.broadcastSessionSnapshot,
       ...(extra.onSessionAutomationLifecycleEnd ? {onSessionAutomationLifecycleEnd:extra.onSessionAutomationLifecycleEnd} : {}) };
     state = initState(stateCtx);
     state.updateSession(sessionId, "thinking", "UserPromptSubmit", sessions.get(sessionId));
   }
   const h = await createPermissionIngressHarness({ ctxOverrides: {
     sessions: state ? state.sessions : sessions,
-    ...(state ? { updateSession: state.updateSession, theme: stateCtx.theme, STATE_SVGS: state.STATE_SVGS } : {}),
+    ...(state ? { updateSession: state.updateSession, theme: stateCtx.theme, STATE_SVGS: state.STATE_SVGS,
+      onPermissionsChanged: createPermissionPresentationRefresh({ getStateRuntime: () => state }) } : {}),
     focusTerminalForSession() {}, ...extra } });
   if (stateCtx) {
     stateCtx.pendingPermissions = h.permission.pendingPermissions;
@@ -116,18 +120,23 @@ test("native question close and malformed answers preserve the original native q
   }
 });
 
-test("plan feedback uses a native decision and unknown delivery disables repeat submission", async t => {
-  const h = await harness(t);
+test("plan feedback ends the input reminder on submission and unknown delivery disables repeat submission", async t => {
+  const tracker = createAttentionTracker();
+  const h = await harness(t, { broadcastSessionSnapshot: snapshot => tracker.update(snapshot) }, true);
   const data = payload({ tool_name: "ExitPlanMode", tool_input: { allowedPrompts: [] }, plan_preview: "## Plan\nVerify the change." });
   const pending = postPermission(h.port, data, {}, ROUTE);
   await waitUntil(() => h.shown.length === 1, "native plan should show");
   const entry = h.shown[0];
   assert.match(entry.detailText, /Verify the change/);
+  assert.equal(tracker.current(), "attention");
   decide(h, entry, { type: "plan-feedback", feedback: "Add a rollback step" });
   const value = JSON.parse((await pending.response).body);
   assert.deepEqual(value.decision, { behavior: "deny", message: "Add a rollback step" });
+  assert.equal(entry.questionAwaitingDelivery, true);
+  assert.equal(tracker.current(), null, "waiting on a receipt no longer needs user input");
   await postPermission(h.port, { ...data, interaction_result: "unknown", confirmation_token: value.confirmation_token }, {}, ROUTE).response;
   assert.equal(entry.questionDeliveryUnconfirmed, true);
+  assert.equal(tracker.current(), null, "a read-only card must not rearm the input reminder");
   assert.equal(entry.interaction.capabilities.planFeedback, false);
   assert.equal(entry.interaction.capabilities.allowDeny, false);
   assert.equal(h.permission.pendingPermissions.length, 1);

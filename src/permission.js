@@ -4391,8 +4391,14 @@ function applyPermissionSuggestion(perm, index, options = {}) {
   if (idx === -1) return;
   if (permEntry.isCodebuddyNative && options.nativeConfirmed !== true
     && (behavior === "allow" || behavior === "deny")) {
+    const wasAwaitingDelivery = permEntry.questionAwaitingDelivery;
     permEntry.submitNativeDecision?.(behavior,
       options.nativePlanFeedback === true && behavior === "deny" ? message : undefined);
+    // Submission ends the HTTP wait for input, but the card stays in the
+    // pending list for its receipt. Refresh the reminder without detaching it.
+    if (!wasAwaitingDelivery && permEntry.questionAwaitingDelivery) {
+      notifyPermissionsChanged("codebuddy-native-submitted");
+    }
     return;
   }
   let planReviewUpdatedInput = null;
