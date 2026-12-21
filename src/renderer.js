@@ -1005,6 +1005,8 @@ function getAccessorySlot(slotName) {
   return _accessorySlots[slotName] || null;
 }
 
+// Stops the follow frames without choosing a SMIL driver. Callers sync the
+// driver themselves, after deciding whether follow frames will resume.
 function clearAccessoryFollow(slot) {
   if (slot.raf != null) {
     cancelAnimationFrame(slot.raf);

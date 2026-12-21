@@ -2284,6 +2284,8 @@ const themeFadeSequencer = createThemeFadeSequencer({
 
 // Keep the load intent until the document finishes, even if the opacity
 // fallback fires first. A late manual reload must not run startup recovery.
+// It also tells the main-frame did-fail-load listener that the failure belongs
+// to a recovery reload, which is the only kind that warns.
 let animationRecoveryPending = false;
 
 function showAnimationRecoveryRetryDialog() {
