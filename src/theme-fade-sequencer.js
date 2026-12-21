@@ -109,11 +109,11 @@ function createThemeFadeSequencer(options = {}) {
     });
   }
 
-  function reloadAfterFade(seq, onReady, onFallback) {
+  function reloadAfterFade(seq, onReady, onFallback, reloadRenderOnly) {
     if (!isCurrent(seq)) return;
     const renderWin = getRenderWindow();
-    const hitWin = getHitWindow();
-    if (!isLiveWindow(renderWin) || !isLiveWindow(hitWin)) {
+    const hitWin = reloadRenderOnly ? null : getHitWindow();
+    if (!isLiveWindow(renderWin) || (!reloadRenderOnly && !isLiveWindow(hitWin))) {
       if (typeof onFallback === "function") onFallback();
       else setWindowOpacity(renderWin, restoreOpacity());
       return;
@@ -121,18 +121,33 @@ function createThemeFadeSequencer(options = {}) {
 
     clearReloadListeners();
     const renderContents = renderWin.webContents;
-    const hitContents = hitWin.webContents;
+    const hitContents = hitWin?.webContents;
+    const onFailure = (_event, _code, _description, _url, isMainFrame) => {
+      if (isMainFrame) onFallback();
+    };
     renderContents.once("did-finish-load", onReady);
-    hitContents.once("did-finish-load", onReady);
+    hitContents?.once("did-finish-load", onReady);
+    if (reloadRenderOnly) {
+      renderContents.on("did-fail-load", onFailure);
+      renderContents.once("render-process-gone", onFallback);
+    }
     reloadListenerCleanup = () => {
       renderContents.removeListener("did-finish-load", onReady);
-      hitContents.removeListener("did-finish-load", onReady);
+      hitContents?.removeListener("did-finish-load", onReady);
+      if (reloadRenderOnly) {
+        renderContents.removeListener("did-fail-load", onFailure);
+        renderContents.removeListener("render-process-gone", onFallback);
+      }
     };
     scheduleFadeFallback(seq, onFallback);
 
     try {
-      renderContents.reload();
-      hitContents.reload();
+      if (reloadRenderOnly) {
+        if (!reloadRenderOnly(renderWin)) onFallback();
+      } else {
+        renderContents.reload();
+        hitContents.reload();
+      }
     } catch {
       if (typeof onFallback === "function") onFallback();
     }
@@ -154,13 +169,16 @@ function createThemeFadeSequencer(options = {}) {
       const callback = reason === "fallback" && typeof callbacks.onFallback === "function"
         ? callbacks.onFallback
         : callbacks.onReloadFinished;
-      if (typeof callback === "function") callback({ sequenceId: seq, reason });
-      fadeIn(seq);
+      try {
+        if (typeof callback === "function") callback({ sequenceId: seq, reason });
+      } finally {
+        fadeIn(seq);
+      }
       return true;
     };
     const onReady = () => {
       if (!isCurrent(seq)) return;
-      if (++ready < 2) return;
+      if (++ready < (callbacks.reloadRenderOnly ? 1 : 2)) return;
       finish("loaded");
     };
 
@@ -168,7 +186,7 @@ function createThemeFadeSequencer(options = {}) {
 
     animateOpacity(seq, 0, fadeOutMs).then(() => {
       if (!isCurrent(seq) || settled) return;
-      reloadAfterFade(seq, onReady, () => finish("fallback"));
+      reloadAfterFade(seq, onReady, () => finish("fallback"), callbacks.reloadRenderOnly);
     });
 
     return seq;
@@ -185,6 +203,7 @@ function createThemeFadeSequencer(options = {}) {
     run,
     cleanup,
     isCurrent,
+    isActive: () => opacityCancelSignal !== null || fadeFallbackTimer !== null,
   };
 }
 

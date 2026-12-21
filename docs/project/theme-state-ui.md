@@ -17,6 +17,8 @@ AppImage 的 FUSE wrapper 被提前终止时，Electron 仍可能在退出清理
 - 渲染窗口（`win`）：透明大窗口，永久 `setIgnoreMouseEvents(true)`，只负责显示 SVG 动画和眼球追踪
 - 输入窗口（`hitWin`）：小矩形窗口，`transparent: true` + `setShape` 覆盖 hitbox 区域，Linux 与原生 activation controller 可用的 Windows 以 Electron `focusable: false` 创建；Windows controller 不可用时回退为 `focusable: true`。窗口永久 `setIgnoreMouseEvents(false)`，接收所有 pointer 事件
 
+macOS 右键菜单「恢复动画流畅度」（#1461）在菜单关闭后短暂淡出，只重载原 BrowserWindow 的桌宠渲染页。输入窗口、菜单辅助窗口和审批气泡保持原样。页面就绪时同步当前状态和配饰，动画从头播放，不重新触发状态提示音或启动探测。拖拽、迷你过渡、漫游或下落、预览、切换主题和隐藏期间不启动恢复。该操作可缓解长时间运行后的卡顿，不会定时重载，也不能保证卡顿不再发生。
+
 输入事件流：`hitWin renderer → IPC → main → renderWin renderer`
 
 可选的会话提醒标记由默认关闭的 `sessionStatusBadgeEnabled` 控制，独立于 Session HUD 的开关。
@@ -52,7 +54,7 @@ Windows 的 hit window 在原生 activation controller 可用时按前台全屏�
 - 保留「空闲小动作播放期间自由漫步暂停」的兜底门禁；正常设置下两者互斥。
 - 桌宠隐藏期间页面整页 `visibility: hidden`（`html.pet-hidden`，规则在 `src/styles.css`），不再绘制。页面仍算可见，定时器、素材加载、视觉结算、提示音照常；配饰跟随循环停止、配饰 SVG 文档暂停，恢复显示时按当前姿势重算布局，再按低功耗状态恢复循环和文档。脚本 SVG 的 JS 循环不停，这部分开销还在。主进程在有效隐藏跨边沿时发 `pet-hidden-change`，页面加载后补发当前值（`syncRendererStateAfterLoad`）。
 - `rendering.discreteSampling` 里的 OBJECT 文件提交时，显示缩放不是 100% 就在 SVG 文档根写 `zoom = 1 / devicePixelRatio` 并重建布局树（根需有 `viewBox`；Chromium 只让有效缩放为 1 的 SVG 变换动画上合成线程）；配饰跟随把 `getCTM()` 乘回文档 zoom，换算成页面像素。显示缩放变化后抖动 400 ms 重载当前文档，动画重来一次；其他 OBJECT 文档（Codex 精灵图、Cloudling）和 `<img>` 通道不处理。
-- 配饰跟随在 `rendering.discreteSampling` 的格点上读取位置；文档里有不可采样的动画、光标过渡中或使用分层跟随时退回每帧读取。SMIL 配饰文档的时间线保持暂停，由定时器一秒推进 12 次。
+- 配饰跟随在 `rendering.discreteSampling` 的格点上读取位置。文档里有不可采样的动画、光标过渡中或使用分层跟随时退回每帧读取。SMIL 配饰文档的时间线保持暂停，按经过时间每秒推进约 12 次。在 macOS 上，跟随速度足够时复用位置更新回调推进烟雾，减少格点之间单独唤醒造成的动画统计中断（#1461）。打字和静止待机在格点之间等待定时器。有跟随目标时，眼球位置变化可按需提前唤醒跟随。缺少跟随目标、主题采样率低于 24 Hz 或其他平台保留独立烟雾定时器。
 - macOS 全屏检测只认活动原生 Space（type 4，分屏也算），不识别播放器自行铺满窗口；多屏按活动 Space 判断。默认置顶且自动隐藏关闭时不加载或调用探针。手动「显示桌宠」覆盖当前全屏隐藏，下一次全屏 Space 恢复隐藏。
 - working 子动画：Clawd 主题为 1 个会话 → typing，2 个 → headphones groove，3+ → building；Calico / Cloudling 仍为 typing / juggling / building；官方可下载主题 Hash Sage（可选安装）为执笔制符 / 御剑哈希符文 / 纸灵忙碌协作，Whale-chan（鲸鱼娘，可选安装）为今天也在努力呀 / 魔法添饭 / 雨天踩水
 - juggling 子动画：1 个 subagent → juggling，2+ → conducting（Hash Sage：1 → 御剑哈希符文，2+ → 纸灵忙碌协作；Whale-chan：1+ → 魔法添饭）
