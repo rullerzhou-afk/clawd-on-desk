@@ -25,6 +25,7 @@ const themeConfig = readThemeConfig();
 contextBridge.exposeInMainWorld("themeConfig", themeConfig);
 
 contextBridge.exposeInMainWorld("electronAPI", {
+  isMac: process.platform === "darwin",
   // Theme config push (for hot-switch; additionalArguments won't update on reload)
   onThemeConfig: (cb) => ipcRenderer.on("theme-config", (_, cfg) => cb(cfg)),
   // PR #751 Codex review #12 (rework batch B-8, non-blocking): normalize a

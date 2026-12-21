@@ -342,3 +342,75 @@ describe("theme fade sequencer restore opacity (#640)", () => {
     assert.strictEqual(animations[1].targetOpacity, 1);
   });
 });
+
+it("reports active through both fades and the intervening theme reload", async () => {
+  const { sequencer, animations, renderWin, hitWin } = createHarness({ autoResolveAnimation: false });
+  assert.strictEqual(sequencer.isActive(), false);
+  sequencer.run();
+  assert.strictEqual(sequencer.isActive(), true);
+  animations[0].resolve(true);
+  await flushMicrotasks();
+  assert.strictEqual(sequencer.isActive(), true);
+  renderWin.webContents.emit("did-finish-load");
+  hitWin.webContents.emit("did-finish-load");
+  assert.strictEqual(sequencer.isActive(), true);
+  animations[1].resolve(true);
+  await flushMicrotasks();
+  assert.strictEqual(sequencer.isActive(), false);
+});
+
+it("fades back in after a render-only reload without waiting on the input window", async () => {
+  const { sequencer, animations, renderWin, hitWin } = createHarness();
+  const wc = renderWin.webContents;
+  const results = [];
+  sequencer.run({
+    reloadRenderOnly(win) { win.webContents.reload(); return true; },
+    onReloadFinished: ({ reason }) => results.push(reason),
+  });
+  await flushMicrotasks();
+  assert.equal(wc.reloadCount, 1);
+  assert.equal(hitWin.webContents.reloadCount, 0);
+  assert.equal(hitWin.webContents.listenerCountForLoad(), 0);
+  wc.emit("did-fail-load", {}, -3, "aborted", "file:///child", false);
+  assert.deepEqual(results, []);
+  wc.emit("did-finish-load");
+  await flushMicrotasks();
+  assert.deepEqual(results, ["loaded"]);
+  assert.deepEqual(animations.map(a => a.targetOpacity), [0, 1]);
+  assert.deepEqual(wc.eventNames(), []);
+});
+
+it("restores opacity and releases render-only listeners on refusal, crash, failure or timeout", async () => {
+  for (const fault of ["refused", "render-process-gone", "did-fail-load", "timeout"]) {
+    const { sequencer, animations, renderWin, timers } = createHarness({ getRestoreOpacity: () => 0.2 });
+    const wc = renderWin.webContents;
+    let failures = 0;
+    sequencer.run({
+      reloadRenderOnly: () => fault !== "refused",
+      onFallback: () => failures++,
+    });
+    await flushMicrotasks();
+    if (fault === "timeout") activeTimeout(timers).fn();
+    else if (fault !== "refused") wc.emit(fault, {}, -2, "failed", "file:///main", true);
+    await flushMicrotasks();
+    assert.equal(failures, 1, fault);
+    assert.deepEqual(animations.map(a => a.targetOpacity), [0, 0.2], fault);
+    assert.deepEqual(wc.eventNames(), [], fault);
+    assert.equal(sequencer.isActive(), false, fault);
+  }
+});
+
+it("lets a theme switch take over a render-only recovery", async () => {
+  const { sequencer, renderWin, hitWin } = createHarness();
+  const results = [];
+  sequencer.run({ reloadRenderOnly: () => true, onReloadFinished: () => results.push("stale") });
+  await flushMicrotasks();
+  sequencer.run({ onReloadFinished: () => results.push("theme") });
+  await flushMicrotasks();
+  renderWin.webContents.emit("did-finish-load");
+  assert.deepEqual(results, []);
+  hitWin.webContents.emit("did-finish-load");
+  await flushMicrotasks();
+  assert.deepEqual(results, ["theme"]);
+  assert.deepEqual(renderWin.webContents.eventNames(), []);
+});

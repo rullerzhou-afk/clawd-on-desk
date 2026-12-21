@@ -1571,6 +1571,30 @@
         description.textContent = descriptionText;
         card.appendChild(description);
       }
+      const licenseText = localizeField(theme.officialThemeLicenseNotice);
+      if (licenseText) {
+        const licenseUrl = typeof theme.officialThemeLicenseUrl === "string" && theme.officialThemeLicenseUrl
+          ? theme.officialThemeLicenseUrl
+          : null;
+        const license = document.createElement(licenseUrl ? "button" : "div");
+        license.className = "theme-card-license";
+        const licenseTextEl = document.createElement("span");
+        licenseTextEl.className = "theme-card-license-text";
+        licenseTextEl.textContent = licenseText;
+        license.appendChild(licenseTextEl);
+        license.title = licenseText;
+        if (licenseUrl) {
+          license.type = "button";
+          license.setAttribute("aria-label", `${t("themeLicenseNotice")}: ${licenseText}`);
+          license.setAttribute("data-settings-focus-key", `official-license:${theme.id}`);
+          license.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            helpers.openExternalSafe(licenseUrl);
+          });
+          license.addEventListener("keydown", stopThemeCardButtonKeydown);
+        }
+        card.appendChild(license);
+      }
     }
 
     const capLabels = getThemeCapabilityBadgeLabels(theme);

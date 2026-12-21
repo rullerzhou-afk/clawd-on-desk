@@ -172,6 +172,34 @@ describe("official theme main", () => {
     assert.strictEqual(listing.themes[0].officialThemeLicense, undefined);
   });
 
+  it("hands the catalog license notice and pinned LICENSE URL to the card, and drops both without a catalog entry", async () => {
+    const zip = hashSageFixture();
+    const entry = {
+      ...buildZipEntry(zip),
+      category: "community",
+      author: "Artist / 画师",
+      license: {
+        spdx: "LicenseRef",
+        noticeUrl: NOTICE_URL,
+        notice: { en: "All rights reserved.", zh: "保留所有权利。" },
+      },
+    };
+    let catalog = makeCatalog(entry);
+    const { manager } = createHarness({ zip, entry, fetchCatalogText: async () => JSON.stringify(catalog) });
+
+    const listed = (await manager.listOfficialThemes()).themes[0];
+    assert.deepStrictEqual(listed.officialThemeLicenseNotice, { en: "All rights reserved.", zh: "保留所有权利。" });
+    assert.strictEqual(listed.officialThemeLicenseUrl, NOTICE_URL);
+
+    assert.strictEqual((await manager.installTheme(entry.id)).status, "ok");
+    catalog = { schemaVersion: 1, catalogVersion: 2, themes: [] };
+    await manager.refreshCatalog({ force: true });
+    const removed = (await manager.listOfficialThemes()).themes[0];
+    assert.strictEqual(removed.officialThemeState, "installed");
+    assert.strictEqual(removed.officialThemeLicenseNotice, null);
+    assert.strictEqual(removed.officialThemeLicenseUrl, null);
+  });
+
   it("exposes only the verified local preview URL to Settings", async () => {
     const zip = hashSageFixture();
     const entry = buildZipEntry(zip);
@@ -770,6 +798,54 @@ describe("official theme catalog fallback", () => {
     const installed = after.themes.find((theme) => theme.id === "hash-sage");
     assert.strictEqual(installed.officialThemeState, "installed");
     assert.strictEqual(installed.officialThemeVersion, "1.0.0");
+  });
+
+  it("reloads the disk cache of a catalog whose entry omits description and showcase across restarts", async () => {
+    const zip = hashSageFixture();
+    const entry = buildZipEntry(zip);
+    delete entry.description;
+    delete entry.showcase;
+    const snapshotEntry = { ...entry, version: "1.0.1" };
+    snapshotEntry.archive = {
+      ...entry.archive,
+      url: "https://github.com/rullerzhou-afk/clawd-themes/releases/download/hash-sage-v1.0.1/hash-sage-1.0.1.clawd-theme.zip",
+    };
+
+    const first = createHarness({ zip, catalog: makeCatalog(entry, 5) });
+    const online = await first.manager.listOfficialThemes();
+    assert.strictEqual(online.catalogStatus, "ok");
+    assert.strictEqual(online.catalogVersion, 5);
+    assert.strictEqual(online.themes[0].officialThemeState, "available");
+    assert.strictEqual(online.themes[0].officialThemeShowcaseUrl, null);
+
+    // Restart with the network down: the v3 snapshot must not win over the v5 cache.
+    const restarted = createHarness({
+      userDataDir: tmp,
+      zip,
+      fetchCatalogText: () => Promise.reject(offline()),
+      readCatalogSnapshot: () => makeCatalog(snapshotEntry, 3),
+    });
+    const offlineListing = await restarted.manager.listOfficialThemes();
+    assert.strictEqual(offlineListing.catalogStatus, "offline");
+    assert.strictEqual(offlineListing.catalogVersion, 5, "the catalog version comes from the disk cache");
+    const card = offlineListing.themes.find((theme) => theme.id === "hash-sage");
+    assert.strictEqual(card.officialThemeState, "available");
+    assert.strictEqual(card.officialThemeVersion, "1.0.0", "the cached entry, not the snapshot entry");
+    const install = await restarted.manager.installTheme("hash-sage");
+    assert.strictEqual(install.status, "ok", install.message);
+    assert.strictEqual(install.version, "1.0.0");
+
+    // A third start whose network catalog is older than the cache is a regression.
+    const regressed = createHarness({
+      userDataDir: tmp,
+      zip,
+      catalog: makeCatalog(entry, 4),
+      readCatalogSnapshot: () => makeCatalog(snapshotEntry, 3),
+    });
+    const regressedListing = await regressed.manager.listOfficialThemes();
+    assert.strictEqual(regressedListing.catalogStatus, "offline");
+    assert.strictEqual(regressedListing.catalogVersion, 5);
+    assert.strictEqual(catalogModule.readCatalogCache({ userDataDir: tmp }).catalogVersion, 5, "v4 never overwrites the v5 cache");
   });
 
   it("never installs from the snapshot and never starts a download without a network/cache catalog", async () => {

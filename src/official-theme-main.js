@@ -224,7 +224,10 @@ function createOfficialThemeMain(options = {}) {
   // AND the on-disk cache, checked BEFORE any state/cache mutation: a fresh
   // process starting at maxCatalogVersion=0 must still refuse a lower network
   // catalog when the disk cache holds a higher valid one.
-  function adoptCatalog(nextCatalog) {
+  // `document` is the published catalog that `nextCatalog` was normalized from;
+  // it is what gets persisted so the disk cache can pass the strict validation
+  // again on the next read.
+  function adoptCatalog(nextCatalog, document) {
     const cache = readCache();
     const snapshot = getSnapshotCatalog();
     const ceiling = Math.max(
@@ -246,7 +249,7 @@ function createOfficialThemeMain(options = {}) {
       fs,
       path,
       userDataDir,
-      catalog: nextCatalog,
+      catalog: document,
       now: nowIso,
     });
     if (!written) {
@@ -281,7 +284,7 @@ function createOfficialThemeMain(options = {}) {
           return state.catalogStatus;
         }
         try {
-          adoptCatalog(parsed.catalog);
+          adoptCatalog(parsed.catalog, parsed.document);
         } catch (err) {
           if (err && err.code === catalogModule.ERROR_CODES.CATALOG_REGRESSION) {
             if (!state.catalog) adoptCache();
@@ -424,6 +427,18 @@ function createOfficialThemeMain(options = {}) {
     };
   }
 
+  function licenseNoticeOf(entry) {
+    const notice = entry && entry.license ? entry.license.notice : null;
+    if (typeof notice === "string") return notice || null;
+    if (notice && typeof notice === "object" && Object.keys(notice).length > 0) return notice;
+    return null;
+  }
+
+  function licenseUrlOf(entry) {
+    const url = entry && entry.license ? entry.license.noticeUrl : null;
+    return typeof url === "string" && url ? url : null;
+  }
+
   function buildOfficialCard(id, entry, installed, catalogVersion) {
     return {
       id,
@@ -440,6 +455,8 @@ function createOfficialThemeMain(options = {}) {
       officialThemeCanUninstall: !!installed,
       officialThemeConflict: false,
       officialThemeShowcaseUrl: entry && entry.showcase ? entry.showcase.url : null,
+      officialThemeLicenseNotice: licenseNoticeOf(entry),
+      officialThemeLicenseUrl: licenseUrlOf(entry),
     };
   }
 

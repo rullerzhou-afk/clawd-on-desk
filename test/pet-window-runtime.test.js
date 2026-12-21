@@ -5724,3 +5724,37 @@ describe("#1275: non-topmost Mac pet visibility preserves Space membership", () 
     }
   });
 });
+
+it("only allows manual animation recovery on a stable, visible Mac pet", () => {
+  const mac = { isMac: true, isWin: false };
+  const h = createRuntime({ ...mac, miniMode: true });
+  const canRecover = h.runtime.canRecoverPetAnimation;
+  const wc = h.renderWin.webContents;
+  wc.isLoadingMainFrame = () => false;
+  assert.equal(canRecover(), true, "a settled mini is eligible");
+  h.runtime.setDragLocked(true);
+  assert.equal(canRecover(), false);
+  h.runtime.setDragLocked(false);
+  h.runtime.setImeEditingPetDodge(true);
+  assert.equal(canRecover(), false);
+  h.runtime.setImeEditingPetDodge(false);
+  h.runtime.beginSettingsSizePreviewProtection();
+  assert.equal(canRecover(), false);
+  h.runtime.endSettingsSizePreviewProtection();
+  assert.equal(canRecover(), true);
+  h.runtime.setPetHidden(true);
+  assert.equal(canRecover(), false);
+  h.runtime.setPetHidden(false);
+  assert.equal(canRecover(), true);
+  wc.isLoadingMainFrame = () => true;
+  assert.equal(canRecover(), false);
+  wc.isLoadingMainFrame = () => false;
+  wc.destroyed = true;
+  assert.equal(canRecover(), false);
+  h.setRenderWin(null);
+  assert.equal(canRecover(), false);
+  for (const options of [{ miniTransitioning: true }, { isMiniAnimating: () => true }, { isRoamAnimating: () => true }]) {
+    assert.equal(createRuntime({ ...mac, ...options }).runtime.canRecoverPetAnimation(), false);
+  }
+  assert.equal(createRuntime().runtime.canRecoverPetAnimation(), false);
+});
