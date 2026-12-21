@@ -6169,6 +6169,19 @@ describe("renderer pet accessory wardrobe", () => {
       }
     });
 
+    it("restarts follow without creating a throwaway SMIL timer", () => {
+      const h = followingSmoke();
+      assert.strictEqual(h.slot.smilTimer, null);
+      assert.strictEqual(typeof h.slot.smilTick, "function");
+      const intervalsCreated = h.timers.filter((timer) => timer.interval).length;
+      h.api.refreshAccessoryLayout("mouth");
+      assert.strictEqual(h.timers.filter((timer) => timer.interval).length, intervalsCreated);
+      assert.strictEqual(h.slot.smilTimer, null);
+      assert.ok(h.slot.raf && !h.slot.raf.cleared);
+      h.frame(100);
+      assert.deepStrictEqual(h.root.setTimeCalls, [1 / 12]);
+    });
+
     it("hands the shared smoke clock over between a sampled typing pose and eye tracking", () => {
       const follow = {
         staticFrame: { cx: 50, baseY: 40, width: 20 },

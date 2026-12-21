@@ -1005,9 +1005,7 @@ function getAccessorySlot(slotName) {
   return _accessorySlots[slotName] || null;
 }
 
-function cancelAccessoryFollow(slotName) {
-  const slot = getAccessorySlot(slotName);
-  if (!slot) return;
+function clearAccessoryFollow(slot) {
   if (slot.raf != null) {
     cancelAnimationFrame(slot.raf);
     slot.raf = null;
@@ -1017,6 +1015,12 @@ function cancelAccessoryFollow(slotName) {
     slot.followTimer = null;
   }
   slot.followKey = null;
+}
+
+function cancelAccessoryFollow(slotName) {
+  const slot = getAccessorySlot(slotName);
+  if (!slot) return;
+  clearAccessoryFollow(slot);
   syncAccessorySmilDriver(slot);
 }
 
@@ -1407,7 +1411,7 @@ function startAccessoryFollow(context) {
   const follow = context.descriptor.followTarget;
   if (!follow || petHidden || shouldSuppressPassiveTrackingForLowPower()) return;
   const key = `${context.file}|${slot.payload.id}|${follow.id}`;
-  cancelAccessoryFollow(slotName);
+  clearAccessoryFollow(slot);
   slot.followKey = key;
   syncAccessorySmilDriver(slot);
   slot.raf = requestAnimationFrame(() => accessoryFollowTick(slotName, key));
@@ -1678,7 +1682,8 @@ function refreshAccessoryLayout(slotName = null) {
 }
 
 function refreshAccessorySlotLayout(slotName) {
-  cancelAccessoryFollow(slotName);
+  const slot = getAccessorySlot(slotName);
+  if (slot) clearAccessoryFollow(slot);
   const context = getCurrentAccessoryContext(slotName);
   if (!context || context.descriptor.visibility === "hidden") {
     setAccessoryLayerOrder(slotName, false);
@@ -1692,6 +1697,7 @@ function refreshAccessorySlotLayout(slotName) {
     // document. It is already visibility:hidden, so there is no pre-layout
     // flash. Failed/timed-out assets are settled and stay fully hidden.
     if (context.slot.assetSettled) hideAccessory(slotName, { syncFront: false });
+    else syncAccessorySmilDriver(context.slot);
     return;
   }
 
@@ -1699,8 +1705,8 @@ function refreshAccessorySlotLayout(slotName) {
   if (follow && context.media.tagName === "OBJECT") {
     const dynamicLayout = computeFollowAccessoryLayout(context);
     if (dynamicLayout) {
-      applyAccessoryLayout(context, dynamicLayout);
       startAccessoryFollow(context);
+      applyAccessoryLayout(context, dynamicLayout);
       return;
     }
     noteAccessoryDiagnostic(slotName, context.file, `follow-target-unavailable:${follow.id}`);
@@ -1710,6 +1716,7 @@ function refreshAccessorySlotLayout(slotName) {
     hideAccessory(slotName, { syncFront: false });
     noteAccessoryDiagnostic(slotName, context.file, "static-layout-unavailable");
   }
+  syncAccessorySmilDriver(context.slot);
 }
 
 function applyAccessorySlotPayload(slotName, payload) {

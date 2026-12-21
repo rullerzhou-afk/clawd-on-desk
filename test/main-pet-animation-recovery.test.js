@@ -22,6 +22,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 function setup() {
   const win = { isDestroyed: () => false, webContents: new EventEmitter() };
   const events = [];
+  const pointerResets = [];
   const fades = [];
   let timeout;
   const themeFadeSequencer = createThemeFadeSequencer({
@@ -32,14 +33,22 @@ function setup() {
   });
   const context = {
     win, themeFadeSequencer, isMac: true, isQuitting: false, menuOpen: false,
+    idlePaused: false, mouseOverPet: false,
     themeRuntime: { isReloadInProgress: () => false },
     petWindowRuntime: {
       canRecoverPetAnimation: () => true, isPetEffectivelyHidden: () => false,
-      reloadWindowWebContents(w) { assert.equal(w, win); events.push("reload"); return true; },
+      reloadWindowWebContents(w, options) {
+        assert.equal(w, win);
+        events.push(options && options.crashKey ? "crash-reload" : "reload");
+        return true;
+      },
       resendViewportOffsets() { events.push("viewport"); },
+      setDragLocked() {},
     },
+    _tick: { resetPointerBridge() { pointerResets.push(true); } },
     t: key => key,
     electronDialog: { async showMessageBox() { events.push("retry"); } },
+    safeConsoleError() {}, setLowPowerIdlePaused() {}, setAccessoryMirrored() {},
     resetDisplayedVisualProjection(_, options) { assert.ok(options.preserveCommitted); events.push("reset"); },
     _state: { isSettingsPreviewVisual: () => false, getCurrentState: () => "idle", getCurrentSvg: () => "old.svg" },
     _mini: { getMiniMode: () => true, getMiniEdge: () => "left", syncContainedClip: () => events.push("clip") },
@@ -55,14 +64,15 @@ function setup() {
   vm.runInNewContext([
     section("let animationRecoveryPending", "function setForceEyeResend("),
     section("function syncRendererStateAfterLoad(", "// ── Sound playback"),
-    section('win.webContents.on("did-finish-load",', "// ── Crash recovery: renderer"),
+    section('win.webContents.on("did-finish-load",', "guardAlwaysOnTop(win);"),
   ].join("\n"), context);
   return {
-    context, events, fades,
+    context, events, fades, pointerResets,
     finish: () => win.webContents.emit("did-finish-load"),
-    failLoad: (isMainFrame = true) => win.webContents.emit(
-      "did-fail-load", {}, -2, "ERR_FAILED", "file:///pet", isMainFrame,
+    failLoad: (isMainFrame = true, errorCode = -2) => win.webContents.emit(
+      "did-fail-load", {}, errorCode, errorCode === -3 ? "ERR_ABORTED" : "ERR_FAILED", "file:///pet", isMainFrame,
     ),
+    crash: (reason = "crashed") => win.webContents.emit("render-process-gone", {}, { reason }),
     expire: () => timeout(),
   };
 }
@@ -86,6 +96,46 @@ it("coalesces recovery and restores the latest mini visual without replaying sta
   context.applyState = state => events.push(state);
   finish();
   assert.equal(events.at(-1), "mini-idle", "ordinary load path is restored");
+});
+
+it("clears idlePaused after a visual-only restore of a pre-reload reaction", async () => {
+  const { context, finish } = setup();
+  context.idlePaused = true;
+  context.recoverPetAnimation();
+  await flush();
+  finish();
+  assert.equal(context.idlePaused, false);
+});
+
+it("clears idlePaused set during navigation by a drag reaction", async () => {
+  const { context, finish } = setup();
+  context.recoverPetAnimation();
+  await flush();
+  context.idlePaused = true;
+  finish();
+  assert.equal(context.idlePaused, false);
+});
+
+it("keeps ordinary loads on applyState without resetting the Cloudling pointer", () => {
+  const { context, events, pointerResets, finish } = setup();
+  context.idlePaused = true;
+  context.applyState = (state) => {
+    context.idlePaused = false;
+    events.push(["apply", state]);
+  };
+  finish();
+  assert.ok(events.some((entry) => Array.isArray(entry)
+    && entry[0] === "apply" && entry[1] === "mini-idle"));
+  assert.equal(context.idlePaused, false);
+  assert.deepEqual(pointerResets, []);
+});
+
+it("resets the Cloudling pointer baseline after a visual-only restore", async () => {
+  const { context, pointerResets, finish } = setup();
+  context.recoverPetAnimation();
+  await flush();
+  finish();
+  assert.deepEqual(pointerResets, [true]);
 });
 
 it("restores DND without startup recovery even if loading outlasts the fade timeout", async () => {
@@ -145,7 +195,7 @@ it("warns once and clears pending recovery on a main-frame load failure", async 
   assert.ok(!events.some((entry) => Array.isArray(entry) && entry[0] === "visual"));
 });
 
-it("clears pending recovery on a late main-frame failure without warning", async () => {
+it("warns once and clears pending recovery on a late main-frame failure", async () => {
   const { context, events, expire, failLoad, finish } = setup();
   context.recoverPetAnimation();
   await flush();
@@ -153,7 +203,43 @@ it("clears pending recovery on a late main-frame failure without warning", async
   await flush();
   failLoad();
   await flush();
+  assert.deepEqual(events.filter((entry) => entry === "retry"), ["retry"]);
+  context._mini.getMiniMode = () => false;
+  context.doNotDisturb = true;
+  context._state.getCurrentState = () => "sleeping";
+  context._state.getCurrentSvg = () => "sleep.svg";
+  context.applyState = (state) => events.push(["apply", state]);
+  finish();
+  assert.ok(events.some((entry) => Array.isArray(entry)
+    && entry[0] === "apply" && entry[1] === "sleeping"));
+});
+
+it("clears pending recovery without a warning when the load is aborted", async () => {
+  const { context, events, failLoad, finish } = setup();
+  context.recoverPetAnimation();
+  await flush();
+  failLoad(true, -3);
+  await flush();
   assert.ok(!events.includes("retry"));
+  context._mini.getMiniMode = () => false;
+  context.doNotDisturb = true;
+  context._state.getCurrentState = () => "sleeping";
+  context._state.getCurrentSvg = () => "sleep.svg";
+  context.applyState = (state) => events.push(["apply", state]);
+  finish();
+  assert.ok(events.some((entry) => Array.isArray(entry)
+    && entry[0] === "apply" && entry[1] === "sleeping"));
+  assert.ok(!events.some((entry) => Array.isArray(entry) && entry[0] === "visual"));
+});
+
+it("clears pending recovery without a warning when the renderer crashes during the reload", async () => {
+  const { context, events, crash, finish } = setup();
+  context.recoverPetAnimation();
+  await flush();
+  crash("crashed");
+  await flush();
+  assert.ok(!events.includes("retry"));
+  assert.ok(events.includes("crash-reload"));
   context._mini.getMiniMode = () => false;
   context.doNotDisturb = true;
   context._state.getCurrentState = () => "sleeping";

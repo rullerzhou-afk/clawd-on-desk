@@ -2042,10 +2042,14 @@ function syncRendererStateAfterLoad({ includeStartupRecovery = true, restoreVisu
   if (restoreVisualOnly) {
     // #1461: state may have advanced during navigation. Repaint the current
     // selection without re-entering applyState (sounds, timers, hit reactions).
+    // Reloading drops old reaction timers and the new page cancels any reaction
+    // it has, so no resume-from-reaction will arrive.
+    idlePaused = false;
     if (doNotDisturb) sendToRenderer("dnd-change", true);
     sendToRenderer("roam-heading", roamHeadingLeft);
     requestDisplayedVisual(_state.getCurrentState(), _state.getCurrentSvg());
     setForceEyeResend(true);
+    _tick.resetPointerBridge();
     return;
   }
   if (doNotDisturb) {
@@ -2282,28 +2286,30 @@ const themeFadeSequencer = createThemeFadeSequencer({
 // fallback fires first. A late manual reload must not run startup recovery.
 let animationRecoveryPending = false;
 
+function showAnimationRecoveryRetryDialog() {
+  if (isQuitting || !win || win.isDestroyed() || petWindowRuntime.isPetEffectivelyHidden()) return;
+  void electronDialog.showMessageBox(win, {
+    type: "warning", message: t("recoverPetAnimationRetry"), buttons: [t("dismiss")],
+  }).catch(() => {});
+}
+
 function recoverPetAnimation() {
   if (!isMac || themeFadeSequencer.isActive()) return;
   const canReload = () => !isQuitting && !menuOpen && !themeRuntime.isReloadInProgress()
     && !_state.isSettingsPreviewVisual() && petWindowRuntime.canRecoverPetAnimation();
-  const retryLater = () => {
-    if (isQuitting || !win || win.isDestroyed() || petWindowRuntime.isPetEffectivelyHidden()) return;
-    void electronDialog.showMessageBox(win, {
-      type: "warning", message: t("recoverPetAnimationRetry"), buttons: [t("dismiss")],
-    }).catch(() => {});
-  };
-  // A fallback can fire while the reload is still loading; did-finish-load will
-  // still repaint the current visual, so only warn when no reload was issued.
+  let reloadIssued = false;
+  // Once a reload is issued, the main-frame did-fail-load listener owns its
+  // warning, including failures reported after the fallback timer fires.
   const onFallback = () => {
-    if (animationRecoveryPending) return;
-    retryLater();
+    if (!reloadIssued) showAnimationRecoveryRetryDialog();
   };
-  if (!canReload()) return retryLater();
+  if (!canReload()) return showAnimationRecoveryRetryDialog();
   themeFadeSequencer.run({
     reloadRenderOnly(renderWin) {
       // A drag or transition can start during the fade-out.
       if (!canReload() || !petWindowRuntime.reloadWindowWebContents(renderWin)) return false;
       animationRecoveryPending = true;
+      reloadIssued = true;
       resetDisplayedVisualProjection("manual-animation-recovery", { preserveCommitted: true });
       return true;
     },
@@ -6272,12 +6278,13 @@ function createWindow() {
     if (themeRuntime.isReloadInProgress()) return;
     syncRendererStateAfterLoad({ restoreVisualOnly });
   });
-  // A failed main-frame load never reaches did-finish-load, so drop the recovery
-  // intent. This listener is registered at window creation, before the fade
-  // sequencer's per-reload failure listener, so the flag is already cleared
-  // when onFallback decides whether to warn.
-  win.webContents.on("did-fail-load", (_event, _code, _description, _url, isMainFrame) => {
-    if (isMainFrame) animationRecoveryPending = false;
+  // Main-frame load failures are reported here even after the fade sequencer has
+  // finished and removed its listeners. Only a recovery reload owns this flag.
+  win.webContents.on("did-fail-load", (_event, errorCode, _description, _url, isMainFrame) => {
+    if (!isMainFrame || !animationRecoveryPending) return;
+    animationRecoveryPending = false;
+    // ERR_ABORTED (-3) means another navigation, such as a theme switch, took over.
+    if (errorCode !== -3) showAnimationRecoveryRetryDialog();
   });
 
   // ── Crash recovery: renderer process can die from <object> churn ──

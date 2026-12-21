@@ -700,6 +700,13 @@ function handleEyeTrackingPreferenceChange(enabled) {
   lastPointerBridgePayload = null;
 }
 
+function resetPointerBridge() {
+  // A reloaded renderer starts with no previous pointer, so the next tick must
+  // resend the live position even when the cursor has not moved.
+  lastPointerBridgeKey = null;
+  lastPointerBridgePayload = null;
+}
+
 function cleanup() {
   mainTickActive = false;
   if (ctx.idleActivity) ctx.idleActivity.cancel();
@@ -741,6 +748,7 @@ return {
   refreshTheme,
   scheduleSoon,
   restoreIdleVisual,
+  resetPointerBridge,
   handleEyeTrackingPreferenceChange,
   get _mouseStillSince() { return mouseStillSince; },
 };
