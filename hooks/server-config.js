@@ -355,6 +355,7 @@ const CLAWD_HOOK_PID_HEADER = "X-Clawd-Hook-Pid";
 const CLAWD_PROCESS_INSTANCE_HEADER = "X-Clawd-Process-Instance";
 const CLAWD_LEGACY_PROCESS_CACHE_HEADER = "X-Clawd-Legacy-Process-Cache";
 const CLAWD_CODEBUDDY_HANDOFF_HEADER = "X-Clawd-CodeBuddy-Native-Handoff";
+const CLAWD_CODEBUDDY_ELIGIBLE_HEADER = "X-Clawd-CodeBuddy-Native-Eligible";
 const MAX_CODEBUDDY_HANDOFF_HEADER_BYTES = 8192;
 
 function normalizeOwnerPid(value) {
@@ -774,10 +775,10 @@ function postStateToPort(port, payload, timeoutMs, callback, options = {}) {
     return;
   }
   let settled = false;
-  const finish = (ok, confirmedPort, nativeHandoff) => {
+  const finish = (ok, confirmedPort, nativeHandoff, nativeEligible = false) => {
     if (settled) return;
     settled = true;
-    callback(ok, confirmedPort, nativeHandoff);
+    callback(ok, confirmedPort, nativeHandoff, nativeEligible);
   };
   const processHeaders = buildWindowsProcessChainHeaders(port, options);
   const requestedHandoff = options.codebuddyNativeHandoff;
@@ -811,8 +812,12 @@ function postStateToPort(port, payload, timeoutMs, callback, options = {}) {
         const rawHandoff = res.headers && res.headers[CLAWD_CODEBUDDY_HANDOFF_HEADER.toLowerCase()];
         const nativeHandoff = handoffOptIn && res.statusCode === 200 && typeof rawHandoff === "string"
           && rawHandoff.length <= MAX_CODEBUDDY_HANDOFF_HEADER_BYTES ? rawHandoff : undefined;
+        // Even a dropped event (204) is delivered. Only an explicit opt-in on
+        // an accepted state response can start a CodeBuddy native worker.
+        const nativeEligible = res.statusCode === 200
+          && res.headers[CLAWD_CODEBUDDY_ELIGIBLE_HEADER.toLowerCase()] === "1";
         res.resume();
-        finish(true, port, nativeHandoff);
+        finish(true, port, nativeHandoff, nativeEligible);
         return;
       }
 
@@ -882,9 +887,9 @@ function postStateToRunningServer(body, options, callback) {
         tryFallback();
         return;
       }
-      post(port, payload, timeoutMs, (posted, confirmedPort, nativeHandoff) => {
+      post(port, payload, timeoutMs, (posted, confirmedPort, nativeHandoff, nativeEligible) => {
         if (posted) {
-          callback(true, confirmedPort, nativeHandoff);
+          callback(true, confirmedPort, nativeHandoff, nativeEligible);
           return;
         }
         tryFallback();
@@ -899,9 +904,9 @@ function postStateToRunningServer(body, options, callback) {
     }
 
     const port = direct[directIndex++];
-    post(port, payload, timeoutMs, (posted, confirmedPort, nativeHandoff) => {
+    post(port, payload, timeoutMs, (posted, confirmedPort, nativeHandoff, nativeEligible) => {
       if (posted) {
-        callback(true, confirmedPort, nativeHandoff);
+        callback(true, confirmedPort, nativeHandoff, nativeEligible);
         return;
       }
       tryDirect();
@@ -1473,6 +1478,7 @@ module.exports = {
   CLAWD_PROCESS_INSTANCE_HEADER,
   CLAWD_LEGACY_PROCESS_CACHE_HEADER,
   CLAWD_CODEBUDDY_HANDOFF_HEADER,
+  CLAWD_CODEBUDDY_ELIGIBLE_HEADER,
   WINDOWS_PROCESS_CHAIN_VERSION,
   buildPermissionUrl,
   buildWindowsProcessChainHeaders,

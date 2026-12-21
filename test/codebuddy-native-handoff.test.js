@@ -77,12 +77,13 @@ async function owner(t, options = {}) {
   ctx.updateSession = options.updateSession || state.updateSession; ctx.setState = state.setState;
   const runtime = { version: 1, instanceGeneration: "native-handoff-test", agents: { codebuddy: options.mode || "b1a-authoritative" } };
   const server = http.createServer((req, res) => {
+    const received = { headers: req.headers, port: req.socket.localPort };
     const original = res.writeHead.bind(res);
     res.writeHead = (status, headers) => {
+      received.status = status;
       if (options.replyPatch && headers?.[handoff.HEADER]) headers = options.replyPatch({ ...headers });
       return original(status, headers);
     };
-    const received = { headers: req.headers, port: req.socket.localPort };
     requests.push(received);
     if (options.recordBody) {
       let data = "";
@@ -117,13 +118,13 @@ async function send(o, packet, request, overrides = {}) {
     runtimePort: o.port, preferredPort: o.port, platform: "win32", remote: false, sshSecure: false, timeoutMs: 1000,
     windowsProcessChain: { platform: "win32", agentId: "codebuddy", hookPid: process.pid, runtimeObservation: observation(o.port) },
     codebuddyNativeHandoff: handoff.encode(request), ...overrides,
-  }, (ok, port, header) => resolve({ ok, port, header })));
+  }, (ok, port, header, eligible) => resolve({ ok, port, header, eligible })));
 }
 
 test("state handoff uses accepted canonical server metadata and ignores all body process claims", async t => {
   const o = await owner(t), request = handoff.createNativeHandoffRequest(payload("SessionStart"), observation(o.port), process.pid);
   const response = await send(o, { ...body("SessionStart"), agent_pid: 123, source_pid: 456, pid_chain: [123, 456] }, request);
-  assert.equal(response.ok, true); assert.ok(response.header);
+  assert.equal(response.ok, true); assert.ok(response.header); assert.equal(response.eligible, true);
   assert.deepEqual(handoff.readNativeHandoffResponse(response.header, request, observation(o.port), response.port, () => true)?.metadata,
     { agent_pid: process.ppid, source_pid: process.ppid, pid_chain: [process.pid, process.ppid, 4] });
   const canonical = o.state.sessions.get(resolveSessionIdentity(sid, "local").sessionId);
@@ -143,7 +144,52 @@ test("state handoff remains absent on failed updates, unsupported modes, sources
   for (const patch of [{ host: "remote" }, { wsl_distro: "Ubuntu" }, { wsl_sourced: true }, { headless: true },
     { subagent_id: "child" }, { codebuddy_client: "CLI" }, { codebuddy_generation_id: "b".repeat(32) }]) {
     const o = await owner(t), req = handoff.createNativeHandoffRequest(payload("SessionStart"), observation(o.port), process.pid);
-    assert.equal((await send(o, { ...body("SessionStart"), ...patch }, req)).header, undefined, JSON.stringify(patch));
+    const result = await send(o, { ...body("SessionStart"), ...patch }, req);
+    assert.equal(result.header, undefined, JSON.stringify(patch));
+    assert.equal(result.eligible, false, JSON.stringify(patch));
+  }
+});
+
+test("local CodeBuddy workers require affirmative eligibility from the accepted state POST", async t => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-native-eligibility-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const runtime = path.join(temp, ".clawd/runtime.json"), result = path.join(temp, "result.json");
+  const env = { ...process.env, HOME: temp, USERPROFILE: temp, TMP: temp, TEMP: temp, TMPDIR: temp,
+    CLAWD_HANDOFF_RUNTIME: runtime, CLAWD_HANDOFF_RESULT: result, CLAWD_HANDOFF_LOCAL_PID: "1" };
+  for (const key of ["CLAWD_REMOTE", "CLAWD_SSH_REMOTE", "CLAWD_REMOTE_IDENTITY_PATH", "WSL_DISTRO_NAME", "NODE_OPTIONS",
+    ...NESTED_TERMINAL_ENV]) delete env[key];
+  const cli = { ...payload("Notification"), client: "CLI", notification_type: "permission_prompt" };
+  for (const mode of ["legacy", "shadow"]) {
+    const o = await owner(t, { mode });
+    assert.ok(cfg.writeRuntimeConfig(o.port, { runtimeConfigPath: runtime, ownerPid: process.pid, windowsProcessChain: o.runtime }));
+    for (const packet of [payload("SessionStart"), payload("UserPromptSubmit"), cli]) {
+      for (const enabled of [false, true]) {
+        o.ctx.isAgentEnabled = () => enabled;
+        const before = o.requests.length;
+        const child = spawn(process.execPath, ["-r", path.join(__dirname, "helpers/codebuddy-native-handoff-probe.js"),
+          path.join(__dirname, "../hooks/codebuddy-hook.js")], { env, stdio: ["pipe", "pipe", "pipe"] });
+        let stdout = "", stderr = "";
+        child.stdout.on("data", chunk => stdout += chunk); child.stderr.on("data", chunk => stderr += chunk);
+        child.stdin.end(JSON.stringify(packet));
+        const [code] = await once(child, "close");
+        assert.equal(code, 0, stderr); assert.equal(stdout, "{}\n");
+        assert.equal(o.requests.length - before, 1, "204 is a completed state delivery, not a reason to retry");
+        assert.equal(o.requests.at(-1).status, enabled ? 200 : 204);
+        const report = JSON.parse(fs.readFileSync(result));
+        assert.equal(report.handoffs.length, enabled ? 1 : 0, [mode, packet.hook_event_name, enabled].join(":"));
+      }
+    }
+  }
+});
+
+test("a delivered state can still be ineligible for native work", async t => {
+  for (const options of [{ updateSession: () => false }, { ctx: { doNotDisturb: true } },
+    { ctx: { isAgentPermissionsEnabled: () => false } }, { ctx: { getBubblePolicy: () => ({ enabled: false }) } },
+    { mode: "b1a-authoritative" }, { remoteProfile: { profileId: "other", displayHost: "server" } }]) {
+    const o = await owner(t, { mode: "legacy", ...options });
+    const result = await send(o, body("SessionStart"), null, { windowsProcessChain: null });
+    assert.equal(result.ok, true);
+    assert.equal(result.eligible, false);
   }
 });
 
@@ -184,10 +230,11 @@ test("the real authoritative hook preserves Orca state and worker metadata witho
 });
 
 test("the real authoritative hook refuses old, missing and mismatched response handoffs", async t => {
-  for (const responsePatch of ["missing", "nonce", "owner", "instance", "tuple", "port", "oversized"]) {
+  for (const responsePatch of ["missing", "no-opt-in", "nonce", "owner", "instance", "tuple", "port", "oversized"]) {
     const o = await owner(t, { replyPatch: headers => {
       const decoded = handoff.decode(headers[handoff.HEADER]);
       if (responsePatch === "missing") delete headers[handoff.HEADER];
+      else if (responsePatch === "no-opt-in") delete headers[cfg.CLAWD_CODEBUDDY_ELIGIBLE_HEADER];
       else if (responsePatch === "oversized") headers[handoff.HEADER] = "A".repeat(8196);
       else {
         const patch = responsePatch === "nonce" ? { nonce: "b".repeat(64) } : responsePatch === "owner" ? { ownerPid: process.pid + 1 }
@@ -256,6 +303,29 @@ test("transport passes handoff once only on an opted-in marked 200 at the observ
     const expected = !Object.keys(patch).length ? header : undefined;
     assert.equal(values[2], expected);
     if (patch.optIn === false) assert.equal(outgoing[handoff.HEADER], undefined);
+  }
+});
+
+test("a native opt-in requires a marked 200 and survives fallback port discovery", async () => {
+  for (const [status, marker, header, expected] of [
+    [200, true, "1", true], [204, true, "1", false], [200, true, undefined, false],
+    [200, false, "1", false], [200, true, "1, 1", false], [200, true, ["1"], false],
+  ]) {
+    const result = await new Promise(resolve => cfg.postStateToRunningServer("{}", {
+      remote: false, sshSecure: false, runtimePort: null, probePort: (_port, _timeout, cb) => cb(true),
+      httpRequest(_options, callback) {
+        const req = new EventEmitter();
+        req.end = () => {
+          const res = new EventEmitter(); res.statusCode = status;
+          res.headers = { [cfg.CLAWD_CODEBUDDY_ELIGIBLE_HEADER.toLowerCase()]: header,
+            ...(marker ? { [cfg.CLAWD_SERVER_HEADER]: cfg.CLAWD_SERVER_ID } : {}) };
+          res.resume = res.setEncoding = () => {};
+          callback(res); res.emit("data", '{"app":"clawd-on-desk"}'); res.emit("end");
+        };
+        return req;
+      },
+    }, (ok, port, _handoff, eligible) => resolve({ ok, port, eligible })));
+    assert.deepEqual(result, { ok: true, port: cfg.SERVER_PORTS[0], eligible: expected });
   }
 });
 

@@ -15,6 +15,13 @@ for (const method of ["exec", "execFile", "execSync", "execFileSync", "spawn", "
   cp[method] = () => { attempts.push(method); throw new Error("unexpected hook-side process query: " + method); };
 }
 const native = require(path.join(root, "hooks/codebuddy-native-interactions"));
+if (process.env.CLAWD_HANDOFF_LOCAL_PID) {
+  // Only replace the local process walk; keep the actual HTTP transport and
+  // hook callback. An eligible IDE event must have a usable parent PID.
+  require(path.join(root, "hooks/shared-process")).createPidResolver = () => () => ({
+    stablePid: process.ppid, agentPid: process.ppid, pidChain: [process.ppid],
+  });
+}
 const { createNativeWorkerClaims } = require(path.join(root, "hooks/codebuddy-native-worker-claims"));
 const { fileTimeBirth } = require(path.join(root, "hooks/codebuddy-native-handoff"));
 const handoffs = [];

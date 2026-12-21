@@ -122,7 +122,12 @@ same-user loopback trust boundary, not authentication.
 
 Native interactions use the separate local `POST /codebuddy/interaction`:
 
-1. The command hook emits state and `{}`. A bounded independent worker waits
+1. The command hook emits state and `{}`. Only a marked `200` from `/state`
+   with `X-Clawd-CodeBuddy-Native-Eligible: 1` starts native processing.
+   A `204` completes delivery without retrying or starting a worker. Older
+   servers without this signal keep interactions in CodeBuddy. The Windows
+   authoritative IDE path also requires the verified process handoff.
+   A bounded independent worker waits
    for native choices; the hook itself does not remain blocked. The worker is
    detached on every platform so it can continue after the hook exits, and
    retains its own bounded deadline and native/session cleanup.

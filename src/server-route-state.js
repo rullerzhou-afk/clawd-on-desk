@@ -3,7 +3,7 @@ const { readCodexClientEphemeral } = require("./codex-session-persistence");
 const { normalizeCodebuddyGenerationId, isStaleCodebuddyTerminalEvent,
   isDuplicateCodebuddyIdeStart } = require("./codebuddy-native-lifecycle");
 const { HEADER: CODEBUDDY_HANDOFF_HEADER, buildNativeHandoffResponse } = require("../hooks/codebuddy-native-handoff");
-const { arePermissionBubblesEnabled } = require("./server-route-permission");
+const { matchesNativeSession } = require("./server-route-codebuddy");
 
 const path = require("path");
 const { resolveSessionIdentity } = require("./session-key");
@@ -16,6 +16,7 @@ const {
 const {
   CLAWD_SERVER_HEADER,
   CLAWD_SERVER_ID,
+  CLAWD_CODEBUDDY_ELIGIBLE_HEADER,
   CLAWD_HOOK_PID_HEADER,
   CLAWD_LEGACY_PROCESS_CACHE_HEADER,
   CLAWD_PROCESS_INSTANCE_HEADER,
@@ -1424,14 +1425,19 @@ function handleStatePost(req, res, options) {
             });
           } catch {}
         }
+        // Worker startup follows the same live session and preference checks as
+        // native interactions. A delivery acknowledgement alone is not enough.
+        const ideStart = codebuddyClient === "CodeBuddyIDE" && (event === "SessionStart" || event === "UserPromptSubmit");
+        const nativeEligible = (ideStart || (codebuddyClient === "CLI" && event === "Notification"))
+          && data.agent_id === "codebuddy" && hookSource === "codebuddy-hook" && hasExplicitPermissionLifecycleSession
+          && sessionUpdateApplied && !svg && !subagentId && !subagentType
+          && !data.subagent_id && !data.subagent_type && !data.subagentId && !data.subagentType
+          && !remoteProfile && !wslSourced && !data.wsl_sourced && !effHost && !effWslDistro && !effHeadless
+          && codebuddyGenerationId && transcriptPath && !shouldDropForDnd() && typeof ctx.sessions?.get === "function"
+          && matchesNativeSession(ctx, data, { sessionId: data.session_id, turnId: codebuddyGenerationId });
+        const needsHandoff = ideStart && processChainAssessment.mode === "b1a-authoritative";
         let nativeHandoff = null;
-        if (agentId === "codebuddy" && codebuddyClient === "CodeBuddyIDE" && sessionUpdateApplied
-          && !svg && !agentIdentity.defaulted && !subagentId && !subagentType
-          && !remoteProfile && !wslSourced && data.wsl_sourced !== true && !effHost && !effWslDistro && !effHeadless
-          && processChainAssessment.eligible && processChainAssessment.mode === "b1a-authoritative"
-          && processChainResult?.status === "ok" && !shouldDropForDnd()
-          && ctx.isAgentEnabled?.("codebuddy") === true && ctx.isAgentPermissionsEnabled?.("codebuddy") === true
-          && arePermissionBubblesEnabled(ctx)) {
+        if (nativeEligible && needsHandoff && processChainAssessment.eligible && processChainResult?.status === "ok") {
           nativeHandoff = buildNativeHandoffResponse(requestHeaders[CODEBUDDY_HANDOFF_HEADER.toLowerCase()], {
             body: data, runtime: windowsProcessChainRuntime, hookPid: processChainAssessment.hookPid,
             ownerPid: process.pid, port: req.socket?.localPort, metadata: effectiveProcessMetadata,
@@ -1441,6 +1447,7 @@ function handleStatePost(req, res, options) {
           });
         }
         res.writeHead(200, { [CLAWD_SERVER_HEADER]: CLAWD_SERVER_ID,
+          ...(nativeEligible && (!needsHandoff || nativeHandoff) ? { [CLAWD_CODEBUDDY_ELIGIBLE_HEADER]: "1" } : {}),
           ...(nativeHandoff ? { [CODEBUDDY_HANDOFF_HEADER]: nativeHandoff } : {}) });
         res.end("ok");
       } else {

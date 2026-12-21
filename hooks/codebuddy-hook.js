@@ -320,8 +320,8 @@ function run() {
       const nativeHandoff = authoritativeProcessChain && !body.host && !body.wsl_sourced && !body.wsl_distro
         && !body.headless ? createNativeHandoffRequest(payload, runtimeObservation, process.pid) : null;
       if (nativeHandoff) postOptions.codebuddyNativeHandoff = encodeNativeHandoff(nativeHandoff);
-      postStateToRunningServer(JSON.stringify(body), postOptions, async (ok, confirmedPort, rawHandoff) => {
-        if (ok && !remote && ((hookName === "Notification" && payload.notification_type === "permission_prompt")
+      postStateToRunningServer(JSON.stringify(body), postOptions, async (ok, confirmedPort, rawHandoff, nativeEligible) => {
+        if (ok && nativeEligible === true && !remote && ((hookName === "Notification" && payload.notification_type === "permission_prompt")
           || (["SessionStart", "UserPromptSubmit"].includes(hookName) && payload.client === "CodeBuddyIDE"))) {
           try {
             let nativeMetadata = body;
