@@ -31,16 +31,89 @@ function createGuardedIntegrationCtx(target, calls) {
   });
 }
 
+// Restores the export once `run` settles; `run` may be async when the code
+// under test awaits before reaching the patched export.
 function withPatchedExport(modulePath, exportName, replacement, run) {
   const moduleExports = require(modulePath);
   const original = moduleExports[exportName];
   moduleExports[exportName] = replacement;
+  const restore = () => { moduleExports[exportName] = original; };
+  let result;
   try {
-    return run();
-  } finally {
-    moduleExports[exportName] = original;
+    result = run();
+  } catch (err) {
+    restore();
+    throw err;
   }
+  if (result && typeof result.then === "function") return result.finally(restore);
+  restore();
+  return result;
 }
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((settle) => { resolve = settle; });
+  return { promise, resolve };
+}
+
+// Every syncer whose installer launches hooks with the shared Node path, with
+// the test fake's call name.
+const SHARED_NODE_BIN_SYNCERS = [
+  ["gemini-cli", "syncGeminiHooksImpl", "gemini"],
+  ["antigravity-cli", "syncAntigravityHooksImpl", "antigravity"],
+  ["cursor-agent", "syncCursorHooksImpl", "cursor"],
+  ["copilot-cli", "syncCopilotHooksImpl", "copilot"],
+  ["codebuddy", "syncCodeBuddyHooksImpl", "codebuddy"],
+  ["workbuddy", "syncWorkBuddyHooksImpl", "workbuddy"],
+  ["grok-build", "syncGrokBuildHooksImpl", "grok-build"],
+  ["kiro-cli", "syncKiroHooksImpl", "kiro"],
+  ["kirocrew", "syncKiroCrewHooksImpl", "kirocrew"],
+  ["kiro-desktop", "syncKiroDesktopHooksImpl", "kiro-desktop"],
+  ["kimi-cli", "syncKimiHooksImpl", "kimi"],
+  ["qwen-code", "syncQwenHooksImpl", "qwen"],
+  ["zcode", "syncZcodeHooksImpl", "zcode"],
+  ["codewhale", "syncCodewhaleHooksImpl", "codewhale"],
+  ["codex", "syncCodexHooksImpl", "codex"],
+  ["pi", "syncPiExtensionImpl", "pi"],
+  ["omp", "syncOmpExtensionImpl", "omp"],
+  ["qoder", "syncQoderHooksImpl", "qoder"],
+  ["reasonix", "syncReasonixHooksImpl", "reasonix"],
+  ["qoderwork", "syncQoderWorkHooksImpl", "qoderwork"],
+  ["traecode", "syncTraeCodeHooksImpl", "traecode"],
+  ["qwenwork", "syncQwenWorkHooksImpl", "qwenwork"],
+  ["minimax", "syncMinimaxHooksImpl", "minimax"],
+];
+
+const SYNCERS_WITHOUT_SHARED_NODE = ["deepseek-harness", "opencode", "mimocode", "openclaw", "hermes"];
+
+// The real installer export each shared-Node syncer calls, so forwarding is
+// checked against the module the syncer actually requires.
+const SHARED_NODE_INSTALLERS = [
+  ["gemini-cli", "../hooks/gemini-install.js", "registerGeminiHooks"],
+  ["antigravity-cli", "../hooks/antigravity-install.js", "registerAntigravityHooks"],
+  ["antigravity-cli", "../hooks/antigravity-install.js", "registerAntigravityStatusline"],
+  ["cursor-agent", "../hooks/cursor-install.js", "registerCursorHooks"],
+  ["copilot-cli", "../hooks/copilot-install.js", "registerCopilotHooks"],
+  ["codebuddy", "../hooks/codebuddy-install.js", "registerCodeBuddyHooks"],
+  ["workbuddy", "../hooks/workbuddy-install.js", "registerWorkBuddyHooks"],
+  ["grok-build", "../hooks/grok-install.js", "registerGrokHooks"],
+  ["kiro-cli", "../hooks/kiro-install.js", "registerKiroHooks"],
+  ["kirocrew", "../hooks/kirocrew-install.js", "registerKiroCrewHooks"],
+  ["kiro-desktop", "../hooks/kiro-desktop-install.js", "registerKiroDesktopHooks"],
+  ["kimi-cli", "../hooks/kimi-install.js", "registerKimiHooks"],
+  ["qwen-code", "../hooks/qwen-code-install.js", "registerQwenCodeHooks"],
+  ["zcode", "../hooks/zcode-install.js", "registerZcodeHooks"],
+  ["codewhale", "../hooks/codewhale-install.js", "registerCodewhaleHooks"],
+  ["codex", "../hooks/codex-install.js", "registerCodexHooks"],
+  ["pi", "../hooks/pi-install.js", "registerPiExtension"],
+  ["omp", "../hooks/omp-install.js", "registerOmpExtension"],
+  ["qoder", "../hooks/qoder-install.js", "registerQoderHooks"],
+  ["reasonix", "../hooks/reasonix-install.js", "registerReasonixHooks"],
+  ["qoderwork", "../hooks/qoderwork-install.js", "registerQoderWorkHooks"],
+  ["traecode", "../hooks/traecode-install.js", "registerTraeCodeHooks"],
+  ["qwenwork", "../hooks/qwenwork-install.js", "registerQwenWorkHooks"],
+  ["minimax", "../hooks/minimax-install.js", "installMinimaxPlugin"],
+];
 
 function makeRuntime(overrides = {}) {
   const calls = [];
@@ -98,6 +171,11 @@ function makeRuntime(overrides = {}) {
     getHookServerPort: () => 24444,
     shouldManageClaudeHooks: () => true,
     isAgentEnabled: () => true,
+    // Startup resolves the Node path once before the shared-Node syncers run;
+    // null keeps the legacy startup fixtures free of a nodeBin key.
+    resolveNodeBinAsync: async () => null,
+    // Without this a win32 host would really start PowerShell to preheat DSH.
+    preheatDshDesktopDiscovery: async () => {},
     startClaudeSettingsWatcher: () => calls.push({ name: "watcher:start" }),
     stopClaudeSettingsWatcher: () => {
       calls.push({ name: "watcher:stop" });
@@ -288,17 +366,23 @@ describe("integration sync runtime", () => {
     );
   });
 
-  it("startup syncs enabled integrations in the server order and starts the Claude watcher after Claude sync", () => {
+  it("startup syncs enabled integrations in the server order and starts the Claude watcher after Claude sync", async () => {
     const disabled = new Set(["cursor-agent", "opencode"]);
     const { runtime, calls } = makeRuntime({
       isAgentEnabled: (agentId) => !disabled.has(agentId),
     });
 
-    runtime.syncEnabledStartupIntegrations();
+    await runtime.syncEnabledStartupIntegrations();
 
+    // Syncers that need no shared Node path run first, in server order; the
+    // shared-Node syncers follow once the Node lookup has resolved.
     assert.deepStrictEqual(calls.map((entry) => entry.name), [
       "claude",
       "watcher:start",
+      "deepseek-harness",
+      "mimocode",
+      "openclaw",
+      "hermes",
       "gemini",
       "antigravity",
       "copilot",
@@ -313,12 +397,8 @@ describe("integration sync runtime", () => {
       "zcode",
       "codewhale",
       "codex",
-      "deepseek-harness",
-      "mimocode",
       "pi",
       "omp",
-      "openclaw",
-      "hermes",
       "qoder",
       "reasonix",
       "qoderwork",
@@ -361,16 +441,21 @@ describe("integration sync runtime", () => {
     assert.deepStrictEqual(preheatCalls, []);
   });
 
-  it("startup sync uses installed-and-enabled intent instead of enabled alone", () => {
+  it("startup sync uses installed-and-enabled intent instead of enabled alone", async () => {
     const uninstalled = new Set(["claude-code", "copilot-cli", "pi"]);
     const { runtime, calls } = makeRuntime({
       isAgentEnabled: () => true,
       shouldSyncAgentIntegration: (agentId) => !uninstalled.has(agentId),
     });
 
-    runtime.syncEnabledStartupIntegrations();
+    await runtime.syncEnabledStartupIntegrations();
 
     assert.deepStrictEqual(calls.map((entry) => entry.name), [
+      "deepseek-harness",
+      "opencode",
+      "mimocode",
+      "openclaw",
+      "hermes",
       "gemini",
       "antigravity",
       "cursor",
@@ -385,12 +470,7 @@ describe("integration sync runtime", () => {
       "zcode",
       "codewhale",
       "codex",
-      "deepseek-harness",
-      "opencode",
-      "mimocode",
       "omp",
-      "openclaw",
-      "hermes",
       "qoder",
       "reasonix",
       "qoderwork",
@@ -427,7 +507,7 @@ describe("integration sync runtime", () => {
     assert.deepStrictEqual(calls.map((entry) => entry.name), ["copilot"]);
   });
 
-  it("keeps KiroCrew hooks disabled during startup but reopens them for explicit sync and repair", () => {
+  it("keeps KiroCrew hooks disabled during startup but reopens them for explicit sync and repair", async () => {
     const kiroCrewOptions = [];
     const { runtime } = makeRuntime({
       ctx: {
@@ -438,9 +518,10 @@ describe("integration sync runtime", () => {
       },
       shouldSyncAgentIntegration: (agentId) => agentId === "kirocrew",
       getAgentIntegrationOptions: () => ({}),
+      resolveNodeBinAsync: async () => "/shared/node",
     });
 
-    runtime.syncEnabledStartupIntegrations();
+    await runtime.syncEnabledStartupIntegrations();
     runtime.syncIntegrationForAgent("kirocrew", {
       source: "settings-agent-install",
       automatic: false,
@@ -449,7 +530,7 @@ describe("integration sync runtime", () => {
 
     assert.strictEqual(kiroCrewOptions.length, 3);
     assert.deepStrictEqual(kiroCrewOptions, [
-      { silent: true, preserveDisabled: true },
+      { silent: true, preserveDisabled: true, nodeBin: "/shared/node" },
       { silent: true, preserveDisabled: false },
       { silent: true, preserveDisabled: false },
     ]);
@@ -536,7 +617,7 @@ describe("integration sync runtime", () => {
     ]);
   });
 
-  it("reads saved custom integration options during startup sync", () => {
+  it("reads saved custom integration options during startup sync", async () => {
     const { runtime, calls } = makeRuntime({
       shouldSyncAgentIntegration: (agentId) => agentId === "codebuddy",
       getAgentIntegrationOptions: (agentId) => (
@@ -546,12 +627,389 @@ describe("integration sync runtime", () => {
       ),
     });
 
-    runtime.syncEnabledStartupIntegrations();
+    await runtime.syncEnabledStartupIntegrations();
 
     assert.deepStrictEqual(calls, [{
       name: "codebuddy",
       options: { permissionTarget: { mode: "custom", url: "https://approval.example.test/permission" }, port:24444 },
     }]);
+  });
+
+  it("startup node lookup: resolves the Node path once and hands it to every shared-Node syncer", async () => {
+    let lookups = 0;
+    const received = {};
+    const syncedOrder = [];
+    const ctx = {};
+    for (const [agentId, implKey] of SHARED_NODE_BIN_SYNCERS) {
+      ctx[implKey] = (options) => {
+        received[agentId] = options;
+        syncedOrder.push(agentId);
+        return { status: "ok" };
+      };
+    }
+    const { runtime } = makeRuntime({
+      ctx,
+      resolveNodeBinAsync: async () => {
+        lookups += 1;
+        return "/shared/node";
+      },
+    });
+
+    await runtime.syncEnabledStartupIntegrations();
+
+    assert.strictEqual(lookups, 1);
+    assert.deepStrictEqual(syncedOrder, SHARED_NODE_BIN_SYNCERS.map(([agentId]) => agentId));
+    for (const [agentId] of SHARED_NODE_BIN_SYNCERS) {
+      assert.strictEqual(received[agentId].nodeBin, "/shared/node", agentId);
+    }
+    // CodeBuddy and KiroCrew keep their own options; everyone else receives only nodeBin.
+    assert.deepStrictEqual(received.codebuddy, {
+      nodeBin: "/shared/node",
+      permissionTarget: { mode: "local" },
+      port: 24444,
+    });
+    assert.deepStrictEqual(received.kirocrew, { silent: true, preserveDisabled: true, nodeBin: "/shared/node" });
+    for (const [agentId] of SHARED_NODE_BIN_SYNCERS.filter(([id]) => id !== "codebuddy" && id !== "kirocrew")) {
+      assert.deepStrictEqual(received[agentId], { nodeBin: "/shared/node" }, agentId);
+    }
+  });
+
+  it("startup node lookup: every real installer receives the shared Node path", async () => {
+    const received = [];
+    const record = (agentId, exportName) => (options) => {
+      received.push({ agentId, exportName, nodeBin: options && options.nodeBin });
+      return { added: 0, updated: 0, skipped: 0, changed: false };
+    };
+    // Without ctx fakes every syncer falls through to its real installer, which
+    // is replaced below; the non-shared syncers stay faked so nothing real runs.
+    const ctx = {};
+    for (const [agentId, implKey] of SHARED_NODE_BIN_SYNCERS) ctx[implKey] = undefined;
+    const { runtime } = makeRuntime({
+      ctx,
+      shouldManageClaudeHooks: () => false,
+      shouldSyncAgentIntegration: (agentId) => SHARED_NODE_BIN_SYNCERS.some(([id]) => id === agentId),
+      resolveNodeBinAsync: async () => "/shared/node",
+    });
+
+    const patchAll = (index) => {
+      if (index === SHARED_NODE_INSTALLERS.length) return runtime.syncEnabledStartupIntegrations();
+      const [agentId, modulePath, exportName] = SHARED_NODE_INSTALLERS[index];
+      return withPatchedExport(modulePath, exportName, record(agentId, exportName), () => patchAll(index + 1));
+    };
+    await patchAll(0);
+
+    assert.deepStrictEqual(received, SHARED_NODE_INSTALLERS.map(([agentId, , exportName]) => (
+      { agentId, exportName, nodeBin: "/shared/node" }
+    )));
+  });
+
+  it("startup node lookup: Claude and the syncers that need no shared Node path start before the lookup settles", async () => {
+    const lookup = deferred();
+    const received = {};
+    const { runtime, calls } = makeRuntime({
+      ctx: {
+        syncDeepSeekHarnessPluginImpl: (options) => { received["deepseek-harness"] = options; return { status: "ok" }; },
+        syncOpencodePluginImpl: (options) => { received.opencode = options; return { status: "ok" }; },
+        syncMimocodePluginImpl: (options) => { received.mimocode = options; return { status: "ok" }; },
+        syncOpenClawPluginImpl: (options) => { received.openclaw = options; return { installed: true, updated: true }; },
+        syncHermesPluginImpl: (options) => { received.hermes = options; },
+        isHermesInstalledImpl: () => true,
+      },
+      resolveNodeBinAsync: () => lookup.promise,
+    });
+
+    const pending = runtime.syncEnabledStartupIntegrations();
+
+    assert.deepStrictEqual(calls.map((entry) => entry.name), ["claude", "watcher:start"]);
+    assert.deepStrictEqual(Object.keys(received), SYNCERS_WITHOUT_SHARED_NODE);
+    for (const agentId of SYNCERS_WITHOUT_SHARED_NODE) {
+      // The OpenClaw and Hermes installers take no options at all.
+      assert.strictEqual(Object.hasOwn(received[agentId] || {}, "nodeBin"), false, agentId);
+    }
+
+    lookup.resolve("/shared/node");
+    await pending;
+    assert.strictEqual(calls.length, 2 + SHARED_NODE_BIN_SYNCERS.length);
+  });
+
+  it("startup node lookup: an unresolvable or non-string Node path leaves the nodeBin key out", async () => {
+    for (const resolved of [null, "", {}, 7]) {
+      const received = {};
+      const { runtime } = makeRuntime({
+        ctx: {
+          syncGeminiHooksImpl: (options) => { received.gemini = options; },
+          // pi's installer checks for the key itself, not for a usable value;
+          // codebuddy spreads its options, so a stray key would be visible.
+          syncPiExtensionImpl: (options) => { received.pi = options; },
+          syncCodeBuddyHooksImpl: (options) => { received.codebuddy = options; },
+        },
+        shouldSyncAgentIntegration: (agentId) => (
+          agentId === "gemini-cli" || agentId === "pi" || agentId === "codebuddy"
+        ),
+        shouldManageClaudeHooks: () => false,
+        resolveNodeBinAsync: async () => resolved,
+      });
+
+      await runtime.syncEnabledStartupIntegrations();
+
+      assert.deepStrictEqual(received, {
+        gemini: {},
+        pi: {},
+        codebuddy: { permissionTarget: { mode: "local" }, port: 24444 },
+      }, `lookup returned ${JSON.stringify(resolved)}`);
+    }
+  });
+
+  it("startup node lookup: a failing lookup warns once and the syncers still run without nodeBin", async () => {
+    const warnings = [];
+    console.warn = (...args) => warnings.push(args.map((arg) => String(arg)).join(" "));
+    const received = {};
+    const { runtime } = makeRuntime({
+      ctx: {
+        syncGeminiHooksImpl: (options) => { received.gemini = options; },
+      },
+      shouldSyncAgentIntegration: (agentId) => agentId === "gemini-cli",
+      shouldManageClaudeHooks: () => false,
+      resolveNodeBinAsync: async () => { throw new Error("where.exe unavailable"); },
+    });
+
+    await runtime.syncEnabledStartupIntegrations();
+
+    assert.deepStrictEqual(received, { gemini: {} });
+    assert.deepStrictEqual(warnings, [
+      "Clawd: failed to resolve the Node path for startup sync: where.exe unavailable",
+    ]);
+  });
+
+  it("startup node lookup: skips the lookup when no shared-Node agent is enabled", async () => {
+    let lookups = 0;
+    const { runtime, calls } = makeRuntime({
+      shouldManageClaudeHooks: () => false,
+      shouldSyncAgentIntegration: (agentId) => agentId === "opencode" || agentId === "deepseek-harness",
+      resolveNodeBinAsync: async () => {
+        lookups += 1;
+        return "/shared/node";
+      },
+    });
+
+    await runtime.syncEnabledStartupIntegrations();
+
+    assert.strictEqual(lookups, 0);
+    assert.deepStrictEqual(calls.map((entry) => entry.name), ["deepseek-harness", "opencode"]);
+  });
+
+  it("startup node lookup: re-reads enablement and saved options once the lookup has settled", async () => {
+    const lookup = deferred();
+    const enabled = new Set(["gemini-cli", "cursor-agent", "codex"]);
+    const savedOptions = { codex: { nodeBin: "/codex/old/node" } };
+    const received = {};
+    const { runtime } = makeRuntime({
+      ctx: {
+        syncGeminiHooksImpl: (options) => { received.gemini = options; },
+        syncCursorHooksImpl: (options) => { received.cursor = options; },
+        syncCodexHooksImpl: (options) => { received.codex = options; },
+      },
+      shouldManageClaudeHooks: () => false,
+      shouldSyncAgentIntegration: (agentId) => enabled.has(agentId),
+      getAgentIntegrationOptions: (agentId) => savedOptions[agentId] || {},
+      resolveNodeBinAsync: () => lookup.promise,
+    });
+
+    const pending = runtime.syncEnabledStartupIntegrations();
+    enabled.delete("cursor-agent");
+    savedOptions.codex = { nodeBin: "/codex/new/node" };
+    lookup.resolve("/shared/node");
+    await pending;
+
+    assert.deepStrictEqual(received, {
+      gemini: { nodeBin: "/shared/node" },
+      codex: { nodeBin: "/codex/new/node" },
+    });
+  });
+
+  it("startup node lookup: cancelling during the lookup runs no shared-Node syncer and still resolves", async () => {
+    const lookup = deferred();
+    const { runtime, calls } = makeRuntime({
+      shouldManageClaudeHooks: () => false,
+      resolveNodeBinAsync: () => lookup.promise,
+    });
+
+    const pending = runtime.syncEnabledStartupIntegrations();
+    runtime.cancelStartupIntegrationSync();
+    lookup.resolve("/shared/node");
+    await pending;
+
+    assert.deepStrictEqual(calls.map((entry) => entry.name), SYNCERS_WITHOUT_SHARED_NODE);
+  });
+
+  it("startup node lookup: only the newest round's Node path is used when rounds overlap", async () => {
+    const lookups = [];
+    const received = [];
+    const { runtime } = makeRuntime({
+      ctx: {
+        syncGeminiHooksImpl: (options) => { received.push(options.nodeBin); },
+      },
+      shouldManageClaudeHooks: () => false,
+      shouldSyncAgentIntegration: (agentId) => agentId === "gemini-cli",
+      resolveNodeBinAsync: () => {
+        const lookup = deferred();
+        lookups.push(lookup);
+        return lookup.promise;
+      },
+    });
+
+    const firstRound = runtime.syncEnabledStartupIntegrations();
+    const secondRound = runtime.syncEnabledStartupIntegrations();
+    // The newer lookup settles first, as it would when an older shell probe is slow.
+    lookups[1].resolve("/second/node");
+    await secondRound;
+    lookups[0].resolve("/first/node");
+    await firstRound;
+
+    assert.deepStrictEqual(received, ["/second/node"]);
+  });
+
+  it("startup node lookup: a cancelled round does not start the Claude watcher once its sync settles", async () => {
+    const claudeSync = deferred();
+    const lookup = deferred();
+    const { runtime, calls } = makeRuntime({
+      ctx: {
+        syncClawdHooksImpl: (options) => {
+          calls.push({ name: "claude", options });
+          return claudeSync.promise;
+        },
+      },
+      resolveNodeBinAsync: () => lookup.promise,
+    });
+
+    const pending = runtime.syncEnabledStartupIntegrations();
+    runtime.cancelStartupIntegrationSync();
+    claudeSync.resolve({ status: "ok" });
+    lookup.resolve("/shared/node");
+    await pending;
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepStrictEqual(calls.map((entry) => entry.name), ["claude", ...SYNCERS_WITHOUT_SHARED_NODE]);
+  });
+
+  it("startup node lookup: a gate that throws once the lookup has settled skips that agent and still runs the rest", async () => {
+    const warnings = [];
+    console.warn = (...args) => warnings.push(args.map((arg) => String(arg)).join(" "));
+    let lookupSettled = false;
+    const { runtime, calls } = makeRuntime({
+      shouldManageClaudeHooks: () => false,
+      shouldSyncAgentIntegration: (agentId) => {
+        if (agentId === "gemini-cli" && lookupSettled) throw new Error("prefs unreadable");
+        return true;
+      },
+      resolveNodeBinAsync: async () => {
+        lookupSettled = true;
+        return "/shared/node";
+      },
+    });
+
+    await runtime.syncEnabledStartupIntegrations();
+
+    const names = calls.map((entry) => entry.name);
+    assert.strictEqual(names.includes("gemini"), false);
+    for (const [, , callName] of SHARED_NODE_BIN_SYNCERS.slice(1)) {
+      assert.strictEqual(names.includes(callName), true, callName);
+    }
+    assert.strictEqual(names.includes("deepseek-harness"), true);
+    assert.deepStrictEqual(warnings, [
+      "Clawd: failed to check whether gemini-cli should sync at startup: prefs unreadable",
+    ]);
+  });
+
+  it("startup node lookup: a syncer that throws a non-Error warns once and the rest still run", async () => {
+    const warnings = [];
+    console.warn = (...args) => warnings.push(args.map((arg) => String(arg)).join(" "));
+    const received = [];
+    const ctx = {};
+    for (const [agentId, implKey] of SHARED_NODE_BIN_SYNCERS) {
+      ctx[implKey] = () => {
+        received.push(agentId);
+        if (agentId === "gemini-cli") throw null;
+        return { status: "ok" };
+      };
+    }
+    const { runtime } = makeRuntime({
+      ctx,
+      shouldManageClaudeHooks: () => false,
+      resolveNodeBinAsync: async () => "/shared/node",
+    });
+
+    await runtime.syncEnabledStartupIntegrations();
+
+    // The syncer's own catch reads `err.message`, so what escapes it and gets
+    // reported is the resulting TypeError, whose wording is engine-specific.
+    assert.deepStrictEqual(received, SHARED_NODE_BIN_SYNCERS.map(([agentId]) => agentId));
+    assert.strictEqual(warnings.length, 1);
+    assert.match(warnings[0], /^Clawd: failed to sync gemini-cli integration at startup:/);
+  });
+
+  it("startup node lookup: a rejected Claude sync warns instead of leaving an unhandled rejection", async () => {
+    const warnings = [];
+    console.warn = (...args) => warnings.push(args.map((arg) => String(arg)).join(" "));
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    process.once("unhandledRejection", onUnhandled);
+    try {
+      const { runtime } = makeRuntime({
+        ctx: { syncClawdHooksImpl: () => Promise.reject(new Error("claude sync failed")) },
+        shouldSyncAgentIntegration: (agentId) => agentId === "claude-code",
+      });
+
+      await runtime.syncEnabledStartupIntegrations();
+      await new Promise((resolve) => setImmediate(resolve));
+
+      assert.deepStrictEqual(unhandled, []);
+      assert.deepStrictEqual(warnings, ["Clawd: failed to finish the startup Claude hook sync: claude sync failed"]);
+    } finally {
+      process.removeListener("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("startup node lookup: a throwing watcher start after Claude's sync warns instead of leaving an unhandled rejection", async () => {
+    const warnings = [];
+    console.warn = (...args) => warnings.push(args.map((arg) => String(arg)).join(" "));
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    process.once("unhandledRejection", onUnhandled);
+    try {
+      const { runtime } = makeRuntime({
+        ctx: { syncClawdHooksImpl: () => Promise.resolve({ status: "ok" }) },
+        shouldSyncAgentIntegration: (agentId) => agentId === "claude-code",
+        startClaudeSettingsWatcher: () => { throw new Error("watcher failed"); },
+      });
+
+      await runtime.syncEnabledStartupIntegrations();
+      await new Promise((resolve) => setImmediate(resolve));
+
+      assert.deepStrictEqual(unhandled, []);
+      assert.deepStrictEqual(warnings, ["Clawd: failed to finish the startup Claude hook sync: watcher failed"]);
+    } finally {
+      process.removeListener("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("startup node lookup: the Settings sync path still passes only silent to the installer", () => {
+    const received = [];
+    withPatchedExport("../hooks/gemini-install.js", "registerGeminiHooks", (options) => {
+      received.push(options);
+      return { added: 0, updated: 0, skipped: 1 };
+    }, () => {
+      withPatchedExport("../hooks/pi-install.js", "registerPiExtension", (options) => {
+        received.push(options);
+        return { installed: true, skipped: true, updated: false };
+      }, () => {
+        const { runtime } = makeRuntime({ ctx: { syncGeminiHooksImpl: undefined, syncPiExtensionImpl: undefined } });
+        runtime.syncIntegrationForAgent("gemini-cli", { source: "settings-agent-install", automatic: false });
+        runtime.syncIntegrationForAgent("pi", {});
+      });
+    });
+
+    assert.deepStrictEqual(received, [{ silent: true }, { silent: true }]);
   });
 
   it("uses an explicit local target when CodeBuddy sync is called without saved options", () => {

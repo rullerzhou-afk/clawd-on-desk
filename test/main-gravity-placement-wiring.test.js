@@ -28,29 +28,29 @@ it("gravity: bringing the pet to the primary display drops it after centering it
   assert.match(body, /petWindowRuntime\.bringPetToPrimaryDisplay\(\);[\s\S]*_gravity\.startFall\(\);/);
 });
 
-for (const [event, handler] of [
-  ["display-removed", "handleDisplayRemoved"],
-  ["display-added", "handleDisplayAdded"],
-]) {
-  it(`gravity: ${event} suspends before reflow and resumes after size notification`, () => {
-    const start = source.indexOf(`screen.on("${event}", () => {`);
-    assert.ok(start >= 0, `missing ${event} listener`);
-    const body = source.slice(start, source.indexOf("\n  });", start));
-    assert.match(body, new RegExp(
-      String.raw`_gravity\.suspend\(\);\s*petWindowRuntime\.${handler}\(\);\s*`
-      + String.raw`settingsWindowRuntime\.notifySizeContextChanged\(\);\s*_gravity\.resumeSuspended\(\);`,
-    ));
-  });
-}
+it("gravity: display-removed suspends before reflow, then drops a placed pet or resumes", () => {
+  const start = source.indexOf('screen.on("display-removed", (_event, display) => {');
+  assert.ok(start >= 0, "missing display-removed listener");
+  const body = source.slice(start, source.indexOf("\n  });", start));
+  assert.match(body, /_gravity\.suspend\(\);\s*const placed = petWindowRuntime\.handleDisplayRemoved\(display\);\s*settingsWindowRuntime\.notifySizeContextChanged\(\);\s*if \(placed\) _gravity\.startFall\(\);\s*else _gravity\.resumeSuspended\(\);/);
+});
+
+it("gravity: display-added drops a placed pet and otherwise resumes the fall", () => {
+  const start = source.indexOf('screen.on("display-added", (_event, display) => {');
+  assert.ok(start >= 0, "missing display-added listener");
+  const body = source.slice(start, source.indexOf("\n  });", start))
+    .replace(/^\s*\/\/.*$/gm, "");
+  assert.match(body, /_gravity\.suspend\(\);\s*const placed = petWindowRuntime\.handleDisplayAdded\(display\);\s*settingsWindowRuntime\.notifySizeContextChanged\(\);\s*if \(placed\) _gravity\.startFall\(\);\s*else _gravity\.resumeSuspended\(\);/);
+});
 
 it("gravity: a separate display metrics listener suspends the fall immediately", () => {
   assert.ok(source.includes('screen.on("display-metrics-changed", () => _gravity.suspend());'));
 });
 
-it("gravity: debounced display metrics resume after size notification", () => {
+it("gravity: debounced display metrics drop a placed pet, otherwise resume after size notification", () => {
   const debounce = source.match(/displayMetricsGeometryTimer = setTimeout\(\(\) => \{([\s\S]*?)\n    \}, 400\);/);
   assert.ok(debounce, "missing debounced display metrics handler");
   assert.doesNotMatch(debounce[1], /_gravity\.suspend\s*\(/);
-  assert.match(debounce[1], /petWindowRuntime\.handleDisplayMetricsChanged\(\);/);
-  assert.match(debounce[1], /settingsWindowRuntime\.notifySizeContextChanged\(\);\s*_gravity\.resumeSuspended\(\);/);
+  assert.match(debounce[1], /const placed = petWindowRuntime\.handleDisplayMetricsChanged\(\);/);
+  assert.match(debounce[1], /settingsWindowRuntime\.notifySizeContextChanged\(\);\s*if \(placed\) _gravity\.startFall\(\);\s*else _gravity\.resumeSuspended\(\);/);
 });

@@ -188,12 +188,28 @@ function createPetGeometryMain(options = {}) {
     return computeThemeAnchorRect(theme, bounds, { box });
   }
 
+  // The attention marker follows the body (hitBoxes.default) rather than the
+  // margin box every animation shares, so it hugs the pet. Mapped from the idle
+  // frame through the same stable mapping as the HUD anchor: the current
+  // animation must never move the marker.
+  function getPetBodyRect(bounds) {
+    if (!bounds) return null;
+    const theme = getActiveTheme();
+    if (!theme) return null;
+    const bodyBox = theme.hitBoxes && theme.hitBoxes.default;
+    if (!bodyBox || ![bodyBox.x, bodyBox.y, bodyBox.w, bodyBox.h].every(Number.isFinite)) return null;
+    return computeThemeAnchorRect(theme, bounds, {
+      box: { x: bodyBox.x, y: bodyBox.y, width: bodyBox.w, height: bodyBox.h },
+    });
+  }
+
   return {
     getObjRect,
     getAssetPointerPayload,
     getHitRectScreen,
     getUpdateBubbleAnchorRect,
     getSessionHudAnchorRect,
+    getPetBodyRect,
   };
 }
 

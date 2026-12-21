@@ -112,7 +112,9 @@ describe("prefs.getDefaults", () => {
     assert.strictEqual(d.idleActivities, false);
     assert.strictEqual(d.idleActivityFrequency, "medium");
     assert.strictEqual(d.sessionHudEnabled, true);
+    assert.strictEqual(d.sessionStatusBadgeEnabled, false);
     assert.strictEqual(d.sessionHudShowStateLabels, true);
+    assert.strictEqual(d.sessionHudStateLabelStyle, "classic");
     assert.strictEqual(d.sessionHudShowElapsed, false);
     assert.strictEqual(d.sessionHudShowContextUsage, true);
     assert.strictEqual(d.sessionHudShowQuota, true);
@@ -336,7 +338,9 @@ describe("prefs.validate", () => {
       x: NaN,                // not finite
       bubbleFollowPet: true, // ok
       sessionHudEnabled: "yes",
+      sessionStatusBadgeEnabled: "yes",
       sessionHudShowStateLabels: "yes",
+      sessionHudStateLabelStyle: "unknown",
       sessionHudShowElapsed: "yes",
       sessionHudShowContextUsage: "yes",
       quotaRingDisplayMode: "available",
@@ -368,7 +372,9 @@ describe("prefs.validate", () => {
     assert.strictEqual(v.x, 0);
     assert.strictEqual(v.bubbleFollowPet, true);
     assert.strictEqual(v.sessionHudEnabled, true);
+    assert.strictEqual(v.sessionStatusBadgeEnabled, false);
     assert.strictEqual(v.sessionHudShowStateLabels, true);
+    assert.strictEqual(v.sessionHudStateLabelStyle, "classic");
     assert.strictEqual(v.sessionHudShowElapsed, false);
     assert.strictEqual(v.sessionHudShowContextUsage, true);
     assert.strictEqual(v.quotaRingDisplayMode, "used");
@@ -517,7 +523,9 @@ describe("prefs.validate", () => {
       deepSleepAnimationOnAc: true,
       bubbleFollowPet: true,
       sessionHudEnabled: false,
+      sessionStatusBadgeEnabled: true,
       sessionHudShowStateLabels: false,
+      sessionHudStateLabelStyle: "text",
       sessionHudShowElapsed: false,
       sessionHudShowContextUsage: false,
       sessionHudCleanupDetached: true,
@@ -548,7 +556,9 @@ describe("prefs.validate", () => {
     assert.strictEqual(v.deepSleepAnimationOnAc, true);
     assert.strictEqual(v.bubbleFollowPet, true);
     assert.strictEqual(v.sessionHudEnabled, false);
+    assert.strictEqual(v.sessionStatusBadgeEnabled, true);
     assert.strictEqual(v.sessionHudShowStateLabels, false);
+    assert.strictEqual(v.sessionHudStateLabelStyle, "text");
     assert.strictEqual(v.sessionHudShowElapsed, false);
     assert.strictEqual(v.sessionHudShowContextUsage, false);
     assert.strictEqual(v.sessionHudCleanupDetached, true);
@@ -2221,6 +2231,19 @@ describe("prefs.save", () => {
     });
     assert.deepStrictEqual(JSON.parse(fs.readFileSync(p, "utf8")).petAccessory, {});
     assert.deepStrictEqual(prefs.validate({ petAccessory: "wizard-hat" }).petAccessory, {});
+  });
+
+  it("round-trips only catalog outfits without overwriting tint", () => {
+    const p = makeTempPath();
+    assert.deepStrictEqual(prefs.validate({}).petOutfit, {});
+    prefs.save(p, {
+      ...prefs.getDefaults(),
+      petTint: { clawd: "gold" },
+      petOutfit: { clawd: "work", other: "work", "../unsafe": "work", foo: "none", bar: "unknown" },
+    });
+    const saved = prefs.load(p).snapshot;
+    assert.deepStrictEqual(saved.petOutfit, { clawd: "work", other: "work" });
+    assert.deepStrictEqual(saved.petTint, { clawd: "gold" });
   });
 
   it("round-trips per-theme mouth accessories and stores only catalog ids", () => {

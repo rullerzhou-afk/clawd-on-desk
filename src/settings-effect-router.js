@@ -3,6 +3,7 @@
 const {
   getPetTintIdForTheme,
   resolvePetTintPayload,
+  resolvePetOutfitPayload,
   getPetMouthAccessoryIdForTheme,
   buildPetAccessorySlotsCandidate,
 } = require("./pet-customization-catalog");
@@ -198,6 +199,9 @@ function createSettingsEffectRouter(options = {}) {
       // main to re-send the current state through low-power-visual-refresh.
       sendToRenderer("deep-sleep-animation-on-ac-change", changes.deepSleepAnimationOnAc === true);
     }
+    if ("petOutfit" in changes) {
+      sendToRenderer("pet-outfit-change", resolvePetOutfitPayload(changes.petOutfit, getActiveTheme()));
+    }
     if ("petTint" in changes) {
       const activeTheme = getActiveTheme();
       const tintId = getPetTintIdForTheme(changes.petTint, activeTheme && activeTheme._id);
@@ -381,7 +385,9 @@ function createSettingsEffectRouter(options = {}) {
     }
     if (
       "sessionHudEnabled" in changes
+      || "sessionStatusBadgeEnabled" in changes
       || "sessionHudShowStateLabels" in changes
+      || "sessionHudStateLabelStyle" in changes
       || "sessionHudShowElapsed" in changes
       || "sessionHudShowContextUsage" in changes
       || "sessionHudShowQuota" in changes
@@ -483,6 +489,9 @@ function createSettingsEffectRouter(options = {}) {
     try {
       for (const bw of BrowserWindow.getAllWindows()) {
         if (!bw.isDestroyed() && bw.webContents && !bw.webContents.isDestroyed()) {
+          // A crashed render process cannot receive the message, and Electron
+          // logs "Render frame was disposed" for the attempt.
+          if (typeof bw.webContents.isCrashed === "function" && bw.webContents.isCrashed()) continue;
           bw.webContents.send("settings-changed", {
             changes,
             snapshot: settingsController.getSnapshot(),

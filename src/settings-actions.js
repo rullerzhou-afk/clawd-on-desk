@@ -71,6 +71,7 @@ const {
 } = require("./text-scale");
 const {
   isPetTintId,
+  isPetOutfitId,
   isPetAccessoryId,
   isPetMouthAccessoryId,
 } = require("./pet-customization-catalog");
@@ -353,6 +354,14 @@ const updateRegistry = {
   lowPowerIdleMode: requireBoolean("lowPowerIdleMode"),
   deepSleepAnimationOnAc: requireBoolean("deepSleepAnimationOnAc"),
   keepAwakeWhileWorking: requireBoolean("keepAwakeWhileWorking"),
+  petOutfit(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)
+      || Object.entries(value).some(([themeId, id]) =>
+        !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(themeId) || !isPetOutfitId(id))) {
+      return { status: "error", message: "petOutfit must map safe theme ids to catalog outfit ids" };
+    }
+    return { status: "ok" };
+  },
   petTint(value) {
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       return { status: "error", message: "petTint must be a theme-to-tint object" };
@@ -450,7 +459,9 @@ const updateRegistry = {
     "bottom-right",
   ]),
   sessionHudEnabled: requireBoolean("sessionHudEnabled"),
+  sessionStatusBadgeEnabled: requireBoolean("sessionStatusBadgeEnabled"),
   sessionHudShowStateLabels: requireBoolean("sessionHudShowStateLabels"),
+  sessionHudStateLabelStyle: requireEnum("sessionHudStateLabelStyle", ["classic", "text", "dot-text"]),
   sessionHudShowElapsed: requireBoolean("sessionHudShowElapsed"),
   sessionHudShowContextUsage: requireBoolean("sessionHudShowContextUsage"),
   sessionHudHideCompletedCodexEphemeral: requireBoolean("sessionHudHideCompletedCodexEphemeral"),
@@ -1323,6 +1334,10 @@ function buildThemeScopedPrefsCommit(themeId, snapshot) {
     delete nextIdleVisual[themeId];
     nextCommit.idleVisual = nextIdleVisual;
   }
+  if (current.petOutfit && current.petOutfit[themeId] !== undefined) {
+    nextCommit.petOutfit = { ...current.petOutfit };
+    delete nextCommit.petOutfit[themeId];
+  }
   if (current.petTint && current.petTint[themeId] !== undefined) {
     const nextPetTint = { ...current.petTint };
     delete nextPetTint[themeId];
@@ -1441,6 +1456,7 @@ function applyThemeSelection(themeId, variantIdInput, overrideMap, deps) {
     && !Array.isArray(activeTheme._capabilities)
   )
     ? {
+        outfits: activeTheme._capabilities.outfits || [],
         petTint: activeTheme._capabilities.petTint === true,
         accessories: activeTheme._capabilities.accessories === true,
         mouthAccessories: activeTheme._capabilities.mouthAccessories === true,

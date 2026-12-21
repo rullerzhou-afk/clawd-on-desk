@@ -25,6 +25,7 @@ const themeConfig = readThemeConfig();
 contextBridge.exposeInMainWorld("themeConfig", themeConfig);
 
 contextBridge.exposeInMainWorld("electronAPI", {
+  isMac: process.platform === "darwin",
   // Theme config push (for hot-switch; additionalArguments won't update on reload)
   onThemeConfig: (cb) => ipcRenderer.on("theme-config", (_, cfg) => cb(cfg)),
   // PR #751 Codex review #12 (rework batch B-8, non-blocking): normalize a
@@ -36,6 +37,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   // reason to let an illegal value cross the bridge in the first place.
   onViewportOffset: (cb) => ipcRenderer.on("viewport-offset", (_, offsetY) => cb(Number.isFinite(offsetY) ? offsetY : 0)),
   onViewportOffsetX: (cb) => ipcRenderer.on("viewport-offset-x", (_, offsetX) => cb(Number.isFinite(offsetX) ? offsetX : 0)),
+  onPetOutfitChange: (cb) => ipcRenderer.on("pet-outfit-change", (_, payload) => cb(payload)),
   onPetTintChange: (cb) => ipcRenderer.on("pet-tint-change", (_, payload) => cb(payload)),
   onPetAccessoryChange: (cb) => ipcRenderer.on("pet-accessory-change", (_, payload) => cb(payload)),
   onPetAccessorySlotsChange: (cb) => ipcRenderer.on("pet-accessory-slots-change", (_, snapshot) => cb(snapshot)),
@@ -76,7 +78,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   reportSoundPlaybackError: (payload) => ipcRenderer.send("sound-playback-error", payload),
   // Render window → main (cursor polling control during reactions)
   pauseCursorPolling: () => ipcRenderer.send("pause-cursor-polling"),
-  resumeFromReaction: () => ipcRenderer.send("resume-from-reaction"),
+  resumeFromReaction: (fromDrag) => ipcRenderer.send("resume-from-reaction", { fromDrag: fromDrag === true }),
   notifyPetVisualReady: () => ipcRenderer.send("pet-visual-ready"),
   notifyPetVisualSettled: (payload) => {
     if (!payload || typeof payload !== "object") return;
@@ -96,6 +98,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   requestLowPowerVisualRefresh: (request) => ipcRenderer.send("low-power-visual-refresh", {
     state: request && typeof request.state === "string" ? request.state : null,
     file: request && typeof request.file === "string" ? request.file : null,
+  }),
+  requestReleasedPoseFallback: (file) => ipcRenderer.send("released-pose-fallback", {
+    file: typeof file === "string" ? file : null,
   }),
   reportSystemWakeStatus: (payload) => ipcRenderer.send("system-wake-status", payload),
   reportAccessoryMirror: (mirrored) => ipcRenderer.send("accessory-mirror", !!mirrored),

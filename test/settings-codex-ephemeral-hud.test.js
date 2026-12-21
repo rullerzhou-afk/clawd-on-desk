@@ -114,6 +114,10 @@ function createSessionsHarness(hudEnabled) {
     buildButton: () => new Element(),
     buildSegmentedRadio: makeControl,
     buildSettingsSelect: makeControl,
+    buildSettingRow() {
+      const element = new Element();
+      return { element, controlElement: element };
+    },
     buildNumberInputRow: () => ({ row: new Element() }),
     buildCollapsibleGroup: () => new Element(),
     buildSection(title, rows) {

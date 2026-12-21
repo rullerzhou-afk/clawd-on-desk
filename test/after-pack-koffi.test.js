@@ -7,10 +7,10 @@ const path = require("node:path");
 const test = require("node:test");
 const asar = require("@electron/asar");
 const {
-  KOFFI_2163_TRIPLETS,
   isInside,
   pruneKoffiNative,
 } = require("../scripts/after-pack-koffi");
+const { KOFFI_VERSION, KOFFI_TRIPLETS } = require("../src/koffi-package-contract");
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "clawd-koffi-prune-"));
@@ -62,10 +62,10 @@ async function makePackagedKoffi(root, targetId) {
   const unpackedKoffi = path.join(resources, "app.asar.unpacked", "node_modules", "koffi");
   const nativeRoot = path.join(unpackedKoffi, "build", "koffi");
   fs.mkdirSync(nativeRoot, { recursive: true });
-  fs.writeFileSync(path.join(unpackedKoffi, "package.json"), JSON.stringify({ version: "2.16.3" }));
+  fs.writeFileSync(path.join(unpackedKoffi, "package.json"), JSON.stringify({ version: KOFFI_VERSION }));
 
   const targetTriplet = target.koffiTriplet;
-  for (const triplet of KOFFI_2163_TRIPLETS) {
+  for (const triplet of KOFFI_TRIPLETS) {
     const tripletDir = path.join(nativeRoot, triplet);
     fs.mkdirSync(tripletDir, { recursive: true });
     fs.writeFileSync(
@@ -79,7 +79,7 @@ async function makePackagedKoffi(root, targetId) {
   }
 
   const asarSource = path.join(root, "asar-source");
-  for (const triplet of KOFFI_2163_TRIPLETS) {
+  for (const triplet of KOFFI_TRIPLETS) {
     const filename = path.join(asarSource, "node_modules", "koffi", "build", "koffi", triplet, "koffi.node");
     fs.mkdirSync(path.dirname(filename), { recursive: true });
     fs.writeFileSync(filename, "logical");
@@ -155,7 +155,7 @@ test("prune fails closed on unknown layout and wrong version", async (t) => {
   fs.mkdirSync(path.join(fixture.nativeRoot, "unexpected_triplet"));
   assert.throws(
     () => pruneKoffiNative({ appOutDir: fixture.appRoot, targetId: "windows-x64" }),
-    /Unexpected Koffi 2\.16\.3 triplet layout/,
+    (error) => error.message.includes(`Unexpected Koffi ${KOFFI_VERSION} triplet layout`),
   );
   fs.rmSync(path.join(fixture.nativeRoot, "unexpected_triplet"), { recursive: true });
   fs.writeFileSync(
@@ -177,7 +177,7 @@ test("prune validates the retained architecture before deleting foreign triplets
     () => pruneKoffiNative({ appOutDir: fixture.appRoot, targetId: "windows-x64" }),
     /wrong architecture/i,
   );
-  assert.equal(fs.readdirSync(fixture.nativeRoot).length, KOFFI_2163_TRIPLETS.length);
+  assert.equal(fs.readdirSync(fixture.nativeRoot).length, KOFFI_TRIPLETS.length);
 });
 
 test("prune manifest is never written back inside the staged app", async (t) => {

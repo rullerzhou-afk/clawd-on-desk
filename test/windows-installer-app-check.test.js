@@ -60,7 +60,8 @@ describe("Windows NSIS running app check", {
   it("issue #882: keeps the running-app flow identical to the electron-builder template", () => {
     const upstream = getMacroBody(template, "_CHECK_APP_RUNNING");
     assert.strictEqual(
-      getMacroBody(installer, "CLAWD_CHECK_APP_RUNNING"),
+      getMacroBody(installer, "CLAWD_CHECK_APP_RUNNING")
+        .replace(/^ +!insertmacro CLAWD_INSTALL_LOG "[^"\n]+"\n/gm, ""),
       upstream.replace(/!insertmacro FIND_PROCESS\b/g, "!insertmacro CLAWD_FIND_PROCESS"),
       SYNC_MESSAGE
     );

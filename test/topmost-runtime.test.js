@@ -108,7 +108,7 @@ describe("issue #1282: stand down for foreground screen capture", () => {
     const state = { fullscreen: "4242", captureOverlay: true, overlay: true, alwaysOnTop: true, autoHide: false, ...overrides };
     const timers = makeTimers();
     const windows = Object.fromEntries(
-      ["pet", "hit", "permission", "update", "hud", "quota"].map((name) => [name, new FakeWindow()])
+      ["pet", "hit", "permission", "update", "hud", "quota", "badge"].map((name) => [name, new FakeWindow()])
     );
     const focusable = [];
     const hidden = [];
@@ -124,6 +124,7 @@ describe("issue #1282: stand down for foreground screen capture", () => {
       getUpdateBubbleWindow: () => windows.update,
       getSessionHudWindow: () => windows.hud,
       getQuotaRingWindow: () => windows.quota,
+      getSessionStatusBadgeWindow: () => windows.badge,
       isForegroundFullscreen: () => state.fullscreen,
       getForegroundFullscreenObservation: () => ({ captureOverlay: state.captureOverlay }),
       getFullscreenOverlay: () => state.overlay,
@@ -154,7 +155,7 @@ describe("issue #1282: stand down for foreground screen capture", () => {
     fixture.runtime.startFocusablePoll();
     fixture.watchdogTick();
 
-    for (const name of ["pet", "hit", "update", "hud", "quota"]) {
+    for (const name of ["pet", "hit", "update", "hud", "quota", "badge"]) {
       assert.deepStrictEqual(fixture.windows[name].calls, [["setSkipTaskbar", true]], name);
     }
     assert.deepStrictEqual(fixture.windows.permission.calls, [
@@ -596,6 +597,7 @@ describe("topmost runtime Windows recovery", () => {
     const updateBubble = new FakeWindow();
     const sessionHud = new FakeWindow();
     const quotaRing = new FakeWindow();
+    const statusBadge = new FakeWindow();
     const contextMenuOwner = new FakeWindow();
     const kept = [];
     const runtime = createTopmostRuntime({
@@ -609,6 +611,7 @@ describe("topmost runtime Windows recovery", () => {
       getUpdateBubbleWindow: () => updateBubble,
       getSessionHudWindow: () => sessionHud,
       getQuotaRingWindow: () => quotaRing,
+      getSessionStatusBadgeWindow: () => statusBadge,
       getContextMenuOwner: () => contextMenuOwner,
       keepOutOfTaskbar: (window) => kept.push(window),
       setInterval: timers.setInterval,
@@ -622,12 +625,12 @@ describe("topmost runtime Windows recovery", () => {
     assert.strictEqual(timers.intervals[0].ms, createTopmostRuntime.TOPMOST_WATCHDOG_MS);
     timers.intervals[0].fn();
 
-    for (const window of [win, hitWin, permissionBubble, updateBubble, sessionHud, quotaRing]) {
+    for (const window of [win, hitWin, permissionBubble, updateBubble, sessionHud, quotaRing, statusBadge]) {
       assert.deepStrictEqual(window.calls, [["setAlwaysOnTop", true, createTopmostRuntime.WIN_TOPMOST_LEVEL]]);
     }
     assert.deepStrictEqual(hiddenPermissionBubble.calls, []);
     assert.deepStrictEqual(contextMenuOwner.calls, []);
-    assert.deepStrictEqual(kept, [win, hitWin, permissionBubble, updateBubble, sessionHud, quotaRing, contextMenuOwner]);
+    assert.deepStrictEqual(kept, [win, hitWin, permissionBubble, updateBubble, sessionHud, quotaRing, statusBadge, contextMenuOwner]);
 
     runtime.stopTopmostWatchdog();
     assert.strictEqual(timers.intervals[0].cleared, true);
@@ -1140,6 +1143,7 @@ describe("topmost runtime macOS visibility", () => {
     const updateBubble = new FakeWindow();
     const sessionHud = new FakeWindow();
     const quotaRing = new FakeWindow();
+    const statusBadge = new FakeWindow();
     const contextMenuOwner = new FakeWindow();
     const stationaryCalls = [];
     const runtime = createTopmostRuntime({
@@ -1150,6 +1154,7 @@ describe("topmost runtime macOS visibility", () => {
       getUpdateBubbleWindow: () => updateBubble,
       getSessionHudWindow: () => sessionHud,
       getQuotaRingWindow: () => quotaRing,
+      getSessionStatusBadgeWindow: () => statusBadge,
       getContextMenuOwner: () => contextMenuOwner,
       getShowDock: () => false,
       applyStationaryCollectionBehavior: (window) => {
@@ -1160,7 +1165,7 @@ describe("topmost runtime macOS visibility", () => {
 
     runtime.reapplyMacVisibility();
 
-    for (const window of [win, hitWin, permissionBubble, updateBubble, sessionHud, quotaRing, contextMenuOwner]) {
+    for (const window of [win, hitWin, permissionBubble, updateBubble, sessionHud, quotaRing, statusBadge, contextMenuOwner]) {
       assert.deepStrictEqual(window.calls, [
         ["setAlwaysOnTop", true, createTopmostRuntime.MAC_TOPMOST_LEVEL],
         ["setVisibleOnAllWorkspaces", true, {
@@ -1169,7 +1174,7 @@ describe("topmost runtime macOS visibility", () => {
         }],
       ]);
     }
-    assert.strictEqual(stationaryCalls.length, 14);
+    assert.strictEqual(stationaryCalls.length, 16);
   });
 
   it("reasserts only presentation-visible permission windows", () => {

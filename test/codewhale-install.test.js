@@ -336,4 +336,141 @@ describe("CodeWhale hook installer", () => {
     assert.match(after, /^\s*enabled\s*=\s*true$/m);
     assert.strictEqual(after.includes('trust_level = "trusted"'), true);
   });
+
+  describe("startup node lookup", () => {
+    const WHERE_NODE = "C:\\Program Files\\nodejs\\node.exe";
+
+    // Windows fixture whose only Node hit is the where.exe output: the fake
+    // execPath is not node.exe and no other path passes the access check.
+    function windowsLookup() {
+      const lookups = { count: 0, fail: false };
+      return {
+        lookups,
+        options: {
+          platform: "win32",
+          execPath: "C:\\apps\\Clawd on Desk.exe",
+          env: { SystemRoot: "C:\\Windows" },
+          accessSync: (candidate) => {
+            if (candidate === WHERE_NODE) return;
+            throw new Error("not found");
+          },
+          execFileSync: () => {
+            lookups.count += 1;
+            if (lookups.fail) throw new Error("where.exe unavailable");
+            return `${WHERE_NODE}\r\n`;
+          },
+        },
+      };
+    }
+
+    function managedCommands(configPath) {
+      return (read(configPath).match(/command = '''(.*)'''/g) || []).map((line) => line.slice("command = '''".length, -3));
+    }
+
+    it("startup node lookup: a fresh config resolves the Node path once for all seven commands", () => {
+      const configPath = makeTempConfig();
+      const { lookups, options } = windowsLookup();
+
+      const result = registerCodewhaleHooks({
+        silent: true,
+        configPath,
+        hookScriptPath: "/new/clawd/hooks/codewhale-hook.js",
+        ...options,
+      });
+
+      const commands = managedCommands(configPath);
+      assert.strictEqual(lookups.count, 1);
+      assert.strictEqual(result.added, HOOK_ENTRIES.length);
+      assert.strictEqual(commands.length, HOOK_ENTRIES.length);
+      assert.strictEqual(new Set(commands.map((command) => command.split(" ")[0])).size, 1);
+      assert.ok(commands.every((command) => command.startsWith('"C:/Program Files/nodejs/node.exe" ')));
+    });
+
+    it("startup node lookup: an existing config also resolves the Node path once", () => {
+      const configPath = makeTempConfig();
+      fs.writeFileSync(configPath, `[hooks]\nenabled = true\n${legacyManagedBlock("session_end")}\n`, "utf8");
+      const { lookups, options } = windowsLookup();
+
+      const result = registerCodewhaleHooks({
+        silent: true,
+        configPath,
+        hookScriptPath: "/new/clawd/hooks/codewhale-hook.js",
+        ...options,
+      });
+
+      const commands = managedCommands(configPath);
+      assert.strictEqual(lookups.count, 1);
+      assert.strictEqual(result.removed, 1);
+      assert.strictEqual(commands.length, HOOK_ENTRIES.length);
+      assert.strictEqual(new Set(commands.map((command) => command.split(" ")[0])).size, 1);
+      assert.ok(commands.every((command) => command.startsWith('"C:/Program Files/nodejs/node.exe" ')));
+    });
+
+    it("startup node lookup: a shared nodeBin skips the lookup entirely", () => {
+      const configPath = makeTempConfig();
+      const { lookups, options } = windowsLookup();
+
+      const result = registerCodewhaleHooks({
+        silent: true,
+        configPath,
+        hookScriptPath: "/new/clawd/hooks/codewhale-hook.js",
+        ...options,
+        nodeBin: "/shared/node",
+      });
+
+      assert.strictEqual(lookups.count, 0);
+      assert.strictEqual(result.added, HOOK_ENTRIES.length);
+      assert.ok(managedCommands(configPath).every((command) => command.startsWith('"/shared/node" ')));
+    });
+
+    it("startup node lookup: a failed lookup keeps the existing Node path and otherwise falls back to bare node", () => {
+      const existingPath = makeTempConfig();
+      fs.writeFileSync(
+        existingPath,
+        `[hooks]\nenabled = true\n${legacyManagedBlock("session_end").replace('"node"', '"/old/node"')}\n`,
+        "utf8"
+      );
+      const freshPath = makeTempConfig();
+      const { lookups, options } = windowsLookup();
+      lookups.fail = true;
+
+      registerCodewhaleHooks({
+        silent: true,
+        configPath: existingPath,
+        hookScriptPath: "/new/clawd/hooks/codewhale-hook.js",
+        ...options,
+      });
+      registerCodewhaleHooks({
+        silent: true,
+        configPath: freshPath,
+        hookScriptPath: "/new/clawd/hooks/codewhale-hook.js",
+        ...options,
+      });
+
+      assert.strictEqual(lookups.count, 2, "one lookup per registration");
+      assert.ok(managedCommands(existingPath).every((command) => command.startsWith('"/old/node" ')));
+      assert.ok(managedCommands(freshPath).every((command) => command.startsWith('"node" ')));
+    });
+
+    it("startup node lookup: a second registration leaves the config unchanged", () => {
+      const configPath = makeTempConfig();
+      const { options } = windowsLookup();
+      const registerOptions = {
+        silent: true,
+        configPath,
+        hookScriptPath: "/new/clawd/hooks/codewhale-hook.js",
+        ...options,
+      };
+      registerCodewhaleHooks(registerOptions);
+      const before = read(configPath);
+
+      const second = registerCodewhaleHooks(registerOptions);
+
+      assert.deepStrictEqual(
+        { added: second.added, removed: second.removed, updated: second.updated },
+        { added: 0, removed: 0, updated: false }
+      );
+      assert.strictEqual(read(configPath), before);
+    });
+  });
 });

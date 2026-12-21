@@ -3,6 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { getReleaseTarget, resolveRuntimeTarget } = require("./native-package-target");
+const { KOFFI_VERSION } = require("./koffi-package-contract");
 const {
   WM_MOUSEACTIVATE,
   MA_NOACTIVATE,
@@ -651,7 +652,7 @@ async function runPackageKoffiSmoke({ targetId, resourcesPath, BrowserWindow, us
     throw new Error(`Koffi addon path does not match ${target.koffiTriplet}: ${physicalPath}`);
   }
   const version = require("koffi/package.json").version;
-  if (version !== "2.16.3") throw new Error(`Unexpected packaged Koffi version: ${version}`);
+  if (version !== KOFFI_VERSION) throw new Error(`Unexpected packaged Koffi version: ${version}`);
 
   const nativeCall = callStableNativeFunction(koffi, target.runtimePlatform);
   if (nativeCall.value !== process.pid) {

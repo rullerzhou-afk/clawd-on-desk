@@ -538,3 +538,46 @@ describe("meeting mode menu items (#1382)", () => {
     assert.strictEqual(item.enabled, false);
   });
 });
+
+describe("manual pet animation recovery (#1461)", () => {
+  for (const clickFirst of [true, false]) {
+    it("waits for the owner to hide when the click arrives " + (clickFirst ? "before" : "after") + " popup close", () => {
+      const initMenu = loadMenuWithElectron(fakeElectron(), null, "darwin");
+      const events = [];
+      const ctx = buildBaseCtx({
+        lang: "zh",
+        win: { isDestroyed: () => false, showInactive() {} },
+        contextMenuOwner: {
+          isDestroyed: () => false, setBounds() {}, show() {}, focus() {},
+          hide() { events.push("hide"); },
+        },
+        recoverPetAnimation() {
+          events.push(ctx.menuOpen ? "too-early" : "recover");
+          return true;
+        },
+      });
+      const menu = initMenu(ctx);
+      menu.buildContextMenu();
+      const action = ctx.contextMenu.template.find(item => item.label === "恢复动画流畅度");
+      assert.ok(action.enabled);
+      menu.popupMenuAt({ popup({ callback }) {
+        if (clickFirst) action.click();
+        callback();
+        if (!clickFirst) action.click();
+      } });
+      assert.deepStrictEqual(events, ["hide", "recover"]);
+      menu.popupMenuAt({ popup({ callback }) { callback(); } });
+      assert.deepStrictEqual(events, ["hide", "recover", "hide"]);
+    });
+  }
+
+  it("only offers the action on Mac and disables it during mini transitions", () => {
+    for (const platform of ["darwin", "win32", "linux"]) {
+      const ctx = buildBaseCtx({ getMiniTransitioning: () => true, recoverPetAnimation() {} });
+      loadMenuWithElectron(fakeElectron(), null, platform)(ctx).buildContextMenu();
+      const action = ctx.contextMenu.template.find(item => item.label === "Restore Smooth Animation");
+      if (platform === "darwin") assert.strictEqual(action.enabled, false);
+      else assert.strictEqual(action, undefined);
+    }
+  });
+});

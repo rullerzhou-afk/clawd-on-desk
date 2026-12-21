@@ -237,7 +237,7 @@ function mergeSessionFocusEntry(session, fallback, id) {
     entry.codexClientEphemeral = session.codexClientEphemeral;
   }
   if (session && entry.codexClientEphemeral === true) {
-    for (const field of ["sourcePid", "agentPid", "pidChain", "agentId", "codexOriginator", "host", "wslDistro", "platform", "orcaPaneKey", "herdrPaneId", "herdrSocket"]) {
+    for (const field of ["sourcePid", "agentPid", "pidChain", "agentId", "codexOriginator", "host", "wslDistro", "platform", "orcaPaneKey", "herdrPaneId", "herdrSocket", "cmuxTerminalId", "cmuxSocket"]) {
       entry[field] = session[field];
     }
   }

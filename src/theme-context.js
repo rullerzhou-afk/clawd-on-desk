@@ -94,6 +94,11 @@ function createThemeContext(theme, options = {}) {
         right: theme.reactions.drag.fileRight || null,
       } : null,
       idleFollowSvg: theme.states.idle[0],
+      idleFallbackSvg: Array.isArray(theme.idleAnimations)
+        ? theme.idleAnimations.find(item =>
+          typeof item?.file === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,250}\.svg$/i.test(item.file)
+          && item.file !== theme.states.idle[0])?.file || null
+        : null,
       // Free roam: true when the theme binds a dedicated roam visual. The
       // visual resolver injects exactly states.roam = [idle[0]] as a synthetic
       // fallback, so only that precise shape (single entry, same file as
