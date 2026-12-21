@@ -2063,27 +2063,35 @@ describe("Codex official hook turn tracking", () => {
 // #1250: extra Claude config folders (CLAUDE_CONFIG_DIR profiles) get the same
 // hook set as the primary folder, through the same queue, with per-folder
 // verify. Real installer against temp folders; env is isolated so the host's
-// own CLAUDE_CONFIG_DIR / node discovery never leaks in.
+// own CLAUDE_CONFIG_DIR / node discovery never leaks in. The Claude version
+// and Node path are pinned too, so the written hook form no longer depends on
+// whichever Claude Code is installed on the test host: Windows always exercises
+// exec form, POSIX the legacy command form.
 function withIsolatedClaudeProfileRegister(run) {
   const { registerHooksAsync } = require("../hooks/install.js");
   return withPatchedInstallModule({
-    registerHooksAsync: (options) => registerHooksAsync({ ...options, env: {} }),
+    registerHooksAsync: (options) => registerHooksAsync({
+      ...options,
+      env: {},
+      claudeVersionInfo: { version: "2.1.235", source: "test", status: "known" },
+      nodeBin: process.execPath,
+    }),
   }, run);
 }
 
 function clawdHookCommandCount(settingsPath) {
   const fs = require("node:fs");
+  const { claudeHookHasMarker } = require("../hooks/json-utils");
   if (!fs.existsSync(settingsPath)) return 0;
   const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
   let count = 0;
   for (const entries of Object.values(settings.hooks || {})) {
     if (!Array.isArray(entries)) continue;
     for (const entry of entries) {
+      if (!entry || typeof entry !== "object") continue;
       for (const hook of Array.isArray(entry.hooks) ? entry.hooks : [entry]) {
         if (!hook) continue;
-        // Windows writes the exec form (command + args) once Claude Code 2.1.160+ is detected.
-        const parts = [hook.command, ...(Array.isArray(hook.args) ? hook.args : [])];
-        if (parts.some((part) => typeof part === "string" && part.includes("clawd-hook.js"))) count++;
+        if (claudeHookHasMarker(hook, "clawd-hook.js")) count++;
       }
     }
   }
@@ -2431,5 +2439,47 @@ describe("server Claude hooks across extra config folders", () => {
       }
     }));
   }
+
+  it("PR #1513 follow-up: counts Clawd hooks in legacy and exec forms while skipping malformed entries", () => {
+    const fs = require("node:fs");
+    const os = require("node:os");
+    const path = require("node:path");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-hook-count-"));
+    const settingsPath = path.join(root, "settings.json");
+    try {
+      fs.writeFileSync(settingsPath, JSON.stringify({
+        hooks: {
+          Stop: [
+            { matcher: "", hooks: [{ type: "command", command: 'node "/x/hooks/clawd-hook.js" Stop' }] },
+            {
+              matcher: "",
+              hooks: [{
+                type: "command",
+                command: "C:\\nodejs\\node.exe",
+                args: ["C:\\clawd\\hooks\\clawd-hook.js", "Stop"],
+              }],
+            },
+            { matcher: "", hooks: [{ type: "command", command: 'node "/x/hooks/third-party.js" Stop' }] },
+            {
+              matcher: "",
+              hooks: [{
+                type: "command",
+                command: "C:\\nodejs\\node.exe",
+                args: ["C:\\clawd\\hooks\\third-party.js", "clawd-hook.js"],
+              }],
+            },
+            null,
+            "not-an-entry",
+            { matcher: "", hooks: [null, { type: "command", command: "node auto-start.js" }] },
+          ],
+          // Non-array event values must be skipped rather than throw.
+          SessionStart: { hooks: [{ type: "command", command: 'node "/x/hooks/clawd-hook.js"' }] },
+        },
+      }));
+      assert.strictEqual(clawdHookCommandCount(settingsPath), 2);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 
 });
