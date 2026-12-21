@@ -1696,8 +1696,13 @@ function refreshAccessorySlotLayout(slotName) {
     // A pending <object> must remain mounted for Chromium to load its nested
     // document. It is already visibility:hidden, so there is no pre-layout
     // flash. Failed/timed-out assets are settled and stay fully hidden.
-    if (context.slot.assetSettled) hideAccessory(slotName, { syncFront: false });
-    else syncAccessorySmilDriver(context.slot);
+    if (context.slot.assetSettled) {
+      hideAccessory(slotName, { syncFront: false });
+    } else {
+      // The follow driver was cleared above; keep a still-running clock driven
+      // while the replacement asset loads.
+      syncAccessorySmilDriver(context.slot);
+    }
     return;
   }
 

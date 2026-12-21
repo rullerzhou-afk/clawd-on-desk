@@ -6182,6 +6182,44 @@ describe("renderer pet accessory wardrobe", () => {
       assert.deepStrictEqual(h.root.setTimeCalls, [1 / 12]);
     });
 
+    it("keeps the smoke clock driven after switching from follow to a static pose", () => {
+      const follow = {
+        staticFrame: { cx: 50, baseY: 40, width: 20 },
+        followTarget: { id: "anchor", frame: { cx: 8, baseY: 6, width: 4 } },
+      };
+      const config = dualSlotConfig({
+        eyeTrackingStates: ["idle"],
+        rendering: {
+          objectChannelFiles: ["first.svg", "static.svg"],
+          discreteSampling: { "first.svg": 24, "static.svg": 24 },
+        },
+      });
+      config.accessorySlots.mouth.attachments.files = {
+        "first.svg": follow,
+        "static.svg": { staticFrame: { cx: 50, baseY: 40, width: 20 } },
+      };
+      const h = createRendererHarness({ initialObjectData: "", themeConfig: config, isMac: true });
+      const slot = h.api.accessorySlots.mouth;
+      function commit(file, state, pending) {
+        const next = pending || (h.api.swapToFile(file, state), h.api.pendingNext);
+        next.contentWindow.CSSAnimation = FakeCSSAnimation;
+        const attached = attachFakeSvgDocument(next, { animations: [] });
+        attached.elements.set("anchor", { getCTM: () => ({ a: 2, b: 0, c: 0, d: 2, e: 10, f: 12 }) });
+        next.listeners.get("load")();
+      }
+      commit("first.svg", "idle", h.api.pendingNext);
+      attachFakeSvgDocument(h.mouthAccessory, { withSmil: true });
+      h.accessory.onload();
+      h.mouthAccessory.onload();
+      assert.strictEqual(typeof slot.smilTick, "function");
+      assert.strictEqual(slot.smilTimer, null, "follow frames drive the clock");
+      commit("static.svg", "working");
+      assert.strictEqual(typeof slot.smilTick, "function", "the clock keeps running");
+      assert.notStrictEqual(slot.smilTimer, null, "a static pose gets its own clock");
+      commit("first.svg", "idle");
+      assert.strictEqual(slot.smilTimer, null, "follow frames drive the clock again");
+    });
+
     it("hands the shared smoke clock over between a sampled typing pose and eye tracking", () => {
       const follow = {
         staticFrame: { cx: 50, baseY: 40, width: 20 },
