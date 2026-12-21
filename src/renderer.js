@@ -108,6 +108,7 @@ function createAccessorySlotRuntime(element, layer) {
     raf: null,
     followTimer: null,
     smilTimer: null,
+    smilTick: null,
     lastLayout: null,
     followKey: null,
     pausedRoot: null,
@@ -299,9 +300,23 @@ function setSvgRootLowPowerPaused(root, paused) {
 }
 
 function stopAccessorySmilClock(slot) {
-  if (slot.smilTimer == null) return;
-  clearInterval(slot.smilTimer);
+  slot.smilTick = null;
+  if (slot.smilTimer != null) clearInterval(slot.smilTimer);
   slot.smilTimer = null;
+}
+
+// #1461: standalone SMIL updates between follow frames can interrupt
+// JS animation tracking on macOS. Reuse the slot's existing
+// frames when fast enough. Static and slow poses still need their own clock.
+function syncAccessorySmilDriver(slot) {
+  if (!slot.smilTick) return;
+  const rate = _discreteSampling.get(currentDisplayedSvg);
+  if (window.electronAPI?.isMac === true && slot.followKey && (rate == null || rate >= 2 * ACCESSORY_SMIL_RATE)) {
+    if (slot.smilTimer != null) clearInterval(slot.smilTimer);
+    slot.smilTimer = null;
+  } else if (slot.smilTimer == null) {
+    slot.smilTimer = setInterval(slot.smilTick, 1000 / ACCESSORY_SMIL_RATE);
+  }
 }
 
 function startAccessorySmilClock(slot, root) {
@@ -313,13 +328,21 @@ function startAccessorySmilClock(slot, root) {
     // the document ages. A fresh anchor also excludes time spent hidden.
     const anchorTime = root.getCurrentTime();
     const anchorNow = performance.now();
-    slot.smilTimer = setInterval(() => {
+    let lastStep = 0;
+    const tick = (now) => {
+      if (slot.smilTick !== tick) return;
+      const elapsed = (now ?? performance.now()) - anchorNow;
+      const step = Math.floor(elapsed * ACCESSORY_SMIL_RATE / 1000);
+      if (slot.smilTimer == null && step <= lastStep) return;
+      lastStep = step;
       try {
-        root.setCurrentTime(anchorTime + (performance.now() - anchorNow) / 1000);
+        root.setCurrentTime(anchorTime + elapsed / 1000);
       } catch {
         stopAccessorySmilClock(slot);
       }
-    }, 1000 / ACCESSORY_SMIL_RATE);
+    };
+    slot.smilTick = tick;
+    syncAccessorySmilDriver(slot);
   } catch {
     stopAccessorySmilClock(slot);
   }
@@ -990,6 +1013,7 @@ function cancelAccessoryFollow(slotName) {
     slot.followTimer = null;
   }
   slot.followKey = null;
+  syncAccessorySmilDriver(slot);
 }
 
 // Per-file layer order: a descriptor may ask for its slot layer to paint
@@ -1330,6 +1354,12 @@ function getSampledMediaDelayMs(media) {
   }
 }
 
+function canIgnoreUntargetedEyeMove() {
+  return _accessorySlots.mouth.smilTick != null && _accessorySlots.mouth.smilTimer == null
+    && !tracksEyesForFile(currentDisplayedState, currentDisplayedSvg)
+    && !_useLayeredTracking && !getJugglingFrontMedia();
+}
+
 function accessoryFollowTick(slotName, expectedKey) {
   const slot = getAccessorySlot(slotName);
   if (!slot) return;
@@ -1356,6 +1386,7 @@ function accessoryFollowTick(slotName, expectedKey) {
     return;
   }
   applyAccessoryLayout(context, layout);
+  if (slot.smilTimer == null && slot.smilTick) slot.smilTick(document.timeline?.currentTime);
   const delayMs = getSampledMediaDelayMs(context.media);
   if (delayMs != null) {
     slot.followTimer = setTimeout(() => {
@@ -1374,6 +1405,7 @@ function startAccessoryFollow(context) {
   const key = `${context.file}|${slot.payload.id}|${follow.id}`;
   cancelAccessoryFollow(slotName);
   slot.followKey = key;
+  syncAccessorySmilDriver(slot);
   slot.raf = requestAnimationFrame(() => accessoryFollowTick(slotName, key));
 }
 
@@ -3471,6 +3503,7 @@ function applyEyeMove(dx, dy) {
       shadowTarget.setAttribute("transform", `translate(${shiftX}, 0) scale(${scaleX}, 1)`);
     }
   }
+  if (!eyeTarget && !bodyTarget && !shadowTarget && canIgnoreUntargetedEyeMove()) return;
   for (const slotName of ACCESSORY_SLOT_NAMES) {
     const slot = getAccessorySlot(slotName);
     if (slot.followTimer == null) continue;

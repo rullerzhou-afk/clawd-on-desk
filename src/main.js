@@ -2021,7 +2021,7 @@ function syncHitStateAfterLoad() {
   });
 }
 
-function syncRendererStateAfterLoad({ includeStartupRecovery = true } = {}) {
+function syncRendererStateAfterLoad({ includeStartupRecovery = true, restoreVisualOnly = false } = {}) {
   syncSoundPreloads();
   const activeTheme = getActiveTheme();
   const tintId = getPetTintIdForTheme(petTint, activeTheme && activeTheme._id);
@@ -2038,6 +2038,15 @@ function syncRendererStateAfterLoad({ includeStartupRecovery = true } = {}) {
     // startup recovery) drops it. Re-send the current seam clip so a
     // contained mini stays clipped instead of bleeding onto the neighbour.
     _mini.syncContainedClip();
+  }
+  if (restoreVisualOnly) {
+    // #1461: state may have advanced during navigation. Repaint the current
+    // selection without re-entering applyState (sounds, timers, hit reactions).
+    if (doNotDisturb) sendToRenderer("dnd-change", true);
+    sendToRenderer("roam-heading", roamHeadingLeft);
+    requestDisplayedVisual(_state.getCurrentState(), _state.getCurrentSvg());
+    setForceEyeResend(true);
+    return;
   }
   if (doNotDisturb) {
     sendToRenderer("dnd-change", true);
@@ -2268,6 +2277,33 @@ const themeFadeSequencer = createThemeFadeSequencer({
   fadeInMs: THEME_SWITCH_FADE_IN_MS,
   fallbackMs: THEME_SWITCH_FADE_FALLBACK_MS,
 });
+
+// Keep the load intent until the document finishes, even if the opacity
+// fallback fires first. A late manual reload must not run startup recovery.
+let animationRecoveryPending = false;
+
+function recoverPetAnimation() {
+  if (!isMac || themeFadeSequencer.isActive()) return;
+  const canReload = () => !isQuitting && !menuOpen && !themeRuntime.isReloadInProgress()
+    && !_state.isSettingsPreviewVisual() && petWindowRuntime.canRecoverPetAnimation();
+  const retryLater = () => {
+    if (isQuitting || !win || win.isDestroyed() || petWindowRuntime.isPetEffectivelyHidden()) return;
+    void electronDialog.showMessageBox(win, {
+      type: "warning", message: t("recoverPetAnimationRetry"), buttons: [t("dismiss")],
+    }).catch(() => {});
+  };
+  if (!canReload()) return retryLater();
+  themeFadeSequencer.run({
+    reloadRenderOnly(renderWin) {
+      // A drag or transition can start during the fade-out.
+      if (!canReload() || !petWindowRuntime.reloadWindowWebContents(renderWin)) return false;
+      animationRecoveryPending = true;
+      resetDisplayedVisualProjection("manual-animation-recovery", { preserveCommitted: true });
+      return true;
+    },
+    onFallback: retryLater,
+  });
+}
 
 function setForceEyeResend(value) {
   forceEyeResend = !!value;
@@ -5199,6 +5235,7 @@ const _menuCtx = {
   },
   get tray() { return tray; },
   set tray(v) { tray = v; },
+  recoverPetAnimation,
   get contextMenuOwner() { return contextMenuOwner; },
   set contextMenuOwner(v) { contextMenuOwner = v; },
   get contextMenu() { return contextMenu; },
@@ -6224,12 +6261,15 @@ function createWindow() {
   win.webContents.on("did-finish-load", () => {
     deliverRendererThemeConfig();
     petWindowRuntime.resendViewportOffsets();
+    const restoreVisualOnly = animationRecoveryPending;
+    animationRecoveryPending = false;
     if (themeRuntime.isReloadInProgress()) return;
-    syncRendererStateAfterLoad();
+    syncRendererStateAfterLoad({ restoreVisualOnly });
   });
 
   // ── Crash recovery: renderer process can die from <object> churn ──
   win.webContents.on("render-process-gone", (_event, details) => {
+    animationRecoveryPending = false;
     safeConsoleError("Renderer crashed:", details.reason);
     setLowPowerIdlePaused(false);
     petWindowRuntime.setDragLocked(false);
