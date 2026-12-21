@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const { claudeHookHasMarker } = require("../hooks/json-utils");
 
 const HOOKS = path.join(__dirname, "..", "hooks");
 const ALL_FILES = fs.readdirSync(HOOKS).filter((name) => name.endsWith(".js"));
@@ -156,7 +157,7 @@ describe("Claude installer CLI dependency preflight", () => {
       const result = f.run(args);
       assert.equal(result.status, 0, result.stderr);
       const settings = f.read();
-      assert.ok(settings.hooks.UserPromptSubmit.some((e) => e.hooks.some((h) => h.command.includes("clawd-hook.js"))));
+      assert.ok(settings.hooks.UserPromptSubmit.some((e) => e.hooks.some((h) => claudeHookHasMarker(h, "clawd-hook.js"))));
       if (args.length) {
         assert.ok(settings.statusLine.command.includes("claude-statusline.js"));
         assert.ok(fs.existsSync(path.join(f.hooks, "claude-statusline.js")));
