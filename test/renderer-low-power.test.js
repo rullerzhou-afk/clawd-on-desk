@@ -343,6 +343,7 @@ function createRendererHarness(options = {}) {
   const electronAPI = new Proxy({}, {
     get(_target, prop) {
       const name = String(prop);
+      if (name === "isMac") return options.isMac === true;
       if (name.startsWith("on")) {
         return (callback) => { electronHandlers[name] = callback; };
       }
@@ -6105,6 +6106,406 @@ describe("renderer pet accessory wardrobe", () => {
       for (const timer of harness.activeTimers().filter((entry) => entry.interval)) timer.callback();
     }
 
+    class FakeCSSAnimation {
+      constructor() {
+        this.playState = "running";
+        this.playbackRate = 1;
+        this.startTime = 0;
+        this.currentTime = 0;
+        this.effect = {
+          getComputedTiming: () => ({ duration: 12000, iterations: Infinity }),
+          updateTiming() {},
+        };
+      }
+    }
+
+    function followingSmoke({ isMac = true, rate = 24, sampled = false, hat = false, eyes = true, withEyes = false } = {}) {
+      const config = dualSlotConfig({
+        eyeTrackingStates: eyes ? ["idle"] : [],
+        rendering: { objectChannelFiles: ["first.svg"], discreteSampling: { "first.svg": rate } },
+      });
+      config.accessorySlots.mouth.attachments.files["first.svg"] = {
+        staticFrame: { cx: 50, baseY: 40, width: 20 },
+        followTarget: { id: "anchor", frame: { cx: 8, baseY: 6, width: 4 } },
+      };
+      if (hat) {
+        config.accessorySlots.head.attachments.files["first.svg"] =
+          config.accessorySlots.mouth.attachments.files["first.svg"];
+      }
+      const h = createRendererHarness({ initialObjectData: "", themeConfig: config, isMac });
+      const pet = h.api.pendingNext;
+      pet.contentWindow.CSSAnimation = FakeCSSAnimation;
+      const animation = new FakeCSSAnimation();
+      const { elements } = attachFakeSvgDocument(pet, { withEyes, animations: sampled ? [animation] : [] });
+      const anchor = { getCTM: () => ({ a: 2, b: 0, c: 0, d: 2, e: 10, f: 12 }) };
+      elements.set("anchor", anchor);
+      const { root } = attachFakeSvgDocument(h.mouthAccessory, { withSmil: true });
+      pet.listeners.get("load")();
+      h.accessory.onload();
+      h.mouthAccessory.onload();
+      const slot = h.api.accessorySlots.mouth;
+      function frame(ms) {
+        h.advanceTime(ms);
+        assert.ok(slot.raf && !slot.raf.cleared);
+        slot.raf.cleared = true;
+        animation.currentTime += ms;
+        slot.raf.callback(h.context.performance.now());
+      }
+      return { ...h, slot, root, frame, elements, anchor };
+    }
+
+    it("shares the macOS follow frames without adding a timer or a second frame request", () => {
+      for (const hz of [24, 50, 60, 120, 144]) {
+        const h = followingSmoke();
+        for (let i = 0; i < hz; i++) {
+          h.frame(1000 / hz);
+          assert.strictEqual(h.activeTimers().filter(t => t.raf || t.interval).length, 1);
+        }
+        h.frame(1); // allow for rounding at the one-second boundary
+        assert.strictEqual(h.root.setTimeCalls.length, 12);
+        h.frame(2000);
+        assert.strictEqual(h.root.setTimeCalls.length, 13, "skip missed steps");
+        assert.ok(Math.abs(h.root.setTimeCalls.at(-1) - 3) < 1e-8);
+      }
+    });
+
+    it("restarts follow without creating a throwaway SMIL timer", () => {
+      const h = followingSmoke();
+      assert.strictEqual(h.slot.smilTimer, null);
+      assert.strictEqual(typeof h.slot.smilTick, "function");
+      const intervalsCreated = h.timers.filter((timer) => timer.interval).length;
+      h.api.refreshAccessoryLayout("mouth");
+      assert.strictEqual(h.timers.filter((timer) => timer.interval).length, intervalsCreated);
+      assert.strictEqual(h.slot.smilTimer, null);
+      assert.ok(h.slot.raf && !h.slot.raf.cleared);
+      h.frame(100);
+      assert.deepStrictEqual(h.root.setTimeCalls, [1 / 12]);
+    });
+
+    it("keeps the smoke clock driven after switching from follow to a static pose", () => {
+      const follow = {
+        staticFrame: { cx: 50, baseY: 40, width: 20 },
+        followTarget: { id: "anchor", frame: { cx: 8, baseY: 6, width: 4 } },
+      };
+      const config = dualSlotConfig({
+        eyeTrackingStates: ["idle"],
+        rendering: {
+          objectChannelFiles: ["first.svg", "static.svg"],
+          discreteSampling: { "first.svg": 24, "static.svg": 24 },
+        },
+      });
+      config.accessorySlots.mouth.attachments.files = {
+        "first.svg": follow,
+        "static.svg": { staticFrame: { cx: 50, baseY: 40, width: 20 } },
+      };
+      const h = createRendererHarness({ initialObjectData: "", themeConfig: config, isMac: true });
+      const slot = h.api.accessorySlots.mouth;
+      function commit(file, state, pending) {
+        const next = pending || (h.api.swapToFile(file, state), h.api.pendingNext);
+        next.contentWindow.CSSAnimation = FakeCSSAnimation;
+        const attached = attachFakeSvgDocument(next, { animations: [] });
+        attached.elements.set("anchor", { getCTM: () => ({ a: 2, b: 0, c: 0, d: 2, e: 10, f: 12 }) });
+        next.listeners.get("load")();
+      }
+      commit("first.svg", "idle", h.api.pendingNext);
+      attachFakeSvgDocument(h.mouthAccessory, { withSmil: true });
+      h.accessory.onload();
+      h.mouthAccessory.onload();
+      assert.strictEqual(typeof slot.smilTick, "function");
+      assert.strictEqual(slot.smilTimer, null, "follow frames drive the clock");
+      commit("static.svg", "working");
+      assert.strictEqual(typeof slot.smilTick, "function", "the clock keeps running");
+      assert.notStrictEqual(slot.smilTimer, null, "a static pose gets its own clock");
+      commit("first.svg", "idle");
+      assert.strictEqual(slot.smilTimer, null, "follow frames drive the clock again");
+    });
+
+    it("hands the shared smoke clock over between a sampled typing pose and eye tracking", () => {
+      const follow = {
+        staticFrame: { cx: 50, baseY: 40, width: 20 },
+        followTarget: { id: "anchor", frame: { cx: 8, baseY: 6, width: 4 } },
+      };
+      const config = dualSlotConfig({
+        eyeTrackingStates: ["idle"],
+        rendering: {
+          objectChannelFiles: ["first.svg", "typing.svg"],
+          discreteSampling: { "first.svg": 24, "typing.svg": 24 },
+        },
+      });
+      config.accessorySlots.mouth.attachments.files = { "first.svg": follow, "typing.svg": follow };
+      const h = createRendererHarness({ initialObjectData: "", themeConfig: config, isMac: true });
+      const slot = h.api.accessorySlots.mouth;
+
+      function commit(file, state, pending) {
+        const next = pending || (h.api.swapToFile(file, state), h.api.pendingNext);
+        next.contentWindow.CSSAnimation = FakeCSSAnimation;
+        const animation = new FakeCSSAnimation();
+        const attached = attachFakeSvgDocument(next, { animations: [animation] });
+        attached.elements.set("anchor", { getCTM: () => ({ a: 2, b: 0, c: 0, d: 2, e: 10, f: 12 }) });
+        next.listeners.get("load")();
+        return { animation };
+      }
+      function fire(slotName) {
+        const target = h.api.accessorySlots[slotName];
+        const frame = target.raf || target.followTimer;
+        assert.ok(frame, `${slotName} keeps one follow driver scheduled`);
+        frame.cleared = true;
+        frame.callback(h.context.performance.now());
+      }
+      function assertOneClock() {
+        const slots = Object.values(h.api.accessorySlots);
+        assert.strictEqual(h.activeTimers().filter((timer) => timer.interval).length, 0,
+          "the shared SMIL clock never also runs its own interval");
+        assert.strictEqual(slot.smilTimer, null);
+        assert.strictEqual(slot.smilTick, clock, "the clock is not restarted across swaps");
+        const frames = slots.filter((entry) => entry.raf && !entry.raf.cleared).length;
+        const waits = slots.filter((entry) => entry.followTimer && !entry.followTimer.cleared).length;
+        assert.strictEqual(frames + waits, 1, "exactly one follow driver is scheduled");
+      }
+
+      // Swap while waiting on a grid point, and also with a frame pending.
+      commit("first.svg", "idle", h.api.pendingNext);
+      const { root } = attachFakeSvgDocument(h.mouthAccessory, { withSmil: true });
+      h.accessory.onload();
+      h.mouthAccessory.onload();
+      const clock = slot.smilTick;
+      assert.strictEqual(typeof clock, "function");
+      const unpauseCalls = root.unpauseCalls;
+      assertOneClock();
+      h.advanceTime(10);
+      fire("mouth");
+      const idleWait = slot.followTimer;
+      assert.ok(idleWait && !slot.raf);
+      assertOneClock();
+
+      const typing = commit("typing.svg", "working");
+      assert.ok(idleWait.cleared);
+      assertOneClock();
+      assert.ok(slot.raf && !slot.followTimer);
+      h.advanceTime(10);
+      typing.animation.currentTime = 10;
+      fire("mouth");
+      const typingWait = slot.followTimer;
+      assert.ok(typingWait && !slot.raf);
+      assert.deepStrictEqual(root.setTimeCalls, []);
+
+      commit("first.svg", "idle");
+      assert.ok(typingWait.cleared);
+      assertOneClock();
+      h.advanceTime(64);
+      fire("mouth");
+      assert.deepStrictEqual(root.setTimeCalls, [1 / 12]);
+      const pending = slot.followTimer;
+      assert.ok(pending && !slot.raf);
+      h.electronHandlers.onEyeMove(1, 1);
+      assert.ok(pending.cleared);
+      assertOneClock();
+      h.advanceTime(40);
+      fire("mouth");
+      assert.deepStrictEqual(root.setTimeCalls, [1 / 12]);
+      h.electronHandlers.onEyeMove(2, 2);
+      const cursorFrame = slot.raf;
+      assert.ok(cursorFrame && !slot.followTimer);
+      const typingAgain = commit("typing.svg", "working");
+      assert.ok(cursorFrame.cleared);
+      assertOneClock();
+      h.advanceTime(100);
+      typingAgain.animation.currentTime = 100;
+      fire("mouth");
+      assert.ok(slot.followTimer && !slot.raf);
+      assert.deepStrictEqual(root.setTimeCalls, [1 / 12, 2 / 12]);
+      assert.strictEqual(root.unpauseCalls, unpauseCalls);
+      assertOneClock();
+    });
+
+    it("sleeps between sampled idle poses until a cursor update needs a frame", () => {
+      const h = followingSmoke({ sampled: true, hat: true });
+      const head = h.api.accessorySlots.head;
+      function fireHat() {
+        assert.ok(head.raf && !head.raf.cleared);
+        head.raf.cleared = true;
+        head.raf.callback(h.context.performance.now());
+      }
+      h.frame(10);
+      fireHat();
+      const waits = [head.followTimer, h.slot.followTimer];
+      assert.ok(waits.every(t => t && !t.cleared));
+      assert.strictEqual(waits[0].ms, waits[1].ms);
+      assert.strictEqual(h.activeTimers().filter(t => t.raf || t.interval).length, 0);
+      h.api.applyEyeMove(1, 1);
+      h.api.applyEyeMove(2, 2);
+      assert.ok(waits.every(t => t.cleared));
+      assert.strictEqual(h.activeTimers().filter(t => t.raf).length, 2);
+      h.frame(15);
+      fireHat();
+      assert.strictEqual(h.activeTimers().filter(t => t.raf || t.interval).length, 0);
+      const mouthWait = h.slot.followTimer;
+      h.api.clearAccessoryRuntime("mouth", { clearAsset: true });
+      assert.ok(mouthWait.cleared);
+      assert.ok(head.followTimer && !head.followTimer.cleared);
+      assert.strictEqual(h.slot.smilTick, null);
+    });
+
+    it("schedules one follow frame on eye input then sleeps until the next sample", () => {
+      const h = followingSmoke({ sampled: true, withEyes: true });
+      assert.ok(h.api.eyeTarget);
+      h.frame(120);
+      for (let n = 0; n < 15; n++) {
+        const idle = h.slot.followTimer;
+        assert.ok(idle && !idle.cleared && !h.slot.raf);
+        h.electronHandlers.onEyeMove(1, 1);
+        h.electronHandlers.onEyeMove(2, 1);
+        assert.ok(idle.cleared && h.slot.raf);
+        assert.strictEqual(h.activeTimers().filter(t => t.raf).length, 1);
+        h.frame(1000 / 120);
+        assert.strictEqual(h.api.eyeTarget.getAttribute("transform"), "translate(2, 1)");
+        assert.ok(h.slot.followTimer && !h.slot.raf);
+        assert.strictEqual(h.activeTimers().filter(t => t.raf || t.interval).length, 0);
+      }
+    });
+
+    it("uses the frame timestamp even when executing late across a smoke step", () => {
+      const h = followingSmoke();
+      const start = h.context.performance.now();
+      h.context.document.timeline = { currentTime: start + 80 };
+      h.frame(95);
+      assert.deepStrictEqual(h.root.setTimeCalls, []);
+      h.context.document.timeline.currentTime = start + 100;
+      h.frame(14);
+      assert.deepStrictEqual(h.root.setTimeCalls, [1 / 12]);
+    });
+
+    it("advances smoke by exact grid steps from follow frames", () => {
+      const h = followingSmoke();
+      h.frame(30);
+      h.frame(55);
+      h.frame(20);
+      h.frame(60);
+      h.frame(40);
+      h.frame(1000);
+      assert.deepStrictEqual(h.root.setTimeCalls, [1 / 12, 2 / 12, 14 / 12]);
+    });
+
+    it("keeps continuous SMIL time on the independent timer", () => {
+      const h = followingSmoke({ rate: 8 });
+      tick(h, 150);
+      assert.deepStrictEqual(h.root.setTimeCalls, [0.15]);
+    });
+
+    it("never moves the SMIL clock backwards when switching drivers", () => {
+      const h = followingSmoke();
+      h.frame(250);
+      assert.deepStrictEqual(h.root.setTimeCalls, [0.25]);
+      h.elements.delete("anchor");
+      h.frame(50);
+      tick(h, 40);
+      assert.strictEqual(h.root.setTimeCalls.length, 2);
+      assert.ok(Math.abs(h.root.setTimeCalls.at(-1) - 0.34) < 1e-8);
+      h.elements.set("anchor", h.anchor);
+      h.api.refreshAccessoryLayout("mouth");
+      assert.strictEqual(h.slot.smilTimer, null);
+      h.frame(5);
+      assert.strictEqual(h.root.setTimeCalls.length, 2,
+        "a timer step is not rewound to the grid by the next follow frame");
+      h.frame(75);
+      assert.deepStrictEqual(h.root.setTimeCalls, [0.25, 0.34, 5 / 12]);
+      h.elements.delete("anchor");
+      h.frame(10);
+      tick(h, 15);
+      assert.ok(Math.abs(h.root.setTimeCalls.at(-1) - 0.445) < 1e-8);
+      h.elements.set("anchor", h.anchor);
+      h.api.refreshAccessoryLayout("mouth");
+      h.frame(5);
+      assert.strictEqual(h.root.setTimeCalls.length, 4);
+      assert.ok(h.root.setTimeCalls.every((time, index) => (
+        index === 0 || time > h.root.setTimeCalls[index - 1]
+      )));
+    });
+
+    it("retains the independent clock below 24 Hz, including 12 and 20 Hz", () => {
+      for (const rate of [12, 20, 23, 24, 30]) {
+        const h = followingSmoke({ rate, sampled: true });
+        assert.strictEqual(h.slot.smilTimer != null, rate < 24);
+        h.frame(10);
+        assert.ok(h.slot.followTimer && !h.slot.raf);
+      }
+    });
+
+    it("lets sampled poses without eye tracking sleep between shared head and mouth frames", () => {
+      const h = followingSmoke({ sampled: true, hat: true, eyes: false });
+      const head = h.api.accessorySlots.head;
+      function fire(timer) {
+        assert.ok(timer && !timer.cleared);
+        timer.cleared = true;
+        timer.callback(h.context.performance.now());
+      }
+      for (let i = 1; i <= 24; i++) {
+        h.advanceTime(1000 / 24);
+        fire(head.raf);
+        fire(h.slot.raf);
+        assert.strictEqual(h.slot.smilTimer, null);
+        assert.strictEqual(h.activeTimers().filter(t => t.interval || t.raf).length, 0);
+        const timers = [head.followTimer, h.slot.followTimer];
+        h.electronHandlers.onEyeMove(0.1, 0.2);
+        for (const timer of timers) fire(timer);
+      }
+      h.frame(1);
+      assert.strictEqual(h.root.setTimeCalls.length, 12);
+      const queued = h.slot.followTimer;
+      h.electronHandlers.onPetHiddenChange(true);
+      assert.ok(queued.cleared);
+      assert.strictEqual(h.slot.smilTick, null);
+      assert.strictEqual(h.activeTimers().filter(t => t.interval || t.raf).length, 0);
+    });
+
+    it("keeps one timer for slow themes, other platforms and a missing follow target", () => {
+      for (const options of [{ rate: 8 }, { isMac: false }]) {
+        const h = followingSmoke(options);
+        h.frame(100);
+        assert.deepStrictEqual(h.root.setTimeCalls, []);
+        tick(h, 150);
+        assert.deepStrictEqual(h.root.setTimeCalls, [0.25]);
+      }
+      const h = followingSmoke();
+      h.frame(250);
+      h.elements.delete("anchor");
+      h.frame(100);
+      assert.strictEqual(h.slot.followKey, null);
+      tick(h, 150);
+      const timer = h.slot.smilTimer;
+      h.elements.set("anchor", h.anchor);
+      h.api.refreshAccessoryLayout("mouth");
+      assert.ok(timer.cleared);
+      assert.strictEqual(h.slot.smilTimer, null);
+      h.frame(250);
+      assert.deepStrictEqual(h.root.setTimeCalls, [0.25, 0.5, 0.75]);
+    });
+
+    it("retires the shared clock on hide, low power, failure and unload", () => {
+      for (const lowPower of [true, false]) {
+        const h = followingSmoke();
+        const pause = lowPower ? h.api.setLowPowerSvgPaused : h.electronHandlers.onPetHiddenChange;
+        h.frame(250);
+        const old = h.slot.smilTick;
+        pause(true);
+        assert.strictEqual(h.slot.smilTick, null);
+        assert.strictEqual(h.slot.smilTimer, null);
+        tick(h, 60000);
+        pause(false);
+        old();
+        h.frame(250);
+        assert.deepStrictEqual(h.root.setTimeCalls, [0.25, 0.5]);
+        if (lowPower) {
+          h.root.setCurrentTime = () => { throw new Error("retired document"); };
+          h.frame(100);
+        } else {
+          h.windowListeners.get("beforeunload")();
+        }
+        assert.strictEqual(h.slot.smilTick, null);
+        assert.strictEqual(h.slot.smilTimer, null);
+      }
+    });
+
     it("holds SMIL paused and advances one 12 Hz clock from a single-precision anchor", () => {
       const harness = smokeHarness({ time: 2 ** 22 });
       assert.strictEqual(harness.root.paused, true);
@@ -6280,19 +6681,6 @@ describe("renderer pet accessory wardrobe", () => {
     });
 
     it("clears both slots' follow frames, follow timers and SMIL clocks before unloading", () => {
-      class FakeCSSAnimation {
-        constructor() {
-          this.playState = "running";
-          this.playbackRate = 1;
-          this.startTime = 0;
-          this.currentTime = 0;
-          this.effect = {
-            getComputedTiming: () => ({ duration: 12000, iterations: Infinity }),
-            updateTiming() {},
-          };
-        }
-      }
-
       for (const phase of ["frame", "timer"]) {
         const config = dualSlotConfig();
         config.rendering = {

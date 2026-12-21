@@ -427,6 +427,18 @@ function createOfficialThemeMain(options = {}) {
     };
   }
 
+  function licenseNoticeOf(entry) {
+    const notice = entry && entry.license ? entry.license.notice : null;
+    if (typeof notice === "string") return notice || null;
+    if (notice && typeof notice === "object" && Object.keys(notice).length > 0) return notice;
+    return null;
+  }
+
+  function licenseUrlOf(entry) {
+    const url = entry && entry.license ? entry.license.noticeUrl : null;
+    return typeof url === "string" && url ? url : null;
+  }
+
   function buildOfficialCard(id, entry, installed, catalogVersion) {
     return {
       id,
@@ -443,6 +455,8 @@ function createOfficialThemeMain(options = {}) {
       officialThemeCanUninstall: !!installed,
       officialThemeConflict: false,
       officialThemeShowcaseUrl: entry && entry.showcase ? entry.showcase.url : null,
+      officialThemeLicenseNotice: licenseNoticeOf(entry),
+      officialThemeLicenseUrl: licenseUrlOf(entry),
     };
   }
 

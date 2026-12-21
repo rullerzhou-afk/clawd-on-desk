@@ -169,6 +169,17 @@ function normalizeHerdrSocket(value) {
   return /[\0\r\n]/.test(text) ? null : text;
 }
 
+// cmux 2.0 terminal ids look like "term_<32 lowercase hex>" (#1506).
+function normalizeCmuxTerminalId(value) {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  return /^term_[0-9a-f]{32}$/.test(text) ? text : null;
+}
+
+// Absolute socket path only, same rules as the herdr socket: it is handed to
+// the cmux CLI as CMUX_TUI_SOCKET.
+const normalizeCmuxSocket = normalizeHerdrSocket;
+
 function normalizeAssistantLastOutput(value) {
   if (typeof value !== "string") return null;
   const text = value
@@ -324,6 +335,8 @@ function handleStatePost(req, res, options) {
         tmuxClient,
         herdrPaneId,
         herdrSocket,
+        cmuxTerminalId,
+        cmuxSocket,
       } = stripRemoteProcessMetadata({
         sourcePid: Number.isFinite(data.source_pid) && data.source_pid > 0 ? Math.floor(data.source_pid) : null,
         wtHwnd: rawWtHwnd,
@@ -334,6 +347,8 @@ function handleStatePost(req, res, options) {
         tmuxClient: normalizeTmuxClient(data.tmux_client),
         herdrPaneId: normalizeHerdrPaneId(data.herdr_pane_id),
         herdrSocket: normalizeHerdrSocket(data.herdr_socket),
+        cmuxTerminalId: normalizeCmuxTerminalId(data.cmux_terminal_id),
+        cmuxSocket: normalizeCmuxSocket(data.cmux_socket),
       }, remoteProfile, wslSourced);
       // Intentional exception to the WSL PID strip: per-session automation
       // eligibility only strips Remote SSH, never WSL, to preserve the pre-fix
@@ -1250,6 +1265,8 @@ function handleStatePost(req, res, options) {
             orcaPaneKey,
             herdrPaneId,
             herdrSocket,
+            cmuxTerminalId,
+            cmuxSocket,
             agentPid: effectiveProcessMetadata.agentPid,
             agentId,
             ...(subagentId ? { subagentId } : {}),

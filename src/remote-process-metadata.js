@@ -39,6 +39,10 @@ const REMOTE_STRIPPED_PROCESS_FIELDS = Object.freeze([
   // machine that sent it; the local `herdr` CLI can only reach a local server.
   "herdrPaneId",
   "herdrSocket",
+  // Same rule for a cmux 2.0 terminal id: it names a terminal on the cmux
+  // instance of the machine that sent it (#1506).
+  "cmuxTerminalId",
+  "cmuxSocket",
 ]);
 
 const WSL_HOST_PREFIX = "wsl:";

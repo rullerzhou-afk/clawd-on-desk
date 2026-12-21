@@ -236,6 +236,14 @@ function createPetWindowRuntime(options = {}) {
   const exitMiniMode = options.exitMiniMode || noop;
   const shouldReloadAfterRenderProcessGone = createRenderProcessGoneReloadGuard(options);
 
+  function canRecoverPetAnimation() {
+    if (!isMac || isPetEffectivelyHidden() || dragLocked || getMiniTransitioning()
+        || isMiniAnimating() || settingsSizePreviewSyncFrozen || imeEditingPetDodge
+        || isRoamAnimating()) return false;
+    const win = getRenderWindow();
+    return isLiveWindow(win) && !win.webContents.isDestroyed() && !win.webContents.isLoadingMainFrame();
+  }
+
   function reloadRuntimeWindowWebContents(win, reloadOptions = {}) {
     if (
       reloadOptions
@@ -3075,6 +3083,7 @@ function createPetWindowRuntime(options = {}) {
     getInitialHitWindowBounds,
     createRenderWindow,
     createHitWindow,
+    canRecoverPetAnimation,
     reloadWindowWebContents: reloadRuntimeWindowWebContents,
     setDragLocked,
     isDragLocked,

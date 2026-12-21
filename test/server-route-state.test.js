@@ -1846,6 +1846,8 @@ describe("server-route-state POST", () => {
         orcaPaneKey: "tab-9:leaf-3",
         herdrPaneId: "w5:p4",
         herdrSocket: "/tmp/herdr.sock",
+        cmuxTerminalId: null,
+        cmuxSocket: null,
         agentPid: 99,
         agentId: "codex",
         profileId: "local",
@@ -1910,6 +1912,64 @@ describe("server-route-state POST", () => {
     }), { ctx: { isAgentEnabled: () => false } });
     assert.strictEqual(res.statusCode, 204);
     assert.deepStrictEqual(res.calls.updateSession, []);
+  });
+
+  it("issue #1506: normalizes cmux terminal metadata and drops malformed values", async () => {
+    const cmuxTerminalId = "term_1ff0e0b12c4704fb9d5ec1cb4e27dbb7";
+    const valid = await callStatePost(JSON.stringify({
+      state: "working",
+      session_id: "sid-cmux",
+      event: "PreToolUse",
+      cmux_terminal_id: `  ${cmuxTerminalId}  `,
+      cmux_socket: "  /tmp/cmux-tui-501/cmux-app-rc.sock  ",
+    }));
+    assert.strictEqual(valid.statusCode, 200);
+    assert.strictEqual(valid.calls.updateSession[0][3].cmuxTerminalId, cmuxTerminalId);
+    assert.strictEqual(valid.calls.updateSession[0][3].cmuxSocket, "/tmp/cmux-tui-501/cmux-app-rc.sock");
+
+    const invalid = await callStatePost(JSON.stringify({
+      state: "working",
+      session_id: "sid-cmux-bad",
+      event: "PreToolUse",
+      cmux_terminal_id: "term_xyz",
+      cmux_socket: "relative.sock",
+    }));
+    assert.strictEqual(invalid.statusCode, 200);
+    assert.strictEqual(invalid.calls.updateSession[0][3].cmuxTerminalId, null);
+    assert.strictEqual(invalid.calls.updateSession[0][3].cmuxSocket, null);
+  });
+
+  it("issue #1506: strips cmux terminal metadata from Remote SSH and WSL sessions", async () => {
+    const cmuxTerminalId = "term_1ff0e0b12c4704fb9d5ec1cb4e27dbb7";
+    const cmuxSocket = "/tmp/cmux-tui-501/cmux-app-rc.sock";
+    const body = JSON.stringify({
+      state: "working",
+      session_id: "sid-cmux-strip",
+      event: "PreToolUse",
+      agent_id: "claude-code",
+      source_pid: 4242,
+      cmux_terminal_id: cmuxTerminalId,
+      cmux_socket: cmuxSocket,
+    });
+
+    const remote = await callStatePost(body, {
+      options: { remoteProfile: { profileId: "ssh-work", displayHost: "workbox" } },
+    });
+    assert.strictEqual(remote.statusCode, 200);
+    assert.strictEqual(remote.calls.updateSession[0][3].cmuxTerminalId, null);
+    assert.strictEqual(remote.calls.updateSession[0][3].cmuxSocket, null);
+
+    for (const marker of [{ wsl_distro: "Ubuntu" }, { host: "wsl:Ubuntu" }]) {
+      const wsl = await callStatePost(JSON.stringify({ ...JSON.parse(body), ...marker }));
+      assert.strictEqual(wsl.statusCode, 200);
+      assert.strictEqual(wsl.calls.updateSession[0][3].cmuxTerminalId, null, Object.values(marker)[0]);
+      assert.strictEqual(wsl.calls.updateSession[0][3].cmuxSocket, null, Object.values(marker)[0]);
+    }
+
+    const local = await callStatePost(body);
+    assert.strictEqual(local.statusCode, 200);
+    assert.strictEqual(local.calls.updateSession[0][3].cmuxTerminalId, cmuxTerminalId);
+    assert.strictEqual(local.calls.updateSession[0][3].cmuxSocket, cmuxSocket);
   });
 
   it("strips remote process metadata from state updates on the profile-bound ingress", async () => {
