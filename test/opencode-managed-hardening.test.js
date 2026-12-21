@@ -421,10 +421,10 @@ describe("#1026 r1 inspectGeneration strictness", () => {
   // Windows antivirus or the search indexer can briefly hold a freshly written
   // directory, making rename fail with EPERM/EBUSY/EACCES. Wait briefly and
   // retry those codes only; every other error and the final attempt propagate.
-  function renameWithRetry(from, to, rename = fs.renameSync) {
+  function renameWithRetry(from, to) {
     for (let attempt = 1; ; attempt++) {
       try {
-        return rename(from, to);
+        return fs.renameSync(from, to);
       } catch (err) {
         if (attempt >= 10 || !err || !["EPERM", "EBUSY", "EACCES"].includes(err.code)) throw err;
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);

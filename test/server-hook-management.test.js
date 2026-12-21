@@ -2064,9 +2064,10 @@ describe("Codex official hook turn tracking", () => {
 // hook set as the primary folder, through the same queue, with per-folder
 // verify. Real installer against temp folders; env is isolated so the host's
 // own CLAUDE_CONFIG_DIR / node discovery never leaks in. The Claude version
-// and Node path are pinned too, so the written hook form no longer depends on
-// whichever Claude Code is installed on the test host: Windows always exercises
-// exec form, POSIX the legacy command form.
+// and Node path are pinned too so the hook form follows the platform instead
+// of the host's installed Claude Code: Windows normally writes exec form (an
+// ambient CLAWD_WSL_DISTRO still bypasses the injected env and forces legacy),
+// POSIX writes the legacy command form.
 function withIsolatedClaudeProfileRegister(run) {
   const { registerHooksAsync } = require("../hooks/install.js");
   return withPatchedInstallModule({
@@ -2445,38 +2446,44 @@ describe("server Claude hooks across extra config folders", () => {
     const os = require("node:os");
     const path = require("node:path");
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-hook-count-"));
-    const settingsPath = path.join(root, "settings.json");
+    const count = (name, settings) => {
+      const settingsPath = path.join(root, `${name}.json`);
+      fs.writeFileSync(settingsPath, JSON.stringify(settings));
+      return clawdHookCommandCount(settingsPath);
+    };
+    const wrapped = (hook) => ({ hooks: { Stop: [{ matcher: "", hooks: [hook] }] } });
     try {
-      fs.writeFileSync(settingsPath, JSON.stringify({
+      assert.strictEqual(
+        count("legacy", wrapped({ type: "command", command: 'node "/x/hooks/clawd-hook.js" Stop' })),
+        1
+      );
+      assert.strictEqual(
+        count("exec", wrapped({
+          type: "command",
+          command: "C:\\nodejs\\node.exe",
+          args: ["C:\\clawd\\hooks\\clawd-hook.js", "Stop"],
+        })),
+        1
+      );
+      assert.strictEqual(
+        count("third-party", wrapped({ type: "command", command: 'node "/x/hooks/third-party.js" Stop' })),
+        0
+      );
+      assert.strictEqual(
+        count("exec-later-arg", wrapped({
+          type: "command",
+          command: "C:\\nodejs\\node.exe",
+          args: ["C:\\clawd\\hooks\\third-party.js", "clawd-hook.js"],
+        })),
+        0
+      );
+      assert.strictEqual(count("malformed", {
         hooks: {
-          Stop: [
-            { matcher: "", hooks: [{ type: "command", command: 'node "/x/hooks/clawd-hook.js" Stop' }] },
-            {
-              matcher: "",
-              hooks: [{
-                type: "command",
-                command: "C:\\nodejs\\node.exe",
-                args: ["C:\\clawd\\hooks\\clawd-hook.js", "Stop"],
-              }],
-            },
-            { matcher: "", hooks: [{ type: "command", command: 'node "/x/hooks/third-party.js" Stop' }] },
-            {
-              matcher: "",
-              hooks: [{
-                type: "command",
-                command: "C:\\nodejs\\node.exe",
-                args: ["C:\\clawd\\hooks\\third-party.js", "clawd-hook.js"],
-              }],
-            },
-            null,
-            "not-an-entry",
-            { matcher: "", hooks: [null, { type: "command", command: "node auto-start.js" }] },
-          ],
+          Stop: [null, "not-an-entry", { matcher: "", hooks: [null, { type: "command", command: "node auto-start.js" }] }],
           // Non-array event values must be skipped rather than throw.
           SessionStart: { hooks: [{ type: "command", command: 'node "/x/hooks/clawd-hook.js"' }] },
         },
-      }));
-      assert.strictEqual(clawdHookCommandCount(settingsPath), 2);
+      }), 0);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
