@@ -291,3 +291,21 @@ test("getSessionHudAnchorRect uses the theme margin box and returns null when un
   assert.strictEqual(noBounds.runtime.getSessionHudAnchorRect(null), null);
   assert.deepStrictEqual(noBounds.calls, []);
 });
+
+test("getPetBodyRect maps hitBoxes.default through the stable idle-frame anchor mapping", () => {
+  const theme = { ...THEME, hitBoxes: { default: { x: -1, y: 5, w: 17, h: 12 } } };
+  const anchored = createHarness({ theme });
+  assert.deepStrictEqual(anchored.runtime.getPetBodyRect(BOUNDS), {
+    left: 20,
+    top: 30,
+    right: 80,
+    bottom: 90,
+  });
+  assert.deepStrictEqual(anchored.calls, [
+    ["computeThemeAnchorRect", theme, BOUNDS, { box: { x: -1, y: 5, width: 17, height: 12 } }],
+  ]);
+
+  assert.strictEqual(createHarness().runtime.getPetBodyRect(BOUNDS), null, "no hitBoxes.default");
+  assert.strictEqual(createHarness({ anchorResult: null }).runtime.getPetBodyRect(BOUNDS), null);
+  assert.strictEqual(anchored.runtime.getPetBodyRect(null), null);
+});

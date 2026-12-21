@@ -5,6 +5,7 @@ const fs = require("fs");
 const electron = require("electron");
 const { redactSecrets } = require("./secret-redact");
 const { getUpdateInstallFormat } = require("./update-install-format");
+const { buildRelaunchOptions } = require("./win-auto-start-desktop-guard");
 
 const RELEASES_LATEST_URL = "https://github.com/rullerzhou-afk/clawd-on-desk/releases/latest";
 const APT_GUIDE_URL = "https://apt.clawdondesk.com/";
@@ -337,6 +338,8 @@ function initUpdater(ctx, deps = {}) {
   let activeCheck = null;
   let repoRootCache;
   let autoUpdaterInstance = null;
+  let windowsInstallGuard = null;
+  let quitStarted = false;
   let installRequested = false;
   // Same-process download fact. electron-updater owns the verified payload;
   // a bubble closing must not discard it or invent a persisted installer path.
@@ -1041,10 +1044,36 @@ function initUpdater(ctx, deps = {}) {
           : require("electron-updater").autoUpdater);
       autoUpdaterInstance.autoDownload = false;
       autoUpdaterInstance.autoInstallOnAppQuit = true;
+      if (app.isPackaged && runtimePlatform === "win32") {
+        const { guardWindowsInstaller } = require("./windows-update-guard");
+        windowsInstallGuard = guardWindowsInstaller(autoUpdaterInstance, {
+          installDir: deps.installDir, homeDir: deps.homeDir, log,
+        });
+      }
       return autoUpdaterInstance;
     } catch (err) {
       log(`ERROR: electron-updater load failed: ${err.message}`);
       return null;
+    }
+  }
+
+  // electron-updater installs a downloaded update in its own quit handler,
+  // long after the hook server has stopped. Write the marker now so the hook
+  // does not cold start Clawd into that installer. A download that finishes
+  // during the quit drain re-enters here from update-downloaded, because the
+  // second before-quit round no longer reaches the cleanup. If the app then
+  // exits without installing (for example with a non-zero exit code), the
+  // marker only keeps the hook from cold starting for up to 5 minutes; a
+  // manual start clears it.
+  function markWindowsInstallOnQuit() {
+    quitStarted = true;
+    try {
+      if (!app.isPackaged || runtimePlatform !== "win32") return;
+      if (!downloadedUpdate || installRequested) return;
+      if (!autoUpdaterInstance || !autoUpdaterInstance.autoInstallOnAppQuit) return;
+      windowsInstallGuard?.markInstallPending();
+    } catch (err) {
+      log(`Could not mark the Windows install on quit: ${err && err.message}`);
     }
   }
 
@@ -1297,7 +1326,7 @@ function initUpdater(ctx, deps = {}) {
     });
     await new Promise((resolve) => setTimeout(resolve, 1200));
     hideBubble();
-    app.relaunch();
+    app.relaunch(buildRelaunchOptions(process.argv));
     app.exit(0);
   }
 
@@ -1576,6 +1605,7 @@ function initUpdater(ctx, deps = {}) {
       downloadedUpdate = Object.freeze({ version });
       clearActiveCheck();
       installRequested = false;
+      if (quitStarted) markWindowsInstallOnQuit();
       publishUpdateCheckSnapshot("ready", downloadedUpdate);
       rebuildMenus();
       clearOverlay();
@@ -1847,6 +1877,7 @@ function initUpdater(ctx, deps = {}) {
     clearUpdateError,
     getUpdateMenuItem,
     getUpdateMenuLabel,
+    markWindowsInstallOnQuit,
     // ── #329 scheduler hooks (Phase 2+3) ──
     quietDiscover,
     handlePendingVersion,

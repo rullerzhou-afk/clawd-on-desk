@@ -8,7 +8,7 @@ const MAX_FOCUS_HANDOFFS = 32;
 const FOCUS_HANDOFF_TTL_MS = 10000;
 const IDENTITY_FIELDS = ["id", "agentId", "rawSessionId", "profileId", "host", "platform", "wslDistro",
   "headless", "sourcePid", "agentPid", "pidChain", "tmuxSocket", "tmuxClient", "orcaPaneKey", "herdrPaneId",
-  "codexOriginator", "codexProfileId", "codexClientEphemeral", "codebuddyClient", "dshCarrier"];
+  "cmuxTerminalId", "cmuxSocket", "codexOriginator", "codexProfileId", "codexClientEphemeral", "codebuddyClient", "dshCarrier"];
 
 function focusIdentity(entry) {
   const normalized = { ...entry, rawSessionId: entry.rawSessionId || entry.id,

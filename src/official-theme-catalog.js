@@ -375,7 +375,9 @@ function parseCatalogText(text) {
   } catch (err) {
     return { ok: false, errors: [`catalog is not valid JSON: ${err && err.message}`] };
   }
-  return validateCatalogDocument(doc);
+  const result = validateCatalogDocument(doc);
+  if (result.ok) result.document = doc;
+  return result;
 }
 
 // A catalog can legitimately restate the same version, but it may never move
@@ -593,8 +595,18 @@ function readCatalogCache({ fs = defaultFs, path = defaultPath, userDataDir } = 
   };
 }
 
+// `catalog` is the published catalog document ({ catalogVersion, themes } with
+// the raw entries), not the normalized catalog: readCatalogCache re-runs the
+// same strict validateCatalogDocument as the network and snapshot paths, and
+// normalized placeholders such as `showcase: null` fail that check.
 function writeCatalogCache({ fs = defaultFs, path = defaultPath, userDataDir, catalog, now }) {
-  if (!userDataDir) return false;
+  if (!userDataDir || !isPlainObject(catalog)) return false;
+  const check = validateCatalogDocument({
+    schemaVersion: SCHEMA_VERSION,
+    catalogVersion: catalog.catalogVersion,
+    themes: catalog.themes,
+  });
+  if (!check.ok) return false;
   const dir = catalogCacheDir(userDataDir, path);
   const target = catalogCachePath(userDataDir, path);
   const tmp = `${target}.tmp-${process.pid}-${Date.now()}`;

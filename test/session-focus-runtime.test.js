@@ -267,6 +267,43 @@ describe("shared session focus availability owner", () => {
     }
   });
 
+  it("keeps a cmux 2.0 tab reachable only while its own app is running", async t => {
+    const entry = { ...cli, tmuxSocket: null, cmuxTerminalId: "term_" + "a".repeat(32), cmuxSocket: "/tmp/cmux.sock" };
+    const daemon = "101 100 node\n100 200 zsh\n200 1 /Applications/cmux RC.app/Contents/Resources/bin/cmux-tui";
+    let gui = "\n901 1 /Applications/cmux RC.app/Contents/MacOS/cmux";
+    const { runtime, sessions, snapshot } = fixture(t, [entry], {
+      inspectTerminals: entries => inspectTerminalFocusAvailability(entries, { platform: "darwin",
+        execFile(_command, _args, _options, callback) { callback(null, daemon + gui); },
+      }),
+    });
+    const effects = [];
+    const dispatch = mainDispatch(runtime, sessions, effects);
+    await runtime.refresh();
+    assert.equal(snapshot().sessions[0].canFocus, true);
+    assert.equal(await dispatch(entry.id, { fallbackEntry: { cmuxTerminalId: "term_" + "b".repeat(32), cmuxSocket: "/tmp/old.sock" } }), true);
+    assert.equal(effects[0].sourcePid, 200, "the tab lookup needs the daemon PID, not the GUI PID");
+    assert.equal(effects[0].cmuxTerminalId, entry.cmuxTerminalId);
+    assert.equal(effects[0].cmuxSocket, entry.cmuxSocket);
+    gui = "\n902 1 /Applications/cmux.app/Contents/MacOS/cmux";
+    assert.equal(await dispatch(entry.id), false, "another edition cannot host the tab");
+    assert.equal(snapshot().sessions[0].canFocus, false);
+    assert.equal(effects.length, 1);
+  });
+
+  it("drops an in-flight click after a cmux tab or socket changes under the same daemon", async t => {
+    const entry = { ...cli, tmuxSocket: null, cmuxTerminalId: "term_" + "a".repeat(32), cmuxSocket: "/tmp/cmux.sock" };
+    for (const change of [{ cmuxTerminalId: "term_" + "b".repeat(32) }, { cmuxSocket: "/tmp/other.sock" }]) {
+      const pending = deferred();
+      const { runtime, sessions } = fixture(t, [entry], { inspectTerminals: () => pending.promise });
+      const effects = [];
+      const clicked = mainDispatch(runtime, sessions, effects)(entry.id);
+      sessions.set(entry.id, { ...entry, ...change });
+      pending.resolve(new Map([[entry.id, { canFocus: true }]]));
+      assert.equal(await clicked, false);
+      assert.deepEqual(effects, []);
+    }
+  });
+
   it("uses a permission handoff once after removing its pending card without creating a session", async t => {
     let current = cli, queries = 0, changes = 0;
     const { runtime, sessions, snapshot } = fixture(t, [], { getSession: () => current,

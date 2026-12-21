@@ -9,7 +9,7 @@
 // the desktop, matching the Telegram/Feishu renderers.
 
 const { redactSecrets } = require("./secret-redact");
-const { getEntryDisplaySessionTag } = require("./state-session-snapshot");
+const { getEntryDisplaySessionTag, shortenSessionIdForDisplay } = require("./state-session-snapshot");
 
 // Slack hard limits: header plain_text <= 150, section mrkdwn <= 3000. Stay a
 // little under. Assistant output is middle-truncated so both ends survive.
@@ -222,25 +222,16 @@ function formatDisplaySessionTag(entry) {
   return `#${escapeMrkdwn(tag.toLowerCase())}`;
 }
 
-function shortenedIdentifierCandidate(value) {
-  const text = safeText(value);
-  if (!text) return "";
-  return text.length > 6 ? `${text.slice(0, 6)}..` : text;
-}
-
 function identifierFallbackTitleCandidates(entry) {
   const candidates = new Set();
   if (!entry || typeof entry !== "object") return candidates;
-  const ids = [entry.rawSessionId, entry.id];
-  for (const value of ids) {
+  for (const value of [entry.rawSessionId, entry.id]) {
     const raw = safeText(value);
     if (!raw) continue;
-    candidates.add(shortenedIdentifierCandidate(raw));
-    for (const prefix of ["qoderwork:", "qwenwork:"]) {
-      if (raw.startsWith(prefix)) {
-        candidates.add(shortenedIdentifierCandidate(raw.slice(prefix.length) || raw));
-      }
-    }
+    // The HUD derives its fallback title with this same function, including the
+    // internal-workspace and custom-agent namespace stripping. Reusing it keeps
+    // Slack and the HUD from disagreeing about what an id-derived title looks like.
+    candidates.add(shortenSessionIdForDisplay(raw, entry));
   }
   return candidates;
 }

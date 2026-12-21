@@ -1,0 +1,96 @@
+"use strict";
+
+// Only the main process tracks what the user has seen. Session completion
+// acknowledgements, the HUD bell and approval state have their own lifetimes.
+const RECENT_DONE_UNREAD_MS = 60_000;
+
+function isHudSession(session) {
+  return !!session
+    && typeof session.id === "string"
+    && session.id.length > 0
+    && !session.headless
+    && session.state !== "sleeping"
+    && !session.hiddenFromHud
+    && !session.hudHiddenByPreference;
+}
+
+function statusForSession(session) {
+  if (session.pendingAttention === true) return "attention";
+  if (session.badge === "interrupted") return null;
+  if (session.state === "notification" || session.effectiveState === "notification") return "attention";
+  // An ordinary approval or question (local, still unanswered) waits for input
+  // even though the session keeps its working snapshot.
+  if (session.waitingForInput === true) return "attention";
+  const event = session.lastEvent?.rawEvent;
+  // An elicitation settles the session idle while the answer is still open; it
+  // stays a wait until the session's next event replaces it.
+  if (event === "Elicitation") return "attention";
+  if (session.badge === "running" && event === "PermissionRequest") return "attention";
+  if (session.activeSubagentCount > 0) return null;
+  return session.badge === "done" ? "done" : null;
+}
+
+// A plain idle notification after a Stop (Claude's idle Notification, Grok's
+// normalized PermissionDenied) replaces the last event without any new work.
+// The completion has not been seen yet, so it keeps reminding until the
+// session starts a new round of work.
+function isSettledWithoutWork(session) {
+  return session.badge === "idle"
+    && session.pendingAttention !== true
+    && session.waitingForInput !== true
+    && session.state !== "notification"
+    && session.effectiveState !== "notification";
+}
+
+function createAttentionTracker() {
+  let entries = new Map();
+
+  function update(snapshot, now = Date.now()) {
+    const next = new Map();
+    for (const session of snapshot?.sessions || []) {
+      if (!isHudSession(session)) continue;
+      const previous = entries.get(session.id);
+      let kind = statusForSession(session);
+      let at = session.lastEvent?.at || 0;
+      if (!kind && previous && previous.kind === "done" && !previous.seen
+          && isSettledWithoutWork(session)) {
+        kind = "done";
+        at = previous.at;
+      }
+      // Metadata updates can change updatedAt. Only a new event, a new request
+      // or a real state transition can rearm an already viewed reminder.
+      const requestKey = session.waitingForInput === true ? session.waitingForInputKey : null;
+      const eventKey = requestKey || at;
+      const sameEvent = previous && kind === previous.kind && eventKey === previous.at;
+      const stale = !previous && kind === "done"
+        && now - (at || session.updatedAt || 0) > RECENT_DONE_UNREAD_MS;
+      const acknowledged = previous?.requiresAck && !session.requiresCompletionAck && kind === "done";
+      next.set(session.id, {
+        kind, at: eventKey, requiresAck: !!session.requiresCompletionAck,
+        seen: sameEvent ? previous.seen || acknowledged : stale,
+      });
+    }
+    entries = next;
+  }
+
+  function markSeen(rows) {
+    for (const { id } of rows) {
+      const entry = entries.get(id);
+      if (entry) entry.seen = true;
+    }
+  }
+
+  function current() {
+    let done = false;
+    for (const entry of entries.values()) {
+      if (entry.seen) continue;
+      if (entry.kind === "attention") return "attention";
+      if (entry.kind === "done") done = true;
+    }
+    return done ? "done" : null;
+  }
+
+  return { update, markSeen, current, clear: () => entries.clear() };
+}
+
+module.exports = { createAttentionTracker, isHudSession, statusForSession };

@@ -79,7 +79,11 @@ describe("PR #1386 follow-up: CodeBuddy IDE session metadata", () => {
     const { createSessionFocusRuntime } = require("../src/session-focus-runtime");
     let runtime, app = null;
     const broadcasts = [];
-    const pendingPermissions = [{ sessionId: "unrelated", agentId: "claude-code", tool: "Bash" }];
+    const pendingPermissions = [
+      { sessionId: "cb-local", agentId: "codebuddy", tool: "Bash", res: {} },
+      { sessionId: "cb-remote", agentId: "codebuddy", tool: "Bash", host: "CVM", profileId: "cvm", res: {} },
+    ];
+    const pendingBefore = JSON.stringify(pendingPermissions);
     const localApi = require("../src/state")(makeCtx({ processKill: () => true, pendingPermissions,
       getSessionFocusAvailability: entry => runtime?.getAvailability(entry) || null,
       broadcastSessionSnapshot: snapshot => broadcasts.push(snapshot) }));
@@ -92,7 +96,9 @@ describe("PR #1386 follow-up: CodeBuddy IDE session metadata", () => {
         codebuddyClient: "CodeBuddyIDE", host: "CVM", profileId: "cvm", rawSessionId: "remote-conversation" });
       localApi.updateSession("cb-local", "working", "PostToolUse", { agentId: "codebuddy", sourcePid: 200 });
       const before = JSON.stringify([...localApi.sessions]);
-      const order = localApi.buildSessionSnapshot().orderedIds;
+      const { orderedIds: order, sessions } = localApi.buildSessionSnapshot();
+      const waitingKey = sessions.find(entry => entry.id === "cb-local").waitingForInputKey;
+      assert.ok(waitingKey);
       await runtime.refresh();
       assert.equal(broadcasts.at(-1).sessions.find(entry => entry.id === "cb-remote").canFocus, false);
       app = { bundlePath: "/Applications/CodeBuddy CN.app", urlScheme: "codebuddycn" };
@@ -103,7 +109,11 @@ describe("PR #1386 follow-up: CodeBuddy IDE session metadata", () => {
       assert.equal(broadcasts.at(-1).sessions.find(entry => entry.id === "cb-remote").canFocus, false);
       assert.deepEqual(broadcasts.at(-1).orderedIds, order);
       assert.equal(JSON.stringify([...localApi.sessions]), before);
-      assert.deepEqual(pendingPermissions, [{ sessionId: "unrelated", agentId: "claude-code", tool: "Bash" }]);
+      assert.equal(JSON.stringify(pendingPermissions), pendingBefore);
+      for (const snapshot of broadcasts.filter(snapshot => snapshot.sessions.length === 2)) {
+        assert.equal(snapshot.sessions.find(entry => entry.id === "cb-local").waitingForInputKey, waitingKey);
+        assert.equal(snapshot.sessions.find(entry => entry.id === "cb-remote").waitingForInput, undefined);
+      }
     } finally { runtime.dispose(); localApi.cleanup(); }
   });
 
@@ -410,6 +420,8 @@ function update(api, o = {}) {
       orcaPaneKey: o.orcaPaneKey ?? null,
       herdrPaneId: o.herdrPaneId ?? null,
       herdrSocket: o.herdrSocket ?? null,
+      cmuxTerminalId: o.cmuxTerminalId ?? null,
+      cmuxSocket: o.cmuxSocket ?? null,
       agentPid: o.agentPid ?? null,
       agentId: o.agentId || "claude-code",
       profileId: o.profileId,
@@ -2668,6 +2680,26 @@ describe("updateSession()", () => {
     });
   });
 
+  it("issue #1506: Codex PermissionRequest persists the cmux terminal", () => {
+    const termId = "term_1ff0e0b12c4704fb9d5ec1cb4e27dbb7";
+    const socket = "/var/folders/5q/T/cmux-tui-501/cmux-app-rc.sock";
+    update(api, {
+      id: "codex:019e115c-4df2-7ed0-b90e-8e6345aca777",
+      state: "notification",
+      event: "PermissionRequest",
+      agentId: "codex",
+      sourcePid: 456,
+      cwd: "/repo",
+      cmuxTerminalId: termId,
+      cmuxSocket: socket,
+    });
+
+    const session = api.sessions.get("codex:019e115c-4df2-7ed0-b90e-8e6345aca777");
+    assert.ok(session);
+    assert.strictEqual(session.cmuxTerminalId, termId);
+    assert.strictEqual(session.cmuxSocket, socket);
+  });
+
   it("Codex Desktop focus metadata uses thread targets on Windows", () => {
     api = require("../src/state")(makeCtx({ focusHostPlatform: "win32" }));
 
@@ -2878,6 +2910,50 @@ describe("updateSession()", () => {
     update(api, { id: "s1", state: "thinking", event: "UserPromptSubmit", sourcePid: 900, herdrPaneId: "w1:p1" });
     update(api, { id: "s1", state: "working", event: "PreToolUse", sourcePid: 777 });
     assert.strictEqual(api.sessions.get("s1").herdrPaneId, null, "a terminal change drops the pane");
+  });
+
+  it("issue #1506: keeps the cmux terminal sticky, with its socket, until the session moves", () => {
+    const termId = "term_1ff0e0b12c4704fb9d5ec1cb4e27dbb7";
+    const nextTermId = `term_${"0".repeat(31)}1`;
+    const socket = "/var/folders/5q/T/cmux-tui-501/cmux-app-rc.sock";
+    update(api, {
+      id: "s1",
+      state: "thinking",
+      event: "UserPromptSubmit",
+      sourcePid: 900,
+      cmuxTerminalId: termId,
+      cmuxSocket: socket,
+    });
+    update(api, { id: "s1", state: "working", event: "PreToolUse" });
+    assert.strictEqual(api.sessions.get("s1").cmuxTerminalId, termId);
+    assert.strictEqual(api.sessions.get("s1").cmuxSocket, socket);
+
+    // A new terminal id replaces the socket too, rather than keeping the old one.
+    update(api, { id: "s1", state: "working", event: "PreToolUse", sourcePid: 900, cmuxTerminalId: nextTermId });
+    assert.strictEqual(api.sessions.get("s1").cmuxTerminalId, nextTermId);
+    assert.strictEqual(api.sessions.get("s1").cmuxSocket, null);
+
+    // Resumed outside cmux: the SessionStart carries no terminal, so it is dropped.
+    update(api, { id: "s1", state: "idle", event: "SessionStart", sourcePid: 901 });
+    assert.strictEqual(api.sessions.get("s1").cmuxTerminalId, null);
+
+    // Same sourcePid keeps a terminal change out of play, so SessionStart alone clears it.
+    update(api, {
+      id: "s1",
+      state: "thinking",
+      event: "UserPromptSubmit",
+      sourcePid: 900,
+      cmuxTerminalId: termId,
+      cmuxSocket: socket,
+    });
+    assert.strictEqual(api.sessions.get("s1").cmuxTerminalId, termId);
+    update(api, { id: "s1", state: "idle", event: "SessionStart", sourcePid: 900 });
+    assert.strictEqual(api.sessions.get("s1").cmuxTerminalId, null);
+    assert.strictEqual(api.sessions.get("s1").cmuxSocket, null);
+
+    update(api, { id: "s1", state: "thinking", event: "UserPromptSubmit", sourcePid: 900, cmuxTerminalId: termId });
+    update(api, { id: "s1", state: "working", event: "PreToolUse", sourcePid: 777 });
+    assert.strictEqual(api.sessions.get("s1").cmuxTerminalId, null, "a terminal change drops the terminal");
   });
 
   it("keeps Ghostty terminal id sticky and allows focus-only metadata updates", () => {

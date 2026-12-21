@@ -893,6 +893,7 @@ describe("theme-loader capability metadata", () => {
       petTint: false,
       accessories: false,
       mouthAccessories: false,
+      outfits: [],
       darkAppearance: false,
     });
   });
@@ -912,6 +913,7 @@ describe("theme-loader capability metadata", () => {
       petTint: false,
       accessories: false,
       mouthAccessories: false,
+      outfits: [],
       darkAppearance: false,
     });
 

@@ -57,6 +57,7 @@ describe("theme domain lock", () => {
       themeOverrides: { alpha: { disabled: [] }, beta: {} },
       themeVariant: { alpha: "cozy", beta: "default" },
       idleVisual: { alpha: "a.svg", beta: "b.svg" },
+      petOutfit: { alpha: "work", beta: "work" },
       petTint: { alpha: "red", beta: "blue" },
       petAccessory: { alpha: "hat", beta: "none" },
       petMouthAccessory: { alpha: "pipe", beta: "none" },
@@ -68,12 +69,14 @@ describe("theme domain lock", () => {
       "idleVisual",
       "petAccessory",
       "petMouthAccessory",
+      "petOutfit",
       "petTint",
       "themeOverrides",
       "themeVariant",
     ]);
     assert.deepStrictEqual(patch.themeOverrides, { beta: {} });
     assert.deepStrictEqual(patch.themeVariant, { beta: "default" });
+    assert.deepStrictEqual(patch.petOutfit, { beta: "work" });
     assert.deepStrictEqual(patch.idleVisual, { beta: "b.svg" });
   });
 });

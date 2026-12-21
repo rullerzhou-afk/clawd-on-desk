@@ -177,6 +177,21 @@ describe("local terminal frontend availability", () => {
     }
   });
 
+  it("does not infer a cmux tab from a daemon ancestor or its launcher", async () => {
+    const source = "101 100 node\n100 200 zsh\n200 900 /Applications/cmux.app/Contents/Resources/bin/cmux-tui"
+      + "\n900 1 /Applications/iTerm.app/Contents/MacOS/iTerm2";
+    const processes = source + "\n901 1 /Applications/cmux.app/Contents/MacOS/cmux";
+    const entry = { ...cli, tmuxSocket: null, cmuxTerminalId: "term_" + "a".repeat(32) };
+    const running = await inspect([entry], { processes });
+    assert.equal(running.results.get("cli").focusMetadata.sourcePid, 200);
+    const stopped = await inspect([entry], { processes: source });
+    assert.equal(stopped.results.get("cli").canFocus, false);
+    for (const change of [{ sourcePid: 100 }, { cmuxTerminalId: null }, { cmuxTerminalId: "term_bad" }]) {
+      const { results } = await inspect([{ ...entry, ...change }], { processes });
+      assert.equal(results.get("cli").canFocus, false);
+    }
+  });
+
   it("does not mistake a cmux or Superset CLI helper for its GUI", async () => {
     for (const app of ["cmux", "Superset"]) {
       const processes = "101 100 claude\n100 901 zsh\n901 1 /Applications/" + app + ".app/Contents/Resources/bin/" + app;

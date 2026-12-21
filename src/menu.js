@@ -545,6 +545,14 @@ module.exports = function initMenu(ctx) {
     return openMenuFromOwner(menu, { onClosed: onClose, onGivenUp: onClose });
   }
 
+  let animationRecoveryRequested = false;
+  function recoverAnimationAfterMenu() {
+    if (!animationRecoveryRequested || ctx.menuOpen) return;
+    animationRecoveryRequested = false;
+    if (ctx.isQuitting || ctx.petHidden) return;
+    ctx.recoverPetAnimation();
+  }
+
   // The main pet's menu. Its close work restores the main pet; when opening is given up the
   // menu never showed, so there is nothing to restore.
   function popupMenuAt(menu) {
@@ -579,6 +587,7 @@ module.exports = function initMenu(ctx) {
             }
           }
         }
+        recoverAnimationAfterMenu();
       },
     });
   }
@@ -618,7 +627,7 @@ module.exports = function initMenu(ctx) {
       : (SIZES[ctx.currentSize] || ctx.getCurrentPixelSize(wa));
     const x = Math.round(wa.x + (wa.width - size.width) / 2);
     const y = Math.round(wa.y + (wa.height - size.height) / 2);
-    ctx.applyPetWindowBounds({ x, y, width: size.width, height: size.height });
+    ctx.applyPetWindowBounds({ x, y, width: size.width, height: size.height }, { manualPlacement: true });
     ctx.syncHitWin();
     ctx.repositionBubbles();
     ctx.flushRuntimeStateToPrefs();
@@ -694,6 +703,17 @@ module.exports = function initMenu(ctx) {
         click: () => ctx.openSettingsWindow(),
       },
     ];
+    if (isMac && typeof ctx.recoverPetAnimation === "function") {
+      appGroup.push({
+        label: t("recoverPetAnimation"),
+        enabled: !ctx.petHidden && !ctx.getMiniTransitioning(),
+        click: () => {
+          // The native click can arrive on either side of the popup callback.
+          animationRecoveryRequested = true;
+          recoverAnimationAfterMenu();
+        },
+      });
+    }
     // #329: surface the update item alongside the other app actions when one is
     // available.
     if (typeof ctx.getUpdateMenuItem === "function") {

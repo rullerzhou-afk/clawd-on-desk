@@ -67,6 +67,44 @@ function defaultInstalledFlagSkipMessage(agentName, reason) {
     : `${agentName} integration sync skipped`;
 }
 
+// Installers that look the Node binary up themselves (synchronously, on the
+// main thread) when handed no nodeBin; pi and omp use that directory to find
+// their own command. Startup resolves the path once, off the main thread, and
+// hands it to each of these.
+const SHARED_NODE_BIN_AGENTS = Object.freeze(new Set([
+  "gemini-cli",
+  "antigravity-cli",
+  "cursor-agent",
+  "copilot-cli",
+  "codebuddy",
+  "workbuddy",
+  "grok-build",
+  "kiro-cli",
+  "kirocrew",
+  "kiro-desktop",
+  "kimi-cli",
+  "qwen-code",
+  "zcode",
+  "codewhale",
+  "codex",
+  "pi",
+  "omp",
+  "qoder",
+  "reasonix",
+  "qoderwork",
+  "traecode",
+  "qwenwork",
+  "minimax",
+]));
+
+// Installers treat `nodeBin: null` differently from an absent key (some skip
+// their own lookup and write nothing), so the key is only added for a real path.
+function sharedNodeBinOption(options = {}) {
+  return typeof options.nodeBin === "string" && options.nodeBin
+    ? { nodeBin: options.nodeBin }
+    : {};
+}
+
 function createIntegrationSyncRuntime(options = {}) {
   const ctx = options.ctx || {};
   const getHookServerPort = options.getHookServerPort;
@@ -78,6 +116,9 @@ function createIntegrationSyncRuntime(options = {}) {
   const getAgentIntegrationOptions = typeof options.getAgentIntegrationOptions === "function"
     ? options.getAgentIntegrationOptions
     : (() => ({}));
+  const resolveNodeBinAsync = typeof options.resolveNodeBinAsync === "function"
+    ? options.resolveNodeBinAsync
+    : () => require("../hooks/server-config.js").resolveNodeBinAsync();
   const startClaudeSettingsWatcher = options.startClaudeSettingsWatcher;
   const stopClaudeSettingsWatcher = options.stopClaudeSettingsWatcher;
   const platform = options.platform || process.platform;
@@ -169,11 +210,11 @@ function createIntegrationSyncRuntime(options = {}) {
     }
   }
 
-  function syncGeminiHooks() {
+  function syncGeminiHooks(options = {}) {
     try {
-      if (typeof ctx.syncGeminiHooksImpl === "function") return ctx.syncGeminiHooksImpl();
+      if (typeof ctx.syncGeminiHooksImpl === "function") return ctx.syncGeminiHooksImpl(sharedNodeBinOption(options));
       const { registerGeminiHooks } = require("../hooks/gemini-install.js");
-      const result = registerGeminiHooks({ silent: true });
+      const result = registerGeminiHooks({ silent: true, ...sharedNodeBinOption(options) });
       if (hasPositiveCount(result.added) || hasPositiveCount(result.updated)) {
         console.log(`Clawd: synced Gemini hooks (added ${result.added}, updated ${result.updated})`);
       }
@@ -184,11 +225,11 @@ function createIntegrationSyncRuntime(options = {}) {
     }
   }
 
-  function syncAntigravityHooks() {
+  function syncAntigravityHooks(options = {}) {
     try {
-      if (typeof ctx.syncAntigravityHooksImpl === "function") return ctx.syncAntigravityHooksImpl();
+      if (typeof ctx.syncAntigravityHooksImpl === "function") return ctx.syncAntigravityHooksImpl(sharedNodeBinOption(options));
       const { registerAntigravityHooks, registerAntigravityStatusline } = require("../hooks/antigravity-install.js");
-      const result = registerAntigravityHooks({ silent: true });
+      const result = registerAntigravityHooks({ silent: true, ...sharedNodeBinOption(options) });
       if (hasPositiveCount(result.added) || hasPositiveCount(result.updated)) {
         console.log(`Clawd: synced Antigravity hooks (added ${result.added}, updated ${result.updated})`);
       }
@@ -197,7 +238,7 @@ function createIntegrationSyncRuntime(options = {}) {
       // statusline), so a skip here is expected and must not affect the
       // hooks-sync status returned below.
       try {
-        const statuslineResult = registerAntigravityStatusline({ silent: true });
+        const statuslineResult = registerAntigravityStatusline({ silent: true, ...sharedNodeBinOption(options) });
         if (statuslineResult.changed) {
           console.log("Clawd: registered Antigravity statusline (context usage)");
         }
@@ -230,11 +271,11 @@ function createIntegrationSyncRuntime(options = {}) {
     }
   }
 
-  function syncWorkBuddyHooks() {
+  function syncWorkBuddyHooks(options = {}) {
     try {
-      if (typeof ctx.syncWorkBuddyHooksImpl === "function") return ctx.syncWorkBuddyHooksImpl();
+      if (typeof ctx.syncWorkBuddyHooksImpl === "function") return ctx.syncWorkBuddyHooksImpl(sharedNodeBinOption(options));
       const { registerWorkBuddyHooks } = require("../hooks/workbuddy-install.js");
-      const result = registerWorkBuddyHooks({ silent: true });
+      const result = registerWorkBuddyHooks({ silent: true, ...sharedNodeBinOption(options) });
       if (hasPositiveCount(result.added) || hasPositiveCount(result.updated)) {
         console.log(`Clawd: synced WorkBuddy hooks (added ${result.added}, updated ${result.updated})`);
       }
@@ -246,11 +287,11 @@ function createIntegrationSyncRuntime(options = {}) {
     }
   }
 
-  function syncGrokBuildHooks() {
+  function syncGrokBuildHooks(options = {}) {
     try {
-      if (typeof ctx.syncGrokBuildHooksImpl === "function") return ctx.syncGrokBuildHooksImpl();
+      if (typeof ctx.syncGrokBuildHooksImpl === "function") return ctx.syncGrokBuildHooksImpl(sharedNodeBinOption(options));
       const { registerGrokHooks } = require("../hooks/grok-install.js");
-      const result = registerGrokHooks({ silent: true });
+      const result = registerGrokHooks({ silent: true, ...sharedNodeBinOption(options) });
       if (result && result.status === "skipped") {
         return { status: "skipped", reason: "grok-not-installed" };
       }
@@ -264,11 +305,11 @@ function createIntegrationSyncRuntime(options = {}) {
     }
   }
 
-  function syncTraeCodeHooks() {
+  function syncTraeCodeHooks(options = {}) {
     try {
-      if (typeof ctx.syncTraeCodeHooksImpl === "function") return ctx.syncTraeCodeHooksImpl();
+      if (typeof ctx.syncTraeCodeHooksImpl === "function") return ctx.syncTraeCodeHooksImpl(sharedNodeBinOption(options));
       const { registerTraeCodeHooks } = require("../hooks/traecode-install.js");
-      const result = registerTraeCodeHooks({ silent: true });
+      const result = registerTraeCodeHooks({ silent: true, ...sharedNodeBinOption(options) });
       if (hasPositiveCount(result.added) || hasPositiveCount(result.updated)) {
         console.log(`Clawd: synced TraeCode hooks (added ${result.added}, updated ${result.updated})`);
       }
@@ -279,11 +320,11 @@ function createIntegrationSyncRuntime(options = {}) {
     }
   }
 
-  function syncKiroDesktopHooks() {
+  function syncKiroDesktopHooks(options = {}) {
     try {
-      if (typeof ctx.syncKiroDesktopHooksImpl === "function") return ctx.syncKiroDesktopHooksImpl();
+      if (typeof ctx.syncKiroDesktopHooksImpl === "function") return ctx.syncKiroDesktopHooksImpl(sharedNodeBinOption(options));
       const { registerKiroDesktopHooks } = require("../hooks/kiro-desktop-install.js");
-      const result = registerKiroDesktopHooks({ silent: true });
+      const result = registerKiroDesktopHooks({ silent: true, ...sharedNodeBinOption(options) });
       if (hasPositiveCount(result.added) || hasPositiveCount(result.updated)) {
         console.log(`Clawd: synced Kiro IDE hooks (added ${result.added}, updated ${result.updated})`);
       }
@@ -294,11 +335,11 @@ function createIntegrationSyncRuntime(options = {}) {
     }
   }
 
-  function syncMinimaxHooks() {
+  function syncMinimaxHooks(options = {}) {
     try {
-      if (typeof ctx.syncMinimaxHooksImpl === "function") return ctx.syncMinimaxHooksImpl();
+      if (typeof ctx.syncMinimaxHooksImpl === "function") return ctx.syncMinimaxHooksImpl(sharedNodeBinOption(options));
       const { installMinimaxPlugin } = require("../hooks/minimax-install.js");
-      const result = installMinimaxPlugin({ silent: true });
+      const result = installMinimaxPlugin({ silent: true, ...sharedNodeBinOption(options) });
       if (hasPositiveCount(result.added) || hasPositiveCount(result.updated)) {
         console.log(`Clawd: synced MiniMax Code plugin (added ${result.added}, updated ${result.updated})`);
       }
@@ -309,11 +350,11 @@ function createIntegrationSyncRuntime(options = {}) {
     }
   }
 
-  function syncKiroHooks() {
+  function syncKiroHooks(options = {}) {
     try {
-      if (typeof ctx.syncKiroHooksImpl === "function") return ctx.syncKiroHooksImpl();
+      if (typeof ctx.syncKiroHooksImpl === "function") return ctx.syncKiroHooksImpl(sharedNodeBinOption(options));
       const { registerKiroHooks } = require("../hooks/kiro-install.js");
-      const result = registerKiroHooks({ silent: true });
+      const result = registerKiroHooks({ silent: true, ...sharedNodeBinOption(options) });
       if (hasPositiveCount(result.added) || hasPositiveCount(result.updated)) {
         console.log(`Clawd: synced Kiro hooks (added ${result.added}, updated ${result.updated})`);
       }
@@ -329,6 +370,7 @@ function createIntegrationSyncRuntime(options = {}) {
     const registrationOptions = {
       silent: true,
       preserveDisabled: syncOptions.automatic !== false,
+      ...sharedNodeBinOption(syncOptions),
     };
     try {
       if (typeof ctx.syncKiroCrewHooksImpl === "function") return ctx.syncKiroCrewHooksImpl(registrationOptions);
@@ -348,11 +390,11 @@ function createIntegrationSyncRuntime(options = {}) {
     return syncKiroCrewHooks({ ...options, automatic: false });
   }
 
-  function syncKimiHooks() {
+  function syncKimiHooks(options = {}) {
     try {
-      if (typeof ctx.syncKimiHooksImpl === "function") return ctx.syncKimiHooksImpl();
+      if (typeof ctx.syncKimiHooksImpl === "function") return ctx.syncKimiHooksImpl(sharedNodeBinOption(options));
       const { registerKimiHooks } = require("../hooks/kimi-install.js");
-      const result = registerKimiHooks({ silent: true });
+      const result = registerKimiHooks({ silent: true, ...sharedNodeBinOption(options) });
       if (hasPositiveCount(result.added) || hasPositiveCount(result.updated)) {
         console.log(`Clawd: synced Kimi hooks (added ${result.added}, updated ${result.updated})`);
       }
@@ -363,11 +405,11 @@ function createIntegrationSyncRuntime(options = {}) {
     }
   }
 
-  function syncQwenHooks() {
+  function syncQwenHooks(options = {}) {
     try {
-      if (typeof ctx.syncQwenHooksImpl === "function") return ctx.syncQwenHooksImpl();
+      if (typeof ctx.syncQwenHooksImpl === "function") return ctx.syncQwenHooksImpl(sharedNodeBinOption(options));
       const { registerQwenCodeHooks } = require("../hooks/qwen-code-install.js");
-      const result = registerQwenCodeHooks({ silent: true });
+      const result = registerQwenCodeHooks({ silent: true, ...sharedNodeBinOption(options) });
       if (hasPositiveCount(result.added) || hasPositiveCount(result.updated)) {
         console.log(`Clawd: synced Qwen hooks (added ${result.added}, updated ${result.updated})`);
       }
@@ -378,11 +420,11 @@ function createIntegrationSyncRuntime(options = {}) {
     }
   }
 
-  function syncZcodeHooks() {
+  function syncZcodeHooks(options = {}) {
     try {
-      if (typeof ctx.syncZcodeHooksImpl === "function") return ctx.syncZcodeHooksImpl();
+      if (typeof ctx.syncZcodeHooksImpl === "function") return ctx.syncZcodeHooksImpl(sharedNodeBinOption(options));
       const { registerZcodeHooks } = require("../hooks/zcode-install.js");
-      const result = registerZcodeHooks({ silent: true });
+      const result = registerZcodeHooks({ silent: true, ...sharedNodeBinOption(options) });
       if (hasPositiveCount(result.added) || hasPositiveCount(result.updated)) {
         console.log(`Clawd: synced ZCode hooks (added ${result.added}, updated ${result.updated})`);
       }
@@ -393,11 +435,11 @@ function createIntegrationSyncRuntime(options = {}) {
     }
   }
 
-  function syncCodexHooks() {
+  function syncCodexHooks(options = {}) {
     try {
-      if (typeof ctx.syncCodexHooksImpl === "function") return ctx.syncCodexHooksImpl();
+      if (typeof ctx.syncCodexHooksImpl === "function") return ctx.syncCodexHooksImpl(sharedNodeBinOption(options));
       const { registerCodexHooks } = require("../hooks/codex-install.js");
-      const result = registerCodexHooks({ silent: true });
+      const result = registerCodexHooks({ silent: true, ...sharedNodeBinOption(options) });
       if (hasPositiveCount(result.added) || hasPositiveCount(result.updated)) {
         console.log(`Clawd: synced Codex hooks (added ${result.added}, updated ${result.updated})`);
       }
@@ -446,11 +488,11 @@ function createIntegrationSyncRuntime(options = {}) {
     }
   }
 
-  function syncCursorHooks() {
+  function syncCursorHooks(options = {}) {
     try {
       const result = typeof ctx.syncCursorHooksImpl === "function"
-        ? ctx.syncCursorHooksImpl()
-        : require("../hooks/cursor-install.js").registerCursorHooks({ silent: true });
+        ? ctx.syncCursorHooksImpl(sharedNodeBinOption(options))
+        : require("../hooks/cursor-install.js").registerCursorHooks({ silent: true, ...sharedNodeBinOption(options) });
       if (hasPositiveCount(result.added) || hasPositiveCount(result.updated)) {
         console.log(`Clawd: synced Cursor hooks (added ${result.added}, updated ${result.updated})`);
       }
@@ -461,11 +503,11 @@ function createIntegrationSyncRuntime(options = {}) {
     }
   }
 
-  function syncCopilotHooks() {
+  function syncCopilotHooks(options = {}) {
     try {
-      if (typeof ctx.syncCopilotHooksImpl === "function") return ctx.syncCopilotHooksImpl();
+      if (typeof ctx.syncCopilotHooksImpl === "function") return ctx.syncCopilotHooksImpl(sharedNodeBinOption(options));
       const { registerCopilotHooks } = require("../hooks/copilot-install.js");
-      const result = registerCopilotHooks({ silent: true });
+      const result = registerCopilotHooks({ silent: true, ...sharedNodeBinOption(options) });
       if (hasPositiveCount(result.added) || hasPositiveCount(result.updated)) {
         console.log(`Clawd: synced Copilot hooks (added ${result.added}, updated ${result.updated})`);
       }
@@ -545,11 +587,11 @@ function createIntegrationSyncRuntime(options = {}) {
     }
   }
 
-  function syncPiExtension() {
+  function syncPiExtension(options = {}) {
     try {
-      if (typeof ctx.syncPiExtensionImpl === "function") return ctx.syncPiExtensionImpl();
+      if (typeof ctx.syncPiExtensionImpl === "function") return ctx.syncPiExtensionImpl(sharedNodeBinOption(options));
       const { registerPiExtension } = require("../hooks/pi-install.js");
-      const result = registerPiExtension({ silent: true });
+      const result = registerPiExtension({ silent: true, ...sharedNodeBinOption(options) });
       if (result.installed && result.updated) {
         console.log("Clawd: synced Pi extension");
       }
@@ -560,11 +602,11 @@ function createIntegrationSyncRuntime(options = {}) {
     }
   }
 
-  function syncOmpExtension() {
+  function syncOmpExtension(options = {}) {
     try {
-      if (typeof ctx.syncOmpExtensionImpl === "function") return ctx.syncOmpExtensionImpl();
+      if (typeof ctx.syncOmpExtensionImpl === "function") return ctx.syncOmpExtensionImpl(sharedNodeBinOption(options));
       const { registerOmpExtension } = require("../hooks/omp-install.js");
-      const result = registerOmpExtension({ silent: true });
+      const result = registerOmpExtension({ silent: true, ...sharedNodeBinOption(options) });
       if (result.installed && result.updated) {
         console.log("Clawd: synced OMP extension");
       }
@@ -646,11 +688,11 @@ function createIntegrationSyncRuntime(options = {}) {
     }
   }
 
-  function syncQoderHooks() {
+  function syncQoderHooks(options = {}) {
     try {
-      if (typeof ctx.syncQoderHooksImpl === "function") return ctx.syncQoderHooksImpl();
+      if (typeof ctx.syncQoderHooksImpl === "function") return ctx.syncQoderHooksImpl(sharedNodeBinOption(options));
       const { registerQoderHooks } = require("../hooks/qoder-install.js");
-      const result = registerQoderHooks({ silent: true });
+      const result = registerQoderHooks({ silent: true, ...sharedNodeBinOption(options) });
       if (hasPositiveCount(result.added) || hasPositiveCount(result.updated)) {
         console.log(`Clawd: synced Qoder hooks (added ${result.added}, updated ${result.updated})`);
       }
@@ -661,11 +703,11 @@ function createIntegrationSyncRuntime(options = {}) {
     }
   }
 
-  function syncCodewhaleHooks() {
+  function syncCodewhaleHooks(options = {}) {
     try {
-      if (typeof ctx.syncCodewhaleHooksImpl === "function") return ctx.syncCodewhaleHooksImpl();
+      if (typeof ctx.syncCodewhaleHooksImpl === "function") return ctx.syncCodewhaleHooksImpl(sharedNodeBinOption(options));
       const { registerCodewhaleHooks } = require("../hooks/codewhale-install.js");
-      const result = registerCodewhaleHooks({ silent: true });
+      const result = registerCodewhaleHooks({ silent: true, ...sharedNodeBinOption(options) });
       if (hasPositiveCount(result.added) || hasPositiveCount(result.updated)) {
         console.log(`Clawd: synced CodeWhale hooks (added ${result.added}, updated ${result.updated})`);
       }
@@ -676,11 +718,11 @@ function createIntegrationSyncRuntime(options = {}) {
     }
   }
 
-  function syncReasonixHooks() {
+  function syncReasonixHooks(options = {}) {
     try {
-      if (typeof ctx.syncReasonixHooksImpl === "function") return ctx.syncReasonixHooksImpl();
+      if (typeof ctx.syncReasonixHooksImpl === "function") return ctx.syncReasonixHooksImpl(sharedNodeBinOption(options));
       const { registerReasonixHooks } = require("../hooks/reasonix-install.js");
-      const result = registerReasonixHooks({ silent: true });
+      const result = registerReasonixHooks({ silent: true, ...sharedNodeBinOption(options) });
       if (hasPositiveCount(result.added) || hasPositiveCount(result.updated)) {
         console.log(`Clawd: synced Reasonix hooks (added ${result.added}, updated ${result.updated})`);
       }
@@ -691,11 +733,11 @@ function createIntegrationSyncRuntime(options = {}) {
     }
   }
 
-  function syncQoderWorkHooks() {
+  function syncQoderWorkHooks(options = {}) {
     try {
-      if (typeof ctx.syncQoderWorkHooksImpl === "function") return ctx.syncQoderWorkHooksImpl();
+      if (typeof ctx.syncQoderWorkHooksImpl === "function") return ctx.syncQoderWorkHooksImpl(sharedNodeBinOption(options));
       const { registerQoderWorkHooks } = require("../hooks/qoderwork-install.js");
-      const result = registerQoderWorkHooks({ silent: true });
+      const result = registerQoderWorkHooks({ silent: true, ...sharedNodeBinOption(options) });
       if (hasPositiveCount(result.added) || hasPositiveCount(result.updated)) {
         console.log(`Clawd: synced QoderWork hooks (added ${result.added}, updated ${result.updated})`);
       }
@@ -706,11 +748,11 @@ function createIntegrationSyncRuntime(options = {}) {
     }
   }
 
-  function syncQwenWorkHooks() {
+  function syncQwenWorkHooks(options = {}) {
     try {
-      if (typeof ctx.syncQwenWorkHooksImpl === "function") return ctx.syncQwenWorkHooksImpl();
+      if (typeof ctx.syncQwenWorkHooksImpl === "function") return ctx.syncQwenWorkHooksImpl(sharedNodeBinOption(options));
       const { registerQwenWorkHooks } = require("../hooks/qwenwork-install.js");
-      const result = registerQwenWorkHooks({ silent: true });
+      const result = registerQwenWorkHooks({ silent: true, ...sharedNodeBinOption(options) });
       if (hasPositiveCount(result.added) || hasPositiveCount(result.updated)) {
         console.log(`Clawd: synced QwenWork hooks (added ${result.added}, updated ${result.updated})`);
       }
@@ -861,7 +903,37 @@ function createIntegrationSyncRuntime(options = {}) {
     }
   }
 
-  function syncEnabledStartupIntegrations() {
+  // A startup round only runs its shared-Node syncers if it is still the
+  // newest round when the lookup comes back; cancel bumps the counter so the
+  // in-flight round gives up.
+  let startupSyncRound = 0;
+
+  function cancelStartupIntegrationSync() {
+    startupSyncRound += 1;
+  }
+
+  // A throwing gate must not abandon the other agents or reject the round.
+  function passesStartupSyncGate(agentId) {
+    try {
+      return Boolean(shouldSyncAgentIntegration(agentId));
+    } catch (err) {
+      console.warn(`Clawd: failed to check whether ${agentId} should sync at startup:`, err && err.message ? err.message : err);
+      return false;
+    }
+  }
+
+  // Each syncer catches its own errors, but that catch reads `err.message`, so
+  // an installer (or a test double) that throws a non-Error such as null
+  // escapes it. One such agent must not abandon the rest of the round.
+  function runStartupSyncer(agentId, sync, options) {
+    try {
+      sync(options);
+    } catch (err) {
+      console.warn(`Clawd: failed to sync ${agentId} integration at startup:`, err && err.message ? err.message : err);
+    }
+  }
+
+  async function syncEnabledStartupIntegrations() {
     // Fire-and-forget: the sync loop must not wait on a PowerShell read. The
     // platform gate is here so non-Windows hosts never start one.
     if (platform === "win32") {
@@ -872,18 +944,53 @@ function createIntegrationSyncRuntime(options = {}) {
           err && err.message ? err.message : err
         ));
     }
+    const round = ++startupSyncRound;
     if (shouldManageClaudeHooks() && shouldSyncAgentIntegration("claude-code")) {
       const result = syncClawdHooks({ source: "startup", automatic: true });
       if (result && typeof result === "object" && typeof result.then === "function") {
-        result.then(() => startClaudeSettingsWatcher());
+        // Without the catch, a rejected sync or a throwing watcher start would
+        // surface as an unhandled rejection.
+        result
+          .then(() => {
+            if (round === startupSyncRound) startClaudeSettingsWatcher();
+          })
+          .catch((err) => {
+            console.warn("Clawd: failed to finish the startup Claude hook sync:", err && err.message ? err.message : err);
+          });
       } else {
         startClaudeSettingsWatcher();
       }
     }
-    // Other agents' syncs are independent files and run in parallel — they do
-    // not wait for Claude's (possibly queued/async) sync to settle.
+    // Syncers that need no shared Node path run first: DSH in particular must
+    // not be delayed past a concurrent Settings uninstall. The shared-Node
+    // syncers follow in table order once the Node lookup has resolved. Each
+    // syncer starts in that order; only the asynchronous work it kicks off
+    // (such as Claude's queued sync) overlaps with the syncers after it.
+    const sharedNodeSyncers = [];
     for (const [agentId, sync] of Object.entries(AGENT_INTEGRATION_SYNCERS)) {
-      if (shouldSyncAgentIntegration(agentId)) sync(readAgentIntegrationOptions(agentId));
+      if (!passesStartupSyncGate(agentId)) continue;
+      if (SHARED_NODE_BIN_AGENTS.has(agentId)) sharedNodeSyncers.push([agentId, sync]);
+      else runStartupSyncer(agentId, sync, readAgentIntegrationOptions(agentId));
+    }
+    if (!sharedNodeSyncers.length) return;
+
+    // One async lookup serves every shared-Node installer; without it each one
+    // probes the login shell synchronously on the main thread.
+    let nodeBin = null;
+    try {
+      const resolved = await resolveNodeBinAsync();
+      nodeBin = typeof resolved === "string" ? resolved : null;
+    } catch (err) {
+      console.warn("Clawd: failed to resolve the Node path for startup sync:", err && err.message ? err.message : err);
+    }
+    if (round !== startupSyncRound) return;
+
+    for (const [agentId, sync] of sharedNodeSyncers) {
+      if (!passesStartupSyncGate(agentId)) continue;
+      // The lookup took time, so the agent's saved options may have changed
+      // since this round started; its own nodeBin wins over the shared path.
+      const options = readAgentIntegrationOptions(agentId);
+      runStartupSyncer(agentId, sync, nodeBin ? { nodeBin, ...options } : options);
     }
   }
 
@@ -921,6 +1028,7 @@ function createIntegrationSyncRuntime(options = {}) {
     stopIntegrationForAgent,
     uninstallIntegrationForAgent,
     syncEnabledStartupIntegrations,
+    cancelStartupIntegrationSync,
   };
 }
 

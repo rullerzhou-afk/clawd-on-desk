@@ -1,0 +1,2 @@
+!insertmacro CLAWD_INCLUDE_WITH_DIAGNOSTICS installUtil.nsh
+!define CLAWD_INSTALL_UTIL_WIRED

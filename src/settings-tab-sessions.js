@@ -6,7 +6,9 @@
 (function initSettingsTabSessions(root) {
   const SESSIONS_IN_PLACE_KEYS = new Set([
     "sessionHudEnabled",
+    "sessionStatusBadgeEnabled",
     "sessionHudShowStateLabels",
+    "sessionHudStateLabelStyle",
     "sessionHudShowElapsed",
     "sessionHudShowContextUsage",
     "sessionHudCleanupDetached",
@@ -540,8 +542,42 @@
     return list;
   }
 
-  // Returns the row array directly so the Session HUD section can lay them out
-  // as ordinary rows; the name is kept for the original call site.
+  function hudLabelStyleDisabled() {
+    return !state.snapshot?.sessionHudEnabled || state.snapshot.sessionHudShowStateLabels === false;
+  }
+
+  function buildHudLabelStyleRow() {
+    const row = helpers.buildSettingRow({
+      labelKey: "rowSessionHudStateLabelStyle",
+      descriptionKey: "rowSessionHudStateLabelStyleDesc",
+    });
+    const picker = helpers.buildSettingsSelect({
+      className: "session-hud-label-style",
+      focusKey: "sessionHudStateLabelStyle",
+      ariaLabel: t("rowSessionHudStateLabelStyle"),
+      value: state.snapshot?.sessionHudStateLabelStyle || "classic",
+      disabled: hudLabelStyleDisabled(),
+      options: [
+        { value: "classic", label: t("sessionHudStyleClassic") },
+        { value: "text", label: t("sessionHudStyleText") },
+        { value: "dot-text", label: t("sessionHudStyleDotText") },
+      ],
+      async onChange(next) {
+        try {
+          const result = await window.settingsAPI.update("sessionHudStateLabelStyle", next);
+          if (result && result.status === "ok") return true;
+          throw new Error(result?.message || "unknown error");
+        } catch (err) {
+          ops.showToast(t("toastSaveFailed") + err.message, { error: true });
+          return false;
+        }
+      },
+    });
+    state.mountedControls.sessionHudStateLabelStyle = picker;
+    row.controlElement.appendChild(picker.element);
+    return row.element;
+  }
+
   function buildSessionHudOptionsList(sessionHudControlsEnabled) {
     return [
       helpers.buildSwitchRow({
@@ -549,11 +585,17 @@
         labelKey: "rowSessionHudMaster",
       }),
       helpers.buildSwitchRow({
+        key: "sessionStatusBadgeEnabled",
+        labelKey: "rowSessionStatusBadge",
+        descKey: "rowSessionStatusBadgeDesc",
+      }),
+      helpers.buildSwitchRow({
         key: "sessionHudShowStateLabels",
         labelKey: "rowSessionHudStateLabels",
         descKey: "rowSessionHudStateLabelsDesc",
         disabled: !sessionHudControlsEnabled,
       }),
+      buildHudLabelStyleRow(),
       helpers.buildSwitchRow({
         key: "sessionHudShowElapsed",
         labelKey: "rowSessionHudElapsed",
@@ -727,6 +769,10 @@
     const keys = changes ? Object.keys(changes) : [];
     if (keys.length === 0) return false;
     if (!keys.every((key) => SESSIONS_IN_PLACE_KEYS.has(key))) return false;
+    const styleChanged = keys.includes("sessionHudStateLabelStyle");
+    const labelsChanged = keys.includes("sessionHudEnabled") || keys.includes("sessionHudShowStateLabels");
+    const stylePicker = state.mountedControls.sessionHudStateLabelStyle;
+    if ((styleChanged || labelsChanged) && (!stylePicker || !document.body.contains(stylePicker.element))) return false;
     if (keys.includes("sessionHudEnabled")
       && !SESSION_HUD_CHILD_SWITCH_KEYS.every((key) => getMountedGeneralSwitch(key))) {
       return false;
@@ -747,6 +793,7 @@
       }
     }
     for (const key of keys) {
+      if (key === "sessionHudStateLabelStyle") continue;
       if (key === "quotaRingDisplayMode") continue;
       if (key === "quotaAlertThresholds") continue;
       if (SESSION_CLEANUP_NUMBER_KEYS.has(key)) continue;
@@ -754,6 +801,7 @@
       if (!meta || !document.body.contains(meta.element)) return false;
     }
     for (const key of keys) {
+      if (key === "sessionHudStateLabelStyle") continue;
       if (key === "quotaAlertThresholds") continue;
       if (key === "quotaRingDisplayMode") {
         state.mountedControls.quotaRingDisplayMode.setValue(
@@ -773,6 +821,8 @@
       });
     }
     if (keys.includes("sessionHudEnabled") && !syncSessionHudChildSwitchesDisabled()) return false;
+    if (styleChanged) stylePicker.setValue(state.snapshot.sessionHudStateLabelStyle || "classic");
+    if (labelsChanged) stylePicker.setDisabled(hudLabelStyleDisabled());
     if (keys.includes("quotaAlertThresholds") || keys.includes("quotaAlertsEnabled")) {
       state.mountedControls.quotaAlertThresholds.syncFromSnapshot();
       if (typeof state.mountedControls.quotaAlertThresholds.syncVisibility === "function") {

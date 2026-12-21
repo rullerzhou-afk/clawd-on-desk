@@ -218,6 +218,9 @@ function makeServer(overrides = {}) {
     readRuntimePort: () => null,
     writeRuntimeConfig: () => true,
     clearRuntimeConfig: () => true,
+    // Startup resolves the Node path once before the shared-Node syncers run;
+    // a settled null keeps CI off the real lookup and adds no nodeBin key.
+    resolveNodeBinAsyncImpl: async () => null,
     platform: "win32",
     fs: {
       watch(_dir, callback) {
@@ -303,18 +306,28 @@ describe("server Claude hook management", () => {
     assert.deepStrictEqual(missing, []);
   });
 
-  it("startup syncs Claude hooks and starts watcher when automatic management is enabled", () => {
+  // Startup order: Claude, then the syncers that need no shared Node path, then
+  // the shared-Node syncers once the startup Node lookup has resolved.
+  const IMMEDIATE_SYNC_CALLS = ["deepseek-harness", "opencode", "mimocode", "openclaw", "hermes"];
+  const SHARED_NODE_SYNC_CALLS = [
+    "gemini", "antigravity", "cursor", "copilot", "codebuddy", "workbuddy", "grok-build",
+    "kiro", "kirocrew", "kiro-desktop", "kimi", "qwen", "zcode", "codewhale", "codex",
+    "pi", "omp", "qoder", "reasonix", "qoderwork", "traecode", "qwenwork", "minimax",
+  ];
+
+  it("startup syncs Claude hooks and starts watcher when automatic management is enabled", async () => {
     const { api, syncCalls, getWatcher } = makeServer({
       manageClaudeHooksAutomatically: true,
     });
 
     api.startHttpServer();
+    await api.whenStartupIntegrationsSynced();
 
-    assert.deepStrictEqual(syncCalls, ["claude", "gemini", "antigravity", "cursor", "copilot", "codebuddy", "workbuddy", "grok-build", "kiro", "kirocrew", "kiro-desktop", "kimi", "qwen", "zcode", "codewhale", "codex", "deepseek-harness", "opencode", "mimocode", "pi", "omp", "openclaw", "hermes", "qoder", "reasonix", "qoderwork", "traecode", "qwenwork", "minimax"]);
+    assert.deepStrictEqual(syncCalls, ["claude", ...IMMEDIATE_SYNC_CALLS, ...SHARED_NODE_SYNC_CALLS]);
     assert.ok(getWatcher(), "watcher should start when management is enabled");
   });
 
-  it("startup skips Hermes plugin sync quietly when Hermes is not installed", () => {
+  it("startup skips Hermes plugin sync quietly when Hermes is not installed", async () => {
     const warnings = [];
     const originalWarn = console.warn;
     console.warn = (...args) => warnings.push(args.join(" "));
@@ -326,8 +339,9 @@ describe("server Claude hook management", () => {
       });
 
       api.startHttpServer();
+      await api.whenStartupIntegrationsSynced();
 
-      assert.deepStrictEqual(syncCalls, ["claude", "gemini", "antigravity", "cursor", "copilot", "codebuddy", "workbuddy", "grok-build", "kiro", "kirocrew", "kiro-desktop", "kimi", "qwen", "zcode", "codewhale", "codex", "deepseek-harness", "opencode", "mimocode", "pi", "omp", "openclaw", "qoder", "reasonix", "qoderwork", "traecode", "qwenwork", "minimax"]);
+      assert.deepStrictEqual(syncCalls, ["claude", "deepseek-harness", "opencode", "mimocode", "openclaw", ...SHARED_NODE_SYNC_CALLS]);
       assert.ok(getWatcher(), "watcher should start when management is enabled");
       assert.strictEqual(warnings.some((line) => /Hermes/i.test(line)), false);
     } finally {
@@ -335,38 +349,185 @@ describe("server Claude hook management", () => {
     }
   });
 
-  it("startup skips Claude sync/watcher but still syncs other agents when automatic management is disabled", () => {
+  it("startup skips Claude sync/watcher but still syncs other agents when automatic management is disabled", async () => {
     const { api, syncCalls, getWatcher } = makeServer({
       manageClaudeHooksAutomatically: false,
     });
 
     api.startHttpServer();
+    await api.whenStartupIntegrationsSynced();
 
-    assert.deepStrictEqual(syncCalls, ["gemini", "antigravity", "cursor", "copilot", "codebuddy", "workbuddy", "grok-build", "kiro", "kirocrew", "kiro-desktop", "kimi", "qwen", "zcode", "codewhale", "codex", "deepseek-harness", "opencode", "mimocode", "pi", "omp", "openclaw", "hermes", "qoder", "reasonix", "qoderwork", "traecode", "qwenwork", "minimax"]);
+    assert.deepStrictEqual(syncCalls, [...IMMEDIATE_SYNC_CALLS, ...SHARED_NODE_SYNC_CALLS]);
     assert.strictEqual(getWatcher(), null);
   });
 
-  it("startup skips automatic hook/plugin sync for disabled agents", () => {
+  it("startup skips automatic hook/plugin sync for disabled agents", async () => {
     const disabled = new Set(["gemini-cli", "antigravity-cli", "cursor-agent", "kiro-cli", "opencode", "pi", "openclaw"]);
     const { api, syncCalls, getWatcher } = makeServer({
       isAgentEnabled: (agentId) => !disabled.has(agentId),
     });
 
     api.startHttpServer();
+    await api.whenStartupIntegrationsSynced();
 
-    assert.deepStrictEqual(syncCalls, ["claude", "copilot", "codebuddy", "workbuddy", "grok-build", "kirocrew", "kiro-desktop", "kimi", "qwen", "zcode", "codewhale", "codex", "deepseek-harness", "mimocode", "omp", "hermes", "qoder", "reasonix", "qoderwork", "traecode", "qwenwork", "minimax"]);
+    assert.deepStrictEqual(syncCalls, ["claude", "deepseek-harness", "mimocode", "hermes", "copilot", "codebuddy", "workbuddy", "grok-build", "kirocrew", "kiro-desktop", "kimi", "qwen", "zcode", "codewhale", "codex", "omp", "qoder", "reasonix", "qoderwork", "traecode", "qwenwork", "minimax"]);
     assert.ok(getWatcher(), "Claude watcher should still start when Claude is enabled");
   });
 
-  it("startup skips Claude hook sync and watcher when Claude Code is disabled", () => {
+  it("startup skips Claude hook sync and watcher when Claude Code is disabled", async () => {
     const { api, syncCalls, getWatcher } = makeServer({
       isAgentEnabled: (agentId) => agentId !== "claude-code",
     });
 
     api.startHttpServer();
+    await api.whenStartupIntegrationsSynced();
 
-    assert.deepStrictEqual(syncCalls, ["gemini", "antigravity", "cursor", "copilot", "codebuddy", "workbuddy", "grok-build", "kiro", "kirocrew", "kiro-desktop", "kimi", "qwen", "zcode", "codewhale", "codex", "deepseek-harness", "opencode", "mimocode", "pi", "omp", "openclaw", "hermes", "qoder", "reasonix", "qoderwork", "traecode", "qwenwork", "minimax"]);
+    assert.deepStrictEqual(syncCalls, [...IMMEDIATE_SYNC_CALLS, ...SHARED_NODE_SYNC_CALLS]);
     assert.strictEqual(getWatcher(), null);
+  });
+
+  it("startup node lookup: resolves the Node path once for the whole startup sync", async () => {
+    let lookups = 0;
+    const { api, syncCalls } = makeServer({
+      resolveNodeBinAsyncImpl: async () => {
+        lookups += 1;
+        return "/shared/node";
+      },
+    });
+
+    api.startHttpServer();
+    await api.whenStartupIntegrationsSynced();
+
+    assert.strictEqual(lookups, 1);
+    assert.deepStrictEqual(syncCalls, ["claude", ...IMMEDIATE_SYNC_CALLS, ...SHARED_NODE_SYNC_CALLS]);
+  });
+
+  it("startup node lookup: the synced signal resolves only after the shared-Node syncers ran", async () => {
+    let releaseLookup = null;
+    const { api, syncCalls } = makeServer({
+      resolveNodeBinAsyncImpl: () => new Promise((resolve) => { releaseLookup = resolve; }),
+    });
+
+    let settled = false;
+    const synced = api.whenStartupIntegrationsSynced().then(() => { settled = true; });
+    api.startHttpServer();
+    await Promise.resolve();
+    assert.strictEqual(settled, false);
+    assert.deepStrictEqual(syncCalls, ["claude", ...IMMEDIATE_SYNC_CALLS]);
+
+    releaseLookup("/shared/node");
+    await synced;
+
+    assert.strictEqual(settled, true);
+    assert.strictEqual(syncCalls.includes("gemini"), true);
+  });
+
+  it("startup node lookup: cleanup before the queued startup callback runs leaves every syncer untouched", async () => {
+    let queuedStartup = null;
+    const { api, syncCalls } = makeServer({ setImmediate: (fn) => { queuedStartup = fn; } });
+
+    api.startHttpServer();
+    assert.deepStrictEqual(syncCalls, []);
+    assert.strictEqual(typeof queuedStartup, "function");
+
+    api.cleanup();
+    await api.whenStartupIntegrationsSynced();
+    queuedStartup();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepStrictEqual(syncCalls, []);
+  });
+
+  it("startup node lookup: cleanup during the Node lookup runs no shared-Node syncer and settles the signal", async () => {
+    let releaseLookup = null;
+    const { api, syncCalls } = makeServer({
+      resolveNodeBinAsyncImpl: () => new Promise((resolve) => { releaseLookup = resolve; }),
+    });
+
+    api.startHttpServer();
+    assert.deepStrictEqual(syncCalls, ["claude", ...IMMEDIATE_SYNC_CALLS]);
+
+    api.cleanup();
+    await api.whenStartupIntegrationsSynced();
+    releaseLookup("/shared/node");
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepStrictEqual(syncCalls, ["claude", ...IMMEDIATE_SYNC_CALLS]);
+  });
+
+  it("startup node lookup: cancelling after the startup callback was queued runs no syncer", async () => {
+    let queuedStartup = null;
+    const { api, syncCalls } = makeServer({ setImmediate: (fn) => { queuedStartup = fn; } });
+
+    api.startHttpServer();
+    api.cancelStartupIntegrationSync();
+    assert.strictEqual(typeof queuedStartup, "function");
+
+    queuedStartup();
+    await api.whenStartupIntegrationsSynced();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepStrictEqual(syncCalls, []);
+  });
+
+  it("startup node lookup: a dynamic port whose runtime write fails still settles the synced signal", async () => {
+    const { api, syncCalls } = makeServer({
+      getPortCandidates: () => [24567],
+      writeRuntimeConfig: () => false,
+    });
+
+    assert.strictEqual(await api.startHttpServer(), null);
+    await api.whenStartupIntegrationsSynced();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepStrictEqual(syncCalls, []);
+  });
+
+  it("startup node lookup: a final bind failure still settles the synced signal", async () => {
+    const { api, syncCalls } = makeServer({
+      getPortCandidates: () => [23333, 23334],
+      // Every candidate reports EADDRINUSE asynchronously, as a real net.Server
+      // would when another process holds the port.
+      createHttpServer: () => {
+        const server = new EventEmitter();
+        server.listen = (port) => {
+          process.nextTick(() => {
+            const err = new Error(`listen EADDRINUSE: address already in use 127.0.0.1:${port}`);
+            err.code = "EADDRINUSE";
+            server.emit("error", err);
+          });
+        };
+        server.close = () => {};
+        return server;
+      },
+    });
+
+    assert.strictEqual(await api.startHttpServer(), null);
+    await api.whenStartupIntegrationsSynced();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepStrictEqual(syncCalls, []);
+  });
+
+  it("startup node lookup: a rejected startup round warns once and still settles the synced signal", async () => {
+    const warnings = [];
+    const originalWarn = console.warn;
+    console.warn = (...args) => warnings.push(args.map(String).join(" "));
+    try {
+      const { api } = makeServer({
+        shouldSyncAgentIntegration: (agentId) => {
+          if (agentId === "claude-code") throw new Error("prefs unreadable");
+          return true;
+        },
+      });
+
+      api.startHttpServer();
+      await api.whenStartupIntegrationsSynced();
+
+      assert.deepStrictEqual(warnings, ["Clawd: startup integration sync failed: prefs unreadable"]);
+    } finally {
+      console.warn = originalWarn;
+    }
   });
 
   it("stopClaudeSettingsWatcher is safe to call repeatedly", () => {
@@ -594,16 +755,19 @@ describe("server Claude hook management", () => {
     assert.ok(srv.syncCalls.includes("claude"), "the watcher must migrate the env hook via the wired resolver");
   });
 
-  it("disconnect-style restart does not reinstall Claude hooks when management stays disabled", () => {
+  it("disconnect-style restart does not reinstall Claude hooks when management stays disabled", async () => {
     const first = makeServer({ manageClaudeHooksAutomatically: false });
     first.api.startHttpServer();
+    await first.api.whenStartupIntegrationsSynced();
     first.api.cleanup();
 
     const second = makeServer({ manageClaudeHooksAutomatically: false });
     second.api.startHttpServer();
+    await second.api.whenStartupIntegrationsSynced();
 
-    assert.deepStrictEqual(first.syncCalls, ["gemini", "antigravity", "cursor", "copilot", "codebuddy", "workbuddy", "grok-build", "kiro", "kirocrew", "kiro-desktop", "kimi", "qwen", "zcode", "codewhale", "codex", "deepseek-harness", "opencode", "mimocode", "pi", "omp", "openclaw", "hermes", "qoder", "reasonix", "qoderwork", "traecode", "qwenwork", "minimax"]);
-    assert.deepStrictEqual(second.syncCalls, ["gemini", "antigravity", "cursor", "copilot", "codebuddy", "workbuddy", "grok-build", "kiro", "kirocrew", "kiro-desktop", "kimi", "qwen", "zcode", "codewhale", "codex", "deepseek-harness", "opencode", "mimocode", "pi", "omp", "openclaw", "hermes", "qoder", "reasonix", "qoderwork", "traecode", "qwenwork", "minimax"]);
+    const withoutClaude = [...IMMEDIATE_SYNC_CALLS, ...SHARED_NODE_SYNC_CALLS];
+    assert.deepStrictEqual(first.syncCalls, withoutClaude);
+    assert.deepStrictEqual(second.syncCalls, withoutClaude);
   });
 
   it("repairIntegrationForAgent uses the Codex official hook repair path", () => {
@@ -1899,24 +2063,36 @@ describe("Codex official hook turn tracking", () => {
 // #1250: extra Claude config folders (CLAUDE_CONFIG_DIR profiles) get the same
 // hook set as the primary folder, through the same queue, with per-folder
 // verify. Real installer against temp folders; env is isolated so the host's
-// own CLAUDE_CONFIG_DIR / node discovery never leaks in.
+// own CLAUDE_CONFIG_DIR / node discovery never leaks in. The Claude version
+// and Node path are pinned too so the hook form follows the platform instead
+// of the host's installed Claude Code: Windows normally writes exec form (an
+// ambient CLAWD_WSL_DISTRO still bypasses the injected env and forces legacy),
+// POSIX writes the legacy command form.
 function withIsolatedClaudeProfileRegister(run) {
   const { registerHooksAsync } = require("../hooks/install.js");
   return withPatchedInstallModule({
-    registerHooksAsync: (options) => registerHooksAsync({ ...options, env: {} }),
+    registerHooksAsync: (options) => registerHooksAsync({
+      ...options,
+      env: {},
+      claudeVersionInfo: { version: "2.1.235", source: "test", status: "known" },
+      nodeBin: process.execPath,
+    }),
   }, run);
 }
 
 function clawdHookCommandCount(settingsPath) {
   const fs = require("node:fs");
+  const { claudeHookHasMarker } = require("../hooks/json-utils");
   if (!fs.existsSync(settingsPath)) return 0;
   const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
   let count = 0;
   for (const entries of Object.values(settings.hooks || {})) {
     if (!Array.isArray(entries)) continue;
     for (const entry of entries) {
+      if (!entry || typeof entry !== "object") continue;
       for (const hook of Array.isArray(entry.hooks) ? entry.hooks : [entry]) {
-        if (hook && typeof hook.command === "string" && hook.command.includes("clawd-hook.js")) count++;
+        if (!hook) continue;
+        if (claudeHookHasMarker(hook, "clawd-hook.js")) count++;
       }
     }
   }
@@ -2264,5 +2440,53 @@ describe("server Claude hooks across extra config folders", () => {
       }
     }));
   }
+
+  it("PR #1513 follow-up: counts Clawd hooks in legacy and exec forms while skipping malformed entries", () => {
+    const fs = require("node:fs");
+    const os = require("node:os");
+    const path = require("node:path");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-hook-count-"));
+    const count = (name, settings) => {
+      const settingsPath = path.join(root, `${name}.json`);
+      fs.writeFileSync(settingsPath, JSON.stringify(settings));
+      return clawdHookCommandCount(settingsPath);
+    };
+    const wrapped = (hook) => ({ hooks: { Stop: [{ matcher: "", hooks: [hook] }] } });
+    try {
+      assert.strictEqual(
+        count("legacy", wrapped({ type: "command", command: 'node "/x/hooks/clawd-hook.js" Stop' })),
+        1
+      );
+      assert.strictEqual(
+        count("exec", wrapped({
+          type: "command",
+          command: "C:\\nodejs\\node.exe",
+          args: ["C:\\clawd\\hooks\\clawd-hook.js", "Stop"],
+        })),
+        1
+      );
+      assert.strictEqual(
+        count("third-party", wrapped({ type: "command", command: 'node "/x/hooks/third-party.js" Stop' })),
+        0
+      );
+      assert.strictEqual(
+        count("exec-later-arg", wrapped({
+          type: "command",
+          command: "C:\\nodejs\\node.exe",
+          args: ["C:\\clawd\\hooks\\third-party.js", "clawd-hook.js"],
+        })),
+        0
+      );
+      assert.strictEqual(count("malformed", {
+        hooks: {
+          Stop: [null, "not-an-entry", { matcher: "", hooks: [null, { type: "command", command: "node auto-start.js" }] }],
+          // Non-array event values must be skipped rather than throw.
+          SessionStart: { hooks: [{ type: "command", command: 'node "/x/hooks/clawd-hook.js"' }] },
+        },
+      }), 0);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 
 });

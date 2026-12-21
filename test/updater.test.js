@@ -1,6 +1,7 @@
 const { describe, it, beforeEach, mock } = require("node:test");
 const assert = require("node:assert");
 const path = require("node:path");
+const { AUTO_START_ARG } = require("../hooks/auto-start");
 const { createHttpError, HttpExecutor, newError } = require(require.resolve("builder-util-runtime", {
   paths: [path.dirname(require.resolve("electron-updater"))],
 }));
@@ -1985,6 +1986,62 @@ describe("updater visual flow", () => {
     assert.match(bubbles[2].message, /modified|commit|stash/i);
     assert.match(bubbles[2].detail, /GIT_DIRTY_WORKTREE/);
     assert.match(bubbles[2].detail, /package-lock\.json/);
+  });
+
+  it("strips the auto-start marker from explicit git-update relaunch arguments", async (t) => {
+    const originalArgv = [...process.argv];
+    const relaunchCalls = [];
+    const exitCalls = [];
+    t.mock.method(global, "setTimeout", (callback) => {
+      callback();
+      return null;
+    });
+    process.argv.splice(0, process.argv.length,
+      "electron.exe", ".", AUTO_START_ARG, "--keep-this");
+
+    try {
+      const updater = initUpdater(makeCtx({
+        showUpdateBubble: async (payload) => {
+          if (payload.mode === "available") return "primary";
+          return payload.defaultAction || null;
+        },
+      }), makeDeps({
+        app: {
+          isPackaged: false,
+          getVersion: () => "0.5.10",
+          relaunch(options) { relaunchCalls.push(options); },
+          exit(code) { exitCalls.push(code); },
+        },
+        fsImpl: {
+          statSync: () => ({ isDirectory: () => true }),
+        },
+        execFileImpl(command, args, _options, callback) {
+          const key = `${command} ${args.join(" ")}`;
+          const outputs = {
+            "git rev-parse --abbrev-ref HEAD": "main",
+            "git fetch origin main": "",
+            "git rev-parse HEAD": "localsha",
+            "git rev-parse origin/main": "remotesha",
+            "git show origin/main:package.json": JSON.stringify({ version: "0.5.11" }),
+            "git status --porcelain": "",
+            "git pull origin main": "",
+            "git diff --name-only localsha HEAD": "",
+          };
+          if (!(key in outputs)) return callback(new Error(`unexpected command: ${key}`));
+          return callback(null, outputs[key]);
+        },
+      }));
+
+      await updater.checkForUpdates(true);
+      for (let attempt = 0; attempt < 20 && exitCalls.length === 0; attempt += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+
+      assert.deepStrictEqual(relaunchCalls, [{ args: [".", "--keep-this"] }]);
+      assert.deepStrictEqual(exitCalls, [0]);
+    } finally {
+      process.argv.splice(0, process.argv.length, ...originalArgv);
+    }
   });
 
   it("pulses attention on packaged update download completion so the success sound path runs", async () => {

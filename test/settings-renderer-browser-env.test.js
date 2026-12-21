@@ -16648,6 +16648,51 @@ describe("settings renderer browser environment", () => {
     assert.deepStrictEqual(JSON.parse(JSON.stringify(harness.core.runtime.themeList)), localThemes);
   });
 
+  it("patches the outfit and tint together without losing the saved tint", async () => {
+    const harness = loadThemeTabForTest({
+      themes: [{ id: "clawd", name: "Clawd", builtin: true, active: true,
+        capabilities: { petTint: true, outfits: [{ id: "work", labelKey: "outfitWork" }] } }],
+      snapshot: { petTint: { clawd: "gold" }, petOutfit: { other: "work" } },
+      petTintOptions: [{ id: "none", labelKey: "tintNone" }, { id: "gold", labelKey: "tintGold" }],
+    });
+    harness.content.querySelector(".theme-customize-btn").dispatchEvent({ type: "click" });
+    const outfit = harness.content.querySelector(".pet-outfit-select");
+    const tint = harness.content.querySelector(".pet-tint-select");
+    const apply = petOutfit => harness.core.ops.applyChanges({
+      changes: { petOutfit }, snapshot: { ...harness.core.state.snapshot, petOutfit },
+    });
+    assert.equal(getSelectedPickerValue(outfit), "none");
+    choosePickerOption(outfit, "work");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(harness.updates[0])),
+      { key: "petOutfit", value: { other: "work", clawd: "work" } });
+    apply(harness.updates[0].value);
+    assert.equal(getSelectedPickerValue(tint), "gold");
+    assert.equal(tint.querySelector(".language-picker-trigger").disabled, true);
+    choosePickerOption(outfit, "none");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(harness.updates[1].value)), { other: "work" });
+    apply(harness.updates[1].value);
+    assert.equal(tint.querySelector(".language-picker-trigger").disabled, false);
+    assert.equal(getSelectedPickerValue(tint), "gold");
+  });
+
+  it("keeps the previous selection and tint when saving an outfit fails", async () => {
+    const harness = loadThemeTabForTest({
+      themes: [{ id: "clawd", name: "Clawd", builtin: true, active: true,
+        capabilities: { petTint: true, outfits: [{ id: "work", labelKey: "outfitWork" }] } }],
+      petTintOptions: [{ id: "none", labelKey: "tintNone" }],
+      settingsAPI: { update: async () => ({ status: "error", message: "Failed" }) },
+    });
+    harness.content.querySelector(".theme-customize-btn").dispatchEvent({ type: "click" });
+    const picker = harness.content.querySelector(".pet-outfit-select");
+    choosePickerOption(picker, "work");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(getSelectedPickerValue(picker), "none");
+    const tint = harness.content.querySelector(".pet-tint-select");
+    assert.equal(tint.querySelector(".language-picker-trigger").disabled, false);
+  });
+
   it("opens the active pet detail and saves color independently for that theme", async () => {
     const harness = loadThemeTabForTest({
       themes: [
@@ -16692,6 +16737,7 @@ describe("settings renderer browser environment", () => {
     customizeButton.dispatchEvent({ type: "click" });
     assert.ok(harness.content.querySelector(".theme-detail-back"));
     assert.ok(harness.content.querySelector(".theme-detail-hero"));
+    assert.equal(harness.content.querySelector(".pet-outfit-select"), null);
     assert.strictEqual(harness.content.querySelectorAll(".theme-customization-row").length, 4);
     assert.strictEqual(harness.content.querySelector(".theme-grid"), null);
     assert.strictEqual(harness.content.scrollTop, 0);

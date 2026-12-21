@@ -70,6 +70,22 @@ if (_xwaylandRelaunch) {
   console.error("Clawd: XWayland relaunch failed; continuing under native Wayland (issue #441).");
 }
 
+const {
+  buildRelaunchOptions,
+  maybeSkipNonInteractiveAutoStart,
+  stripAutoStartArgFromArgv,
+} = require("./win-auto-start-desktop-guard");
+const _startupGuard = maybeSkipNonInteractiveAutoStart({
+  app,
+  argv: process.argv,
+  platform: process.platform,
+});
+if (_startupGuard.shouldSkip) {
+  return;
+}
+const _launchedByAutoStart = _startupGuard.launchedByAutoStart;
+if (_launchedByAutoStart) stripAutoStartArgFromArgv(process.argv);
+
 const { clampTextScale, scaleWidth, scaleHeight, resolveTextScaleForKey } = require("./text-scale");
 const { estimateHostBootTimeMs } = require("./host-boot-time");
 const path = require("path");
@@ -107,6 +123,7 @@ const { createDeepseekBalanceRuntime } = require("./deepseek-balance-runtime");
 const {
   getPetTintIdForTheme,
   resolvePetTintPayload,
+  resolvePetOutfitPayload,
   buildPetAccessoryPayload,
   getPetMouthAccessoryIdForTheme,
   buildPetMouthAccessoryPayload,
@@ -512,7 +529,7 @@ function _restartClawdNow() {
   // renderer before the main process starts closing windows.
   setImmediate(() => {
     isQuitting = true;
-    app.relaunch();
+    app.relaunch(buildRelaunchOptions(process.argv));
     app.quit();
   });
 }
@@ -613,6 +630,9 @@ const _settingsController = createSettingsController({
       return removeFromWsl(distro, { agentId, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath });
     },
     cleanupIntegrations: async (options = {}) => {
+      // About cleanup removes every tool, so a startup sync still waiting on its
+      // Node lookup would only re-register what this is about to remove.
+      _server.cancelStartupIntegrationSync();
       // Claude hooks + statusline unregister as one queue task, awaited here so
       // it settles (and any in-flight repair drains) before the generic cleaner
       // runs. hooks/cleanup-integrations.js records this precomputed result
@@ -1209,21 +1229,71 @@ function setAccessoryMirrored(mirrored) {
   syncHitWin();
 }
 
+// A forced release asks the hit window to end the gesture first; this is how
+// long main waits for its reply before finishing the gesture itself. A live
+// window answers within a frame or two (the reply is its own IPC handler's
+// synchronous stop), a stalled one never does. A reply that arrives later is
+// harmless: main skips a late drag-end as already finished, a late
+// end-drag-reaction is held while the pet is still falling, and otherwise
+// ends a pose that has already ended. Such a late message cannot land on a
+// newer gesture: IPC from one renderer arrives in order, so the reply
+// precedes anything a later press in that document sends.
+const STRANDED_DRAG_FINISH_GRACE_MS = 80;
+let petInteractionIpc = null;
+let strandedDragFinishTimer = null;
+// The press that held the drag lock when the hit window last began loading a
+// document. did-start-loading fires before any script of the new document can
+// press, so a lock still held by this press at did-finish-load is a gesture
+// stranded by the previous document.
+let hitLoadStartedHolderPress = null;
+
+// The hit window is told to end the gesture first; when it does not answer in
+// time (stalled, or its document was replaced), main finishes the gesture the
+// way its drag-end would have. The drag id names the gesture, so a window that
+// did answer cannot have the same gesture finished twice; and the finish is
+// bound to the press that held the lock when main asked, so a press that
+// arrived since (a new document after a reload) keeps its own gesture.
+function finishStrandedDragGesture(dragId) {
+  if (strandedDragFinishTimer) clearTimeout(strandedDragFinishTimer);
+  const holderPress = petInteractionIpc.currentDragLockHolderPress();
+  strandedDragFinishTimer = setTimeout(() => {
+    strandedDragFinishTimer = null;
+    // Nothing is left to finish for a closing app or a destroyed pet window.
+    if (isQuitting || !win || win.isDestroyed()) return;
+    try {
+      petInteractionIpc.finishDragGestureOnBehalf(dragId, holderPress);
+    } catch (err) {
+      safeConsoleError("Clawd: stranded drag finish failed:", err && err.message);
+    }
+  }, STRANDED_DRAG_FINISH_GRACE_MS);
+}
+
 const petWindowRuntime = createPetWindowRuntime({
   // Every stranded-lock release entry (bring to primary display, send to
   // display, manual hide) funnels through releaseStrandedDragLock and hence
   // through this hook: one full cross-process cleanup instead of each caller
   // reimplementing it.
-  onStrandedDragLockReleased: (dragId) => {
+  onStrandedDragLockReleased: (dragId, { finishGesture, documentReplaced } = {}) => {
     dragWatchdog.disarm();
     idlePaused = false;
     mouseOverPet = false;
-    // A stalled input window may never acknowledge its forced release.
-    if (isWin) sendRawToRenderer("end-drag-reaction");
     // An alive renderer with a phantom capture (its isDragging still true
     // because the closing event was swallowed) drops it through the normal
     // stop path, so gesture state, drag reaction and the input gate unwind.
-    sendToHitWin("force-drag-release", dragId);
+    // After the document was replaced, a drag may already be running in the
+    // new one and an id-less release would stop it: only a release by the old
+    // drag's own id goes out then. Without a usable id the hit window is left
+    // alone and main's own finish below ends the gesture.
+    if (!documentReplaced || Number.isFinite(dragId)) sendToHitWin("force-drag-release", dragId);
+    // The watchdog's stranded release and the reload recovery: a stalled input
+    // window, or one whose document was replaced mid-drag, never answers, so
+    // main finishes the gesture itself (final clamp, drop, drag pose ends
+    // after landing). The user-invoked releases (bring to primary display,
+    // send to display, hide) place the pet on purpose and only free the lock;
+    // on Windows the drag pose ends at once, since a stalled hit window may
+    // never answer the release.
+    if (finishGesture) finishStrandedDragGesture(dragId);
+    else if (isWin) sendRawToRenderer("end-drag-reaction");
   },
   screen,
   isWin,
@@ -1303,7 +1373,7 @@ const dragWatchdog = createWinDragWatchdog({
   isWin,
   logError: safeConsoleError,
   onStrandedRelease: (dragId) => {
-    if (petWindowRuntime.releaseStrandedDragLock(dragId)) petWindowRuntime.syncHitWin();
+    if (petWindowRuntime.releaseStrandedDragLock(dragId, { finishGesture: true })) petWindowRuntime.syncHitWin();
   },
 });
 
@@ -1450,7 +1520,9 @@ let bubbleFollowPet = _settingsController.get("bubbleFollowPet");
 let bubbleFollowPreference = _settingsController.get("bubbleFollowPreference");
 let bubbleFixedCorner = _settingsController.get("bubbleFixedCorner");
 let sessionHudEnabled = _settingsController.get("sessionHudEnabled");
+let sessionStatusBadgeEnabled = _settingsController.get("sessionStatusBadgeEnabled");
 let sessionHudShowStateLabels = _settingsController.get("sessionHudShowStateLabels");
+let sessionHudStateLabelStyle = _settingsController.get("sessionHudStateLabelStyle");
 let sessionHudShowElapsed = _settingsController.get("sessionHudShowElapsed");
 let sessionHudShowContextUsage = _settingsController.get("sessionHudShowContextUsage");
 let sessionHudShowQuota = _settingsController.get("sessionHudShowQuota");
@@ -1794,13 +1866,52 @@ function requestClickReaction(file, duration) {
   });
 }
 
+// The renderer's released-pose fallback (a lost state reply, or media that
+// failed) swaps its file itself, without a visual request, so the projection
+// would keep naming the drag pose and its hit box. The renderer names the file
+// it is loading; only its two fallback targets are accepted.
+//
+// Accept it only while the released drag pose is still main's latest intent.
+// A renderer load failure leaves it so: the pending request is cleared and the
+// drag pose stays committed. A lost state reply stays pending instead, and the
+// projection's own settlement timeout re-requests it. Any newer intent has
+// either a request in flight or another visual committed.
+function requestReleasedPoseFallbackVisual(file) {
+  if (typeof file !== "string" || !file || _mini.getMiniMode() || _mini.getMiniTransitioning()) return false;
+  if (petWindowRuntime.isDragLocked()) return false;
+  const snapshot = displayedVisualProjection?.getSnapshot();
+  if (!snapshot || snapshot.requested) return false;
+  const theme = getActiveTheme();
+  if (!isThemeDragReactionVisual(snapshot.committed, theme)) return false;
+  const state = _state.getCurrentState();
+  // Known limit: a mirrored variant, a low-power static substitute or an
+  // idle-animation file is refused here; the projection then keeps the drag
+  // file until the next state change, as before.
+  if (file === _state.getCurrentSvg()) {
+    return !!requestDisplayedVisual(state, file, { logicalState: state });
+  }
+  const initialIdleFile = getIdleVisualChoice() || (theme && theme.states && theme.states.idle?.[0]);
+  if (file !== initialIdleFile) return false;
+  return !!requestDisplayedVisual("idle", file, { logicalState: state });
+}
+
+function isThemeDragReactionVisual(visual, theme) {
+  const drag = theme?.reactions?.drag;
+  return !!(drag && visual?.source === "reaction" && visual.themeId === theme._id
+    && visual.file && [drag.file, drag.fileLeft, drag.fileRight].includes(visual.file));
+}
+
 // state.js has already recorded the new logical state. Do not supersede a
 // physical drag with a routine state refresh: a two-argument state-change
 // without options. A state-change with options is an explicit request (restart
-// the animation, a settlement callback, or resume-from-reaction carrying
-// { resumeFromReaction: true }) and skips this filter. The resume request
-// must skip it: the drag lock it sees may already belong to the next press,
-// which never ends a drag, so nothing else would deliver the state.
+// the animation, a settlement callback) and skips this filter. That includes
+// resume-from-reaction carrying { resumeFromReaction: true }: the drag lock it
+// sees may already belong to the next press, which never ends a drag, so
+// nothing else would deliver the state. A drag's resume from an earlier
+// gesture is dropped by the resume-from-reaction handler in
+// pet-interaction-ipc.js while the lock is still held by a press that has
+// started its drag pose; one that arrives after that press has released is
+// not dropped, and reaches this filter as an explicit request.
 function keepHeldDragForRefresh(state, file) {
   if (!isWin || !["idle", "working", "thinking"].includes(state)
       || !petWindowRuntime.isDragLocked() || doNotDisturb || pendingPermissions.length
@@ -1810,10 +1921,7 @@ function keepHeldDragForRefresh(state, file) {
 
   const snapshot = displayedVisualProjection?.getSnapshot();
   const active = snapshot?.requested || snapshot?.committed;
-  const theme = getActiveTheme();
-  const drag = theme?.reactions?.drag;
-  return !!(drag && active?.source === "reaction" && active.themeId === theme._id
-    && active.file && [drag.file, drag.fileLeft, drag.fileRight].includes(active.file));
+  return isThemeDragReactionVisual(active, getActiveTheme());
 }
 
 function sendToRenderer(channel, ...args) {
@@ -1823,6 +1931,12 @@ function sendToRenderer(channel, ...args) {
     const isRoutineRefresh = args.length === 2;
     if (isRoutineRefresh && keepHeldDragForRefresh(args[0], args[1])) return;
     return requestDisplayedVisual(args[0], args[1], args[2] || {});
+  }
+  if (channel === "pet-outfit-change" || channel === "pet-tint-change") {
+    // The next preload must see live wardrobe changes even after a crash.
+    const config = rendererConfigChannel.getPetConfig();
+    const key = channel === "pet-outfit-change" ? "petOutfitPayload" : "petTintPayload";
+    if (config) rendererConfigChannel.setPetConfig({ ...config, [key]: args[0] });
   }
   return sendRawToRenderer(channel, ...args);
 }
@@ -1916,11 +2030,12 @@ function syncHitStateAfterLoad() {
   });
 }
 
-function syncRendererStateAfterLoad({ includeStartupRecovery = true } = {}) {
+function syncRendererStateAfterLoad({ includeStartupRecovery = true, restoreVisualOnly = false } = {}) {
   syncSoundPreloads();
   const activeTheme = getActiveTheme();
   const tintId = getPetTintIdForTheme(petTint, activeTheme && activeTheme._id);
   sendToRenderer("pet-tint-change", resolvePetTintPayload(tintId, activeTheme));
+  sendToRenderer("pet-outfit-change", resolvePetOutfitPayload(_settingsController.get("petOutfit"), activeTheme));
   deliverAccessorySlotsSnapshot(activeTheme);
   sendToRenderer("low-power-idle-mode-change", lowPowerIdleMode);
   // A reloaded renderer starts with the switch off and no power reading; this
@@ -1933,6 +2048,19 @@ function syncRendererStateAfterLoad({ includeStartupRecovery = true } = {}) {
     // startup recovery) drops it. Re-send the current seam clip so a
     // contained mini stays clipped instead of bleeding onto the neighbour.
     _mini.syncContainedClip();
+  }
+  if (restoreVisualOnly) {
+    // #1461: state may have advanced during navigation. Repaint the current
+    // selection without re-entering applyState (sounds, timers, hit reactions).
+    // Reloading drops old reaction timers and the new page cancels any reaction
+    // it has, so no resume-from-reaction will arrive.
+    idlePaused = false;
+    if (doNotDisturb) sendToRenderer("dnd-change", true);
+    sendToRenderer("roam-heading", roamHeadingLeft);
+    requestDisplayedVisual(_state.getCurrentState(), _state.getCurrentSvg());
+    setForceEyeResend(true);
+    _tick.resetPointerBridge();
+    return;
   }
   if (doNotDisturb) {
     sendToRenderer("dnd-change", true);
@@ -2118,31 +2246,30 @@ let sendSessionHudI18n = () => {};
 let getSessionHudReservedOffset = () => 0;
 let getSessionHudWindow = () => null;
 let getQuotaRingWindow = () => null;
+let getSessionStatusBadgeWindow = () => null;
+let noteDashboardShown = () => {};
 
 function getVisibleSessionHudBounds() {
   try {
-    const hudWindow = getSessionHudWindow();
-    if (
-      !hudWindow
-      || (typeof hudWindow.isDestroyed === "function" && hudWindow.isDestroyed())
-      || (typeof hudWindow.isVisible === "function" && !hudWindow.isVisible())
-      || typeof hudWindow.getBounds !== "function"
-    ) {
-      return [];
-    }
-    const bounds = hudWindow.getBounds();
-    if (
-      !bounds
-      || !Number.isFinite(bounds.x)
-      || !Number.isFinite(bounds.y)
-      || !Number.isFinite(bounds.width)
-      || bounds.width <= 0
-      || !Number.isFinite(bounds.height)
-      || bounds.height <= 0
-    ) {
-      return [];
-    }
-    return [{ x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height }];
+    return [getSessionHudWindow(), getSessionStatusBadgeWindow()]
+      .filter((window) => window
+        && (typeof window.isDestroyed !== "function" || !window.isDestroyed())
+        && (typeof window.isVisible !== "function" || window.isVisible())
+        && typeof window.getBounds === "function")
+      .map((window) => window.getBounds())
+      .filter((bounds) => bounds
+        && Number.isFinite(bounds.x)
+        && Number.isFinite(bounds.y)
+        && Number.isFinite(bounds.width)
+        && bounds.width > 0
+        && Number.isFinite(bounds.height)
+        && bounds.height > 0)
+      .map((bounds) => ({
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+      }));
   } catch {
     return [];
   }
@@ -2164,6 +2291,43 @@ const themeFadeSequencer = createThemeFadeSequencer({
   fadeInMs: THEME_SWITCH_FADE_IN_MS,
   fallbackMs: THEME_SWITCH_FADE_FALLBACK_MS,
 });
+
+// Keep the load intent until the document finishes, even if the opacity
+// fallback fires first. A late manual reload must not run startup recovery.
+// It also tells the main-frame did-fail-load listener that the failure belongs
+// to a recovery reload, which is the only kind that warns.
+let animationRecoveryPending = false;
+
+function showAnimationRecoveryRetryDialog() {
+  if (isQuitting || !win || win.isDestroyed() || petWindowRuntime.isPetEffectivelyHidden()) return;
+  void electronDialog.showMessageBox(win, {
+    type: "warning", message: t("recoverPetAnimationRetry"), buttons: [t("dismiss")],
+  }).catch(() => {});
+}
+
+function recoverPetAnimation() {
+  if (!isMac || themeFadeSequencer.isActive()) return;
+  const canReload = () => !isQuitting && !menuOpen && !themeRuntime.isReloadInProgress()
+    && !_state.isSettingsPreviewVisual() && petWindowRuntime.canRecoverPetAnimation();
+  let reloadIssued = false;
+  // Once a reload is issued, the main-frame did-fail-load listener owns its
+  // warning, including failures reported after the fallback timer fires.
+  const onFallback = () => {
+    if (!reloadIssued) showAnimationRecoveryRetryDialog();
+  };
+  if (!canReload()) return showAnimationRecoveryRetryDialog();
+  themeFadeSequencer.run({
+    reloadRenderOnly(renderWin) {
+      // A drag or transition can start during the fade-out.
+      if (!canReload() || !petWindowRuntime.reloadWindowWebContents(renderWin)) return false;
+      animationRecoveryPending = true;
+      reloadIssued = true;
+      resetDisplayedVisualProjection("manual-animation-recovery", { preserveCommitted: true });
+      return true;
+    },
+    onFallback,
+  });
+}
 
 function setForceEyeResend(value) {
   forceEyeResend = !!value;
@@ -2214,6 +2378,7 @@ const topmostRuntime = createTopmostRuntime({
   getUpdateBubbleWindow: () => _updateBubble.getBubbleWindow(),
   getSessionHudWindow: () => getSessionHudWindow(),
   getQuotaRingWindow: () => getQuotaRingWindow(),
+  getSessionStatusBadgeWindow: () => getSessionStatusBadgeWindow(),
   getContextMenuOwner: () => contextMenuOwner,
   getNearestWorkArea,
   getPetWindowBounds,
@@ -2561,6 +2726,7 @@ function buildRendererThemeConfig(accessorySnapshot = null) {
     const tintId = getPetTintIdForTheme(tintSelections, activeTheme && activeTheme._id);
     const canonical = accessorySnapshot || getPetAccessorySlotsSnapshot(activeTheme);
     cfg.idleDefaultVisual = getIdleVisualChoice();
+    cfg.petOutfitPayload = resolvePetOutfitPayload(_settingsController.get("petOutfit"), activeTheme);
     cfg.petTintPayload = resolvePetTintPayload(tintId, activeTheme);
     if (canonical) {
       cfg.accessorySlots = {
@@ -2960,6 +3126,7 @@ function releasePowerSaveBlocker() {
 function getHitRectScreen(bounds) { return petWindowRuntime.getHitRectScreen(bounds); }
 function getUpdateBubbleAnchorRect(bounds) { return petWindowRuntime.getUpdateBubbleAnchorRect(bounds); }
 function getSessionHudAnchorRect(bounds) { return petWindowRuntime.getSessionHudAnchorRect(bounds); }
+function getPetBodyRect(bounds) { return petWindowRuntime.getPetBodyRect(bounds); }
 
 // ── KDE Plasma Wayland eye follow (#1410) — src/linux-kwin-cursor.js ──
 // Under the XWayland relaunch the X11 cursor query freezes over native Wayland
@@ -3085,6 +3252,8 @@ function focusTerminalSession(session, sessionId, requestSource, focusHandoff = 
     orcaPaneKey: target.orcaPaneKey,
     herdrPaneId: target.herdrPaneId,
     herdrSocket: target.herdrSocket,
+    cmuxTerminalId: target.cmuxTerminalId,
+    cmuxSocket: target.cmuxSocket,
     ghosttyTerminalId: target.ghosttyTerminalId,
     sessionId: String(sessionId),
     agentId: session.agentId,
@@ -3204,6 +3373,7 @@ const openDashboardSessionFolder = createSessionFolderOpener({
 });
 
 const _dashboard = require("./dashboard")({
+  onSessionListShown: () => noteDashboardShown(),
   get lang() { return lang; },
   t: (key) => translate(key),
   getSessionSnapshot: () => _state.buildSessionSnapshot(),
@@ -3368,7 +3538,9 @@ const _sessionHud = require("./session-hud")({
   get win() { return win; },
   get petHidden() { return petWindowRuntime.isPetEffectivelyHidden(); },
   get sessionHudEnabled() { return sessionHudEnabled; },
+  get sessionStatusBadgeEnabled() { return sessionStatusBadgeEnabled; },
   get sessionHudShowStateLabels() { return sessionHudShowStateLabels; },
+  get sessionHudStateLabelStyle() { return sessionHudStateLabelStyle; },
   get sessionHudShowElapsed() { return sessionHudShowElapsed; },
   get sessionHudShowContextUsage() { return sessionHudShowContextUsage; },
   get sessionHudShowQuota() { return sessionHudShowQuota; },
@@ -3384,6 +3556,7 @@ const _sessionHud = require("./session-hud")({
   getPetWindowBounds,
   getHitRectScreen,
   getSessionHudAnchorRect,
+  getPetBodyRect,
   getNearestWorkArea,
   getTextScale: () => getTextScaleForPetWindows(),
   getPermissionBubbleBounds: () => _perm.getVisibleBubbleBounds(),
@@ -3400,6 +3573,8 @@ sendSessionHudI18n = _sessionHud.sendI18n;
 getSessionHudReservedOffset = _sessionHud.getHudReservedOffset;
 getSessionHudWindow = _sessionHud.getWindow;
 getQuotaRingWindow = _sessionHud.getQuotaRingWindow;
+getSessionStatusBadgeWindow = _sessionHud.getStatusBadgeWindow;
+noteDashboardShown = _sessionHud.noteDashboardShown;
 
 agentRuntime = createAgentRuntimeMain({
   // Local rollout files survive a host reboot; their old unfinished turns do
@@ -5113,6 +5288,7 @@ const _menuCtx = {
   },
   get tray() { return tray; },
   set tray(v) { tray = v; },
+  recoverPetAnimation,
   get contextMenuOwner() { return contextMenuOwner; },
   set contextMenuOwner(v) { contextMenuOwner = v; },
   get contextMenu() { return contextMenu; },
@@ -5249,7 +5425,9 @@ const SETTINGS_MIRROR_SETTERS = {
   bubbleFollowPreference: (v) => { bubbleFollowPreference = v; },
   bubbleFixedCorner: (v) => { bubbleFixedCorner = v; },
   sessionHudEnabled: (v) => { sessionHudEnabled = v; },
+  sessionStatusBadgeEnabled: (v) => { sessionStatusBadgeEnabled = v; },
   sessionHudShowStateLabels: (v) => { sessionHudShowStateLabels = v; },
+  sessionHudStateLabelStyle: (v) => { sessionHudStateLabelStyle = v; },
   sessionHudShowElapsed: (v) => { sessionHudShowElapsed = v; },
   sessionHudShowContextUsage: (v) => { sessionHudShowContextUsage = v; },
   sessionHudShowQuota: (v) => { sessionHudShowQuota = v; },
@@ -5515,6 +5693,7 @@ const {
   clearUpdateError,
   getUpdateMenuItem,
   getUpdateMenuLabel,
+  markWindowsInstallOnQuit,
   reconcilePendingOnStartup,
   onSilentModeExit: updaterOnSilentModeExit,
   startUpdateScheduler,
@@ -5794,6 +5973,10 @@ registerSessionIpc({
       console.warn("Clawd: failed to pin Session HUD:", result.message);
     }
   },
+  getSessionStatusBadgeWebContents: () => {
+    const badgeWindow = getSessionStatusBadgeWindow();
+    return badgeWindow && !badgeWindow.isDestroyed() && badgeWindow.isVisible() ? badgeWindow.webContents : null;
+  },
   getLanWsServer: () => _lanWss,
 });
 
@@ -5883,39 +6066,72 @@ function createWindow() {
       const hitConfig = themeRuntime.getHitRendererConfig();
       rendererConfigChannel.setHitConfig(hitConfig);
       sendToHitWin("theme-config", hitConfig);
+      // A drag whose pointerup was lost in the previous document still holds
+      // main's lock, and nothing in the new one knows about it. Like the
+      // watchdog and the crash recovery, this is Windows only. The watchdog
+      // covers the case it armed for (mouse, first read already down); every
+      // other drag is released through the watchdog's own entry, so it gets
+      // the same cleanup (watchdog disarmed, hover and idle flags reset, hit
+      // window told to drop) and the same finish on main's behalf. The press
+      // captured when this load began is the stranded gesture's; a press that
+      // took the lock since (a fresh press in the new document) owns its own
+      // gesture, which main leaves alone. The release goes out by the old
+      // drag's own id, since the new document may already be dragging.
+      if (isWin && !dragWatchdog.isArmed() && petWindowRuntime.isDragLocked()
+        && petInteractionIpc.currentDragLockHolderPress() === hitLoadStartedHolderPress) {
+        petWindowRuntime.releaseStrandedDragLock(petInteractionIpc.currentDragLockDragId(), {
+          finishGesture: true,
+          documentReplaced: true,
+        });
+      }
       if (themeRuntime.isReloadInProgress()) return;
       syncHitStateAfterLoad();
     },
     onRenderProcessGone: (details, ownedHitWin) => {
       if (isQuitting || ownedHitWin !== hitWin) return;
       safeConsoleError("hitWin renderer crashed:", details.reason);
-      const interrupted = isWin && petWindowRuntime.isDragLocked();
-      dragWatchdog.disarm();
-      petWindowRuntime.setDragLocked(false);
-      petWindowRuntime.clearDragSnapshot();
-      idlePaused = false;
-      mouseOverPet = false;
+      // The reload must not depend on any cleanup step before it: a hit window
+      // without a document takes no input at all.
       try {
+        const interrupted = isWin && petWindowRuntime.isDragLocked();
+        dragWatchdog.disarm();
+        petWindowRuntime.setDragLocked(false);
+        petWindowRuntime.clearDragSnapshot();
+        idlePaused = false;
+        mouseOverPet = false;
         // The input renderer cannot send drag-end after a crash. Loose drag
-        // bounds can put the whole hit area in a gap between offset displays.
-        if (interrupted && !_mini.getMiniMode() && !_mini.getMiniTransitioning()) {
-          sendToRenderer("end-drag-reaction");
-          const bounds = getPetWindowBounds();
-          const target = bounds && computeFinalDragBounds(bounds, getEffectiveCurrentPixelSize());
-          if (target && (target.x !== bounds.x || target.y !== bounds.y)) {
-            applyPetWindowBounds(target);
-            flushRuntimeStateToPrefs();
+        // bounds can put the whole hit area in a gap between offset displays, and
+        // a pet released in mid-air has to fall. Main finishes the gesture the
+        // way the hit window's drag-end would have, as a step of its own so a
+        // throw there is logged and the reload below still runs.
+        const recoverStep = (label, step) => {
+          try {
+            step();
+          } catch (err) {
+            safeConsoleError(`Could not ${label} after input renderer loss:`, err.message);
           }
-          syncHitWin();
-          syncDisplayedVisualGeometry();
-          repositionAnchoredFloatingSurfaces();
+        };
+        if (interrupted) {
+          if (_mini.getMiniMode() || _mini.getMiniTransitioning()) {
+            // Mini owns the window now; only the pose has to go.
+            recoverStep("end the drag pose", () => sendToRenderer("end-drag-reaction"));
+          } else {
+            recoverStep("restore pet position", () => petInteractionIpc.finishDragGestureOnBehalf());
+          }
         }
-      } catch (err) {
-        safeConsoleError("Could not restore pet position after input renderer loss:", err.message);
       } finally {
-        petWindowRuntime.reloadWindowWebContents(ownedHitWin, { crashKey: "hitWin", details });
+        try {
+          petWindowRuntime.reloadWindowWebContents(ownedHitWin, { crashKey: "hitWin", details });
+        } catch (err) {
+          safeConsoleError("Could not reload hitWin after render-process-gone:", err.message);
+        }
       }
     },
+  });
+  // Registered after the first load has begun, which is fine: nothing can
+  // hold the drag lock before the first document has loaded.
+  hitWin.webContents.on("did-start-loading", () => {
+    hitLoadStartedHolderPress = petInteractionIpc.currentDragLockHolderPress();
   });
 
   // Issue #690 plan §4.3.9: these replace (not supplement) the previous
@@ -5934,7 +6150,7 @@ function createWindow() {
 
   syncSessionHudVisibility();
 
-  registerPetInteractionIpc({
+  const petInteractionIpcHandle = registerPetInteractionIpc({
     ipcMain,
     showContextMenu: (event) => showPetContextMenu(event),
     moveWindowForDrag: () => moveWindowForDrag(),
@@ -5954,6 +6170,7 @@ function createWindow() {
     },
     requestDragReaction,
     requestClickReaction,
+    requestReleasedPoseFallback: requestReleasedPoseFallbackVisual,
     refreshIdleVisualAfterDrag,
     settleVisual: (event, payload) => {
       if (
@@ -5978,6 +6195,7 @@ function createWindow() {
       }
       petWindowRuntime.setDragLocked(value, releaseDelta);
     },
+    isDragLocked: () => petWindowRuntime.isDragLocked(),
     onDragWatchdogStart: (drag) => dragWatchdog.onDragStart(drag),
     onDragWatchdogMove: () => dragWatchdog.onDragMove(),
     onDragWatchdogEnd: () => dragWatchdog.disarm(),
@@ -6007,7 +6225,7 @@ function createWindow() {
     getEffectiveCurrentPixelSize: () => getEffectiveCurrentPixelSize(),
     computeDragEndBounds: (virtualBounds, size) =>
       computeFinalDragBounds(virtualBounds, size, clampToScreenVisual),
-    applyPetWindowBounds: (bounds) => applyPetWindowBounds(bounds),
+    applyPetWindowBounds: (bounds) => applyPetWindowBounds(bounds, { manualPlacement: true }),
     flushRuntimeStateToPrefs: () => flushRuntimeStateToPrefs(),
     reassertWinTopmost: () => reassertWinTopmost(),
     scheduleHwndRecovery: () => scheduleHwndRecovery(),
@@ -6026,6 +6244,7 @@ function createWindow() {
     openTerminalAt: (dir) => openTerminalAt(dir),
     dropLog: (message) => console.log(`Clawd: ${message}`),
   });
+  petInteractionIpc = petInteractionIpcHandle;
 
   registerPermissionIpc({
     ipcMain,
@@ -6095,12 +6314,23 @@ function createWindow() {
   win.webContents.on("did-finish-load", () => {
     deliverRendererThemeConfig();
     petWindowRuntime.resendViewportOffsets();
+    const restoreVisualOnly = animationRecoveryPending;
+    animationRecoveryPending = false;
     if (themeRuntime.isReloadInProgress()) return;
-    syncRendererStateAfterLoad();
+    syncRendererStateAfterLoad({ restoreVisualOnly });
+  });
+  // Main-frame load failures are reported here even after the fade sequencer has
+  // finished and removed its listeners. Only a recovery reload owns this flag.
+  win.webContents.on("did-fail-load", (_event, errorCode, _description, _url, isMainFrame) => {
+    if (!isMainFrame || !animationRecoveryPending) return;
+    animationRecoveryPending = false;
+    // ERR_ABORTED (-3) means another navigation, such as a theme switch, took over.
+    if (errorCode !== -3) showAnimationRecoveryRetryDialog();
   });
 
   // ── Crash recovery: renderer process can die from <object> churn ──
   win.webContents.on("render-process-gone", (_event, details) => {
+    animationRecoveryPending = false;
     safeConsoleError("Renderer crashed:", details.reason);
     setLowPowerIdlePaused(false);
     petWindowRuntime.setDragLocked(false);
@@ -6125,9 +6355,10 @@ function createWindow() {
     if (displayMetricsGeometryTimer) clearTimeout(displayMetricsGeometryTimer);
     displayMetricsGeometryTimer = setTimeout(() => {
       displayMetricsGeometryTimer = null;
-      petWindowRuntime.handleDisplayMetricsChanged();
+      const placed = petWindowRuntime.handleDisplayMetricsChanged();
       settingsWindowRuntime.notifySizeContextChanged();
-      _gravity.resumeSuspended();
+      if (placed) _gravity.startFall();
+      else _gravity.resumeSuspended();
     }, 400);
   };
   // PR #751 second-review C-6 (Codex non-blocking): §4.3.14's
@@ -6155,17 +6386,22 @@ function createWindow() {
   // existing invalidateDisplaysCache() call) — previously only
   // metrics-changed did, leaving a stale inset alive across a monitor
   // unplug/replug or a genuine topology addition.
-  screen.on("display-removed", () => {
+  screen.on("display-removed", (_event, display) => {
     _gravity.suspend();
-    petWindowRuntime.handleDisplayRemoved();
+    const placed = petWindowRuntime.handleDisplayRemoved(display);
     settingsWindowRuntime.notifySizeContextChanged();
-    _gravity.resumeSuspended();
+    if (placed) _gravity.startFall();
+    else _gravity.resumeSuspended();
   });
-  screen.on("display-added", () => {
+  screen.on("display-added", (_event, display) => {
     _gravity.suspend();
-    petWindowRuntime.handleDisplayAdded();
+    const placed = petWindowRuntime.handleDisplayAdded(display);
     settingsWindowRuntime.notifySizeContextChanged();
-    _gravity.resumeSuspended();
+    // A pet that was just placed (restored, or following its display's shifted
+    // origin) may hang above the new workArea: drop it like any other
+    // placement instead of resuming the interrupted fall.
+    if (placed) _gravity.startFall();
+    else _gravity.resumeSuspended();
   });
 
   // textScale is per-display: when the topology changes, window→display
@@ -6507,7 +6743,9 @@ app.on("open-url", (event, url) => {
   codexPetMain.enqueueImportUrl(url);
 });
 
-const gotTheLock = app.requestSingleInstanceLock();
+const gotTheLock = _launchedByAutoStart
+  ? app.requestSingleInstanceLock({ autoStart: true })
+  : app.requestSingleInstanceLock();
 if (!gotTheLock) {
   if (process.argv.includes(REGISTER_PROTOCOL_DEV_ARG)) {
     const protocolRegistered = codexPetMain.registerProtocolClient();
@@ -6528,24 +6766,26 @@ if (!gotTheLock) {
     || _initialPrefsLoad.codexAutoStartAuthoritative === false
   ) ? null : _initialPrefsLoad.snapshot;
   _syncCodexAutoStartGate(startupGateSnapshot, "startup");
-  app.on("second-instance", (_event, commandLine) => {
-    if (petWindowRuntime.isPetEffectivelyHidden()) {
-      meetingMode.noteUserOverride("pet-shown");
-      prepManualPetVisibility();
-      petWindowRuntime.setPetHidden(false);
-    } else {
-      if (win && !win.isDestroyed()) {
-        win.showInactive();
-        keepOutOfTaskbar(win);
+  app.on("second-instance", (_event, commandLine, _workingDirectory, additionalData) => {
+    if (!additionalData || additionalData.autoStart !== true) {
+      if (petWindowRuntime.isPetEffectivelyHidden()) {
+        meetingMode.noteUserOverride("pet-shown");
+        prepManualPetVisibility();
+        petWindowRuntime.setPetHidden(false);
+      } else {
+        if (win && !win.isDestroyed()) {
+          win.showInactive();
+          keepOutOfTaskbar(win);
+        }
+        if (hitWin && !hitWin.isDestroyed()) {
+          hitWin.showInactive();
+          keepOutOfTaskbar(hitWin);
+        }
+        // #525: relaunching while the pet is nominally visible is a "where is my
+        // pet?" signal — showInactive() alone cannot clear a DWM cloak, so run
+        // the cloak recovery path too.
+        petWindowRuntime.recoverIfCloaked();
       }
-      if (hitWin && !hitWin.isDestroyed()) {
-        hitWin.showInactive();
-        keepOutOfTaskbar(hitWin);
-      }
-      // #525: relaunching while the pet is nominally visible is a "where is my
-      // pet?" signal — showInactive() alone cannot clear a DWM cloak, so run
-      // the cloak recovery path too.
-      petWindowRuntime.recoverIfCloaked();
     }
     if (shouldOpenSettingsWindowFromArgv(commandLine)) {
       settingsWindowRuntime.openWhenReady();
@@ -6841,8 +7081,17 @@ if (!gotTheLock) {
     try { startUpdateScheduler(); } catch (err) { updateLog(`scheduler start failed: ${err && err.message}`); }
 
     // Deferred so any startup Codex hook sync has settled before we read the
-    // on-disk hook state; unref'd so it never blocks a fast quit.
-    const codexHookNudgeTimer = setTimeout(maybeNudgeCodexHookHealth, 4000);
+    // on-disk hook state; unref'd so it never blocks a fast quit. The startup
+    // sync now waits on an async Node lookup, so give it a bounded wait.
+    const codexHookNudgeTimer = setTimeout(() => {
+      const startupSyncCap = new Promise((resolve) => {
+        const cap = setTimeout(resolve, 15_000);
+        if (cap && typeof cap.unref === "function") cap.unref();
+      });
+      void Promise.race([_server.whenStartupIntegrationsSynced(), startupSyncCap]).then(() => {
+        if (!isQuitting) maybeNudgeCodexHookHealth();
+      });
+    }, 4000);
     if (codexHookNudgeTimer && typeof codexHookNudgeTimer.unref === "function") codexHookNudgeTimer.unref();
   });
 
@@ -6850,6 +7099,11 @@ if (!gotTheLock) {
     quotaNotificationIpc.dispose();
     companionPets?.dispose();
     isQuitting = true;
+    // A stranded-drag fallback must not finish a gesture on a closing app.
+    if (strandedDragFinishTimer) {
+      clearTimeout(strandedDragFinishTimer);
+      strandedDragFinishTimer = null;
+    }
     if (!appQuitDrainReady) {
       event.preventDefault();
       if (!appQuitDrainStarted) {
@@ -6891,6 +7145,12 @@ if (!gotTheLock) {
     if (_codexRemoteFallbackNotice) _codexRemoteFallbackNotice.dispose();
     claudeTurnAskReminder.dispose();
     _perm.cleanup();
+    // Must precede _server.cleanup(): once the hook port is gone, a SessionStart
+    // hook that finds no marker would cold start Clawd into the installer that
+    // electron-updater is about to run on quit.
+    try { markWindowsInstallOnQuit(); } catch (err) {
+      updateLog(`Could not mark the Windows install on quit: ${err && err.message}`);
+    }
     _server.cleanup();
     if (_lanWss) _lanWss.cleanup();
     _updateBubble.cleanup();

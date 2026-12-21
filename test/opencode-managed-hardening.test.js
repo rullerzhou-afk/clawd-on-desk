@@ -418,10 +418,24 @@ describe("#1026 r1 inspectGeneration strictness", () => {
     return materialized.generationDir;
   }
 
+  // Windows antivirus or the search indexer can briefly hold a freshly written
+  // directory, making rename fail with EPERM/EBUSY/EACCES. Wait briefly and
+  // retry those codes only; every other error and the final attempt propagate.
+  function renameWithRetry(from, to) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return fs.renameSync(from, to);
+      } catch (err) {
+        if (attempt >= 10 || !err || !["EPERM", "EBUSY", "EACCES"].includes(err.code)) throw err;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      }
+    }
+  }
+
   it("rejects a generation directory whose name is not the 64-hex content address", () => {
     const genDir = buildGeneration();
     const renamed = `${genDir}-nothex`;
-    fs.renameSync(genDir, renamed);
+    renameWithRetry(genDir, renamed);
     const result = mg.inspectGeneration(renamed, OPENCODE_CFG, "opencode", { fs });
     assert.strictEqual(result.ok, false);
     assert.strictEqual(result.reason, "generation-dir-not-content-addressed");

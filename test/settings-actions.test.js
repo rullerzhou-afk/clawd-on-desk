@@ -130,6 +130,13 @@ describe("updateRegistry pure-data validators", () => {
     assert.strictEqual(updateRegistry.miniEdge("top", deps).status, "error");
   });
 
+  it("stores outfit selections by safe theme id", () => {
+    for (const value of [{}, { clawd: "work" }]) assert.equal(updateRegistry.petOutfit(value).status, "ok");
+    for (const value of [null, [], "work", { a: "none" }, { a: "other" }, { "../a": "work" }]) {
+      assert.equal(updateRegistry.petOutfit(value).status, "error");
+    }
+  });
+
   it("petTint accepts only safe per-theme catalog selections", () => {
     const deps = { snapshot: baseSnapshot };
     assert.strictEqual(updateRegistry.petTint({}, deps).status, "ok");
@@ -224,10 +231,20 @@ describe("updateRegistry pure-data validators", () => {
     assert.strictEqual(updateRegistry.preMiniY(Infinity, deps).status, "error");
   });
 
+  it("accepts only the supported HUD status label styles", () => {
+    const validate = updateRegistry.sessionHudStateLabelStyle;
+    for (const style of ["classic", "text", "dot-text"]) {
+      assert.strictEqual(validate(style).status, "ok");
+    }
+    for (const invalid of ["", "other", true, null]) {
+      assert.strictEqual(validate(invalid).status, "error");
+    }
+  });
+
   it("function-form boolean fields reject non-booleans", () => {
     const deps = { snapshot: baseSnapshot };
     for (const key of [
-      "sessionHudEnabled", "sessionHudShowElapsed", "sessionHudShowContextUsage", "sessionHudShowQuota", "sessionHudCleanupDetached",
+      "sessionHudEnabled", "sessionStatusBadgeEnabled", "sessionHudShowElapsed", "sessionHudShowContextUsage", "sessionHudShowQuota", "sessionHudCleanupDetached",
       "sessionHudShowStateLabels", "sessionHudPinned",
       "miniMode", "openAtLoginHydrated", "soundMuted", "bubbleFollowPet",
       "hideBubbles", "permissionBubblesEnabled", "lowPowerIdleMode", "deepSleepAnimationOnAc",
@@ -2731,6 +2748,7 @@ describe("removeTheme command", () => {
   it("strips pet tint, both accessory slots, and holiday opt-in entries on success when they exist", async () => {
     const snapshotWithCustomization = {
       ...baseSnapshot,
+      petOutfit: { cat: "work", clawd: "work" },
       petTint: { cat: "matcha", clawd: "gold" },
       petAccessory: { cat: "halo", clawd: "wizard-hat" },
       petMouthAccessory: { cat: "cigarette", clawd: "cigarette" },
@@ -2740,6 +2758,7 @@ describe("removeTheme command", () => {
     const r = await commandRegistry.removeTheme("cat", deps);
     assert.strictEqual(r.status, "ok");
     assert.ok(r.commit, "commit field expected");
+    assert.deepStrictEqual(r.commit.petOutfit, { clawd: "work" });
     assert.deepStrictEqual(r.commit.petTint, { clawd: "gold" });
     assert.deepStrictEqual(r.commit.petAccessory, { clawd: "wizard-hat" });
     assert.deepStrictEqual(r.commit.petMouthAccessory, { clawd: "cigarette" });
@@ -2849,6 +2868,7 @@ describe("setThemeSelection command", () => {
     assert.strictEqual(r.commit.theme, "clawd");
     assert.deepStrictEqual(r.commit.themeVariant, { clawd: "chill" });
     assert.deepStrictEqual(r.customizationCapabilities, {
+      outfits: [],
       petTint: true,
       accessories: true,
       mouthAccessories: false,
@@ -2865,6 +2885,7 @@ describe("setThemeSelection command", () => {
     });
     const r = commandRegistry.setThemeSelection({ themeId: "clawd" }, deps);
     assert.deepStrictEqual(r.customizationCapabilities, {
+      outfits: [],
       petTint: true,
       accessories: false,
       mouthAccessories: false,
@@ -2926,6 +2947,7 @@ describe("applyThemeSelection shared helper", () => {
     assert.strictEqual(r.themeId, "clawd");
     assert.strictEqual(r.variantId, "default", "dead variant resolves to default");
     assert.deepStrictEqual(r.customizationCapabilities, {
+      outfits: [],
       petTint: true,
       accessories: true,
       mouthAccessories: false,

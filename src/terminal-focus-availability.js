@@ -3,6 +3,7 @@
 const path = require("node:path");
 const { getPlatformConfig, normalizePosixProcessName } = require("../hooks/shared-process");
 const { getAgent } = require("../agents/registry");
+const { normalizeCmuxTerminalId, extractCmuxTuiAppBundlePath } = require("./session-focus");
 
 const MAX_DEPTH = 32;
 const MAX_SOCKETS = 16;
@@ -66,6 +67,10 @@ function walkToFrontend(startPid, processes, platform, fromTmuxClient = false, a
     // A server can have a terminal ancestor from when it was started. Only its
     // current attached clients prove a frontend; never walk through the server.
     if (isTmux(info) && !(fromTmuxClient && depth === 0)) return { tmuxPid: nextPid, pids };
+    // A parent that launched the cmux 2.0 daemon does not own its tabs.
+    if (platform === "darwin" && name === "cmux-tui" && extractCmuxTuiAppBundlePath(info.image)) {
+      return { cmuxPid: nextPid, pids };
+    }
     editor ||= editorMap[name] || editorPathChecks.find(([pattern]) => info.image.toLowerCase().includes(pattern))?.[1] || null;
     const appEnd = platform === "darwin" ? info.image.indexOf(".app/Contents/") : -1;
     const appName = appEnd >= 0 ? path.posix.basename(info.image.slice(0, appEnd)).toLowerCase() : "";
@@ -120,9 +125,22 @@ async function inspectTerminalFocusAvailability(entries, { execFile, platform = 
   const stdout = await run(execFile, "ps", ["-ww", "-axo", "pid=,ppid=,comm="], signal, 2 * 1024 * 1024);
   if (stdout === null) return new Map(entries.map(entry => [entry.id, unavailable("query-failed")]));
   const processes = parseProcesses(stdout);
+  const runningBundles = new Set();
+  if (platform === "darwin" && entries.some(entry => entry.cmuxTerminalId)) {
+    for (const { image } of processes.values()) {
+      const match = image.match(/^(\/.*\.app)\/Contents\/MacOS\/[^/]+$/);
+      if (match) runningBundles.add(match[1]);
+    }
+  }
   const groups = new Map();
   for (const entry of entries) {
     const walk = sessionWalk(entry, processes, platform);
+    // cmux 2.0's detached daemon is not itself a GUI. Keep its PID for the
+    // tab lookup only if it is the session's source and its own app is live.
+    if (walk.cmuxPid && walk.cmuxPid === positivePid(entry.sourcePid) && normalizeCmuxTerminalId(entry.cmuxTerminalId)
+      && runningBundles.has(extractCmuxTuiAppBundlePath(processes.get(walk.cmuxPid).image))) {
+      walk.terminalPid = walk.cmuxPid;
+    }
     if (walk.terminalPid) {
       results.set(entry.id, { canFocus: true, focusMetadata: frontendMetadata(entry, walk) });
     } else if (walk.tmuxPid) {

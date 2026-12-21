@@ -72,6 +72,23 @@ function hasSupportedHerdrPaneTarget(entry, options = {}) {
   return osPlatform === "darwin" || osPlatform === "linux";
 }
 
+// The availability scan and the click path must agree on the exact cmux 2.0
+// terminal id and daemon executable (#1506).
+function normalizeCmuxTerminalId(value) {
+  if (typeof value !== "string") return null;
+  const terminalId = value.trim();
+  return /^term_[0-9a-f]{32}$/.test(terminalId) ? terminalId : null;
+}
+
+const CMUX_TUI_COMM_SUFFIX = "/Contents/Resources/bin/cmux-tui";
+
+function extractCmuxTuiAppBundlePath(commPath) {
+  const text = typeof commPath === "string" ? commPath.trim() : "";
+  if (!text.startsWith("/") || !text.endsWith(CMUX_TUI_COMM_SUFFIX)) return null;
+  const bundlePath = text.slice(0, -CMUX_TUI_COMM_SUFFIX.length);
+  return bundlePath.endsWith(".app") ? bundlePath : null;
+}
+
 // wmctrl and xdotool only see X11 windows. KWin scripting requires Plasma 6's
 // /Scripting/Script<id> path and windowList()/activeWindow API; other Wayland
 // desktops and older Plasma versions cannot raise native terminal windows (#1001).
@@ -293,7 +310,7 @@ function getFocusableLocalHudSessionIds(snapshot, options = {}) {
 }
 
 const CODEX_EPHEMERAL_FOCUS_FIELDS = new Set(["sourcePid", "agentPid", "pidChain", "agentId", "codexOriginator",
-  "host", "wslDistro", "platform", "orcaPaneKey", "herdrPaneId", "herdrSocket"]);
+  "host", "wslDistro", "platform", "orcaPaneKey", "herdrPaneId", "herdrSocket", "cmuxTerminalId", "cmuxSocket"]);
 const LIVE_SESSION_FOCUS_FIELDS = [...CODEX_EPHEMERAL_FOCUS_FIELDS,
   "tmuxSocket", "tmuxClient", "wtHwnd", "editor", "ghosttyTerminalId", "rawSessionId", "profileId",
   "headless", "codebuddyClient", "codexSource", "codexProfileId", "dshCarrier", "claudeEntrypoint"];
@@ -322,6 +339,8 @@ module.exports = {
   isRemoteCodeBuddyIdeSession,
   buildSessionFocusEntry,
   mergeSessionFocusEntry,
+  normalizeCmuxTerminalId,
+  extractCmuxTuiAppBundlePath,
   getCodexThreadId,
   getCodexThreadUrl,
   getDirectSendFocusTarget,
