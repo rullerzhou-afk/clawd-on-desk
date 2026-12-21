@@ -98,7 +98,8 @@
             "rect-move", "crab-eyes", "eyesEnter", "read-code", "eyes-rect-move",
             "eyes-gaze", "eyes-panic", "eyes-look-l", "eyes-look-r", "eyes-look",
             "rest-eye-l", "rest-eye-r", "eye-shift",
-            "eye-dir", "eyes-think", "eye-code", "eyes-wizard", "eyes-user-hover"
+            "eye-dir", "eyes-think", "eye-code", "eyes-wizard", "eyes-user-hover",
+            "eyes-intro"
           ]
         }
       }

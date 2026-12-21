@@ -117,6 +117,40 @@ async function run() {
         })()`);
         assert.ok(Math.abs(dx - 0.5) < 0.001, "authored gaze should reach the right lens edge");
       }
+      if (file === "clawd-mini-crabwalk.svg") {
+        const stray = await read(`(() => {
+          const doc = clawdEl.contentDocument;
+          const body = doc.getElementById("body-color-group");
+          const pupils = [...doc.querySelectorAll("#eyes rect")];
+          const lenses = ${JSON.stringify(work.lenses)};
+          const animations = doc.getAnimations();
+          const times = [0, 150, 300, 1000, 3400, 3600, 3800, 4050, 4300, 4550, 5250, 5300];
+          const tol = 0.01;
+          for (const ms of times) {
+            for (const a of animations) { a.pause(); a.currentTime = ms; }
+            for (let i = 0; i < pupils.length; i++) {
+              const rect = pupils[i];
+              const m = body.getCTM().inverse().multiply(rect.getCTM());
+              const x = rect.x.baseVal.value;
+              const y = rect.y.baseVal.value;
+              const w = rect.width.baseVal.value;
+              const h = rect.height.baseVal.value;
+              const points = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]]
+                .map(([px, py]) => [m.a * px + m.c * py + m.e, m.b * px + m.d * py + m.f]);
+              const left = Math.min(...points.map(p => p[0]));
+              const top = Math.min(...points.map(p => p[1]));
+              const right = Math.max(...points.map(p => p[0]));
+              const bottom = Math.max(...points.map(p => p[1]));
+              const [lx, ly, lw, lh] = lenses[i];
+              if (left < lx - tol || top < ly - tol || right > lx + lw + tol || bottom > ly + lh + tol) {
+                return { ms, pupil: i, box: [left, top, right, bottom], lens: lenses[i] };
+              }
+            }
+          }
+          return null;
+        })()`);
+        assert.equal(stray, null, "crabwalk pupils must stay inside the lenses");
+      }
     }
     wc.send("state-change", "idle", "clawd-idle-follow.svg");
     await wait('currentDisplayedSvg === "clawd-idle-follow.svg" && !pendingNext');
