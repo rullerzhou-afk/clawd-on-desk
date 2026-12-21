@@ -54,7 +54,7 @@ function setup() {
     _mini: { getMiniMode: () => true, getMiniEdge: () => "left", syncContainedClip: () => events.push("clip") },
     _settingsController: { get: () => false },
     doNotDisturb: false, lowPowerIdleMode: true, roamHeadingLeft: false, petTint: null,
-    syncSoundPreloads() {}, getActiveTheme() {}, getPetTintIdForTheme() {}, resolvePetTintPayload() {},
+    syncSoundPreloads() {}, getActiveTheme() {}, getPetTintIdForTheme() {}, resolvePetTintPayload() {}, resolvePetOutfitPayload() {},
     deliverAccessorySlotsSnapshot: () => events.push("accessories"),
     deliverRendererThemeConfig: () => events.push("config"),
     sendToRenderer: (...args) => events.push(args),
@@ -87,7 +87,7 @@ it("coalesces recovery and restores the latest mini visual without replaying sta
   context._state.getCurrentSvg = () => "typing.svg";
   finish();
   assert.deepEqual(events.slice(2), [
-    "config", "viewport", ["pet-tint-change", undefined], "accessories",
+    "config", "viewport", ["pet-tint-change", undefined], ["pet-outfit-change", undefined], "accessories",
     ["low-power-idle-mode-change", true], ["deep-sleep-animation-on-ac-change", false],
     ["pet-hidden-change", false], ["mini-mode-change", true, "left"], "clip",
     ["roam-heading", false], ["visual", "mini-working", "typing.svg"], ["eyes", true],

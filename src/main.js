@@ -123,6 +123,7 @@ const { createDeepseekBalanceRuntime } = require("./deepseek-balance-runtime");
 const {
   getPetTintIdForTheme,
   resolvePetTintPayload,
+  resolvePetOutfitPayload,
   buildPetAccessoryPayload,
   getPetMouthAccessoryIdForTheme,
   buildPetMouthAccessoryPayload,
@@ -1929,6 +1930,12 @@ function sendToRenderer(channel, ...args) {
     if (isRoutineRefresh && keepHeldDragForRefresh(args[0], args[1])) return;
     return requestDisplayedVisual(args[0], args[1], args[2] || {});
   }
+  if (channel === "pet-outfit-change" || channel === "pet-tint-change") {
+    // The next preload must see live wardrobe changes even after a crash.
+    const config = rendererConfigChannel.getPetConfig();
+    const key = channel === "pet-outfit-change" ? "petOutfitPayload" : "petTintPayload";
+    if (config) rendererConfigChannel.setPetConfig({ ...config, [key]: args[0] });
+  }
   return sendRawToRenderer(channel, ...args);
 }
 function sendToHitWin(channel, ...args) {
@@ -2026,6 +2033,7 @@ function syncRendererStateAfterLoad({ includeStartupRecovery = true, restoreVisu
   const activeTheme = getActiveTheme();
   const tintId = getPetTintIdForTheme(petTint, activeTheme && activeTheme._id);
   sendToRenderer("pet-tint-change", resolvePetTintPayload(tintId, activeTheme));
+  sendToRenderer("pet-outfit-change", resolvePetOutfitPayload(_settingsController.get("petOutfit"), activeTheme));
   deliverAccessorySlotsSnapshot(activeTheme);
   sendToRenderer("low-power-idle-mode-change", lowPowerIdleMode);
   // A reloaded renderer starts with the switch off and no power reading; this
@@ -2725,6 +2733,7 @@ function buildRendererThemeConfig(accessorySnapshot = null) {
     const tintId = getPetTintIdForTheme(tintSelections, activeTheme && activeTheme._id);
     const canonical = accessorySnapshot || getPetAccessorySlotsSnapshot(activeTheme);
     cfg.idleDefaultVisual = getIdleVisualChoice();
+    cfg.petOutfitPayload = resolvePetOutfitPayload(_settingsController.get("petOutfit"), activeTheme);
     cfg.petTintPayload = resolvePetTintPayload(tintId, activeTheme);
     if (canonical) {
       cfg.accessorySlots = {

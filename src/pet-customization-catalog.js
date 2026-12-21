@@ -9,6 +9,25 @@ const {
 // stable ids only; renderer-facing values are resolved here so neither menus
 // nor untrusted preference data can supply CSS filters or asset paths.
 
+const PET_OUTFIT_CATALOG = Object.freeze([
+  Object.freeze({ id: "work", labelKey: "outfitWork" }),
+]);
+
+function isPetOutfitId(value) {
+  return PET_OUTFIT_CATALOG.some(({ id }) => id === value);
+}
+
+function resolvePetOutfitPayload(selections, theme) {
+  const themeId = theme?._id || null;
+  const id = selections?.[themeId];
+  const outfits = theme?.customization?.outfits;
+  const pattern = isPetOutfitId(id) && outfits?.patterns[id];
+  if (!pattern) return { themeId, id: "none" };
+  return {
+    themeId, id, bodyFill: outfits.bodyFill, flatFiles: outfits.flatFiles, ...pattern,
+  };
+}
+
 const PET_TINT_CATALOG = Object.freeze([
   Object.freeze({ id: "none", labelKey: "tintNone", filter: "" }),
   Object.freeze({ id: "midnight", labelKey: "tintMidnight", filter: "hue-rotate(200deg) saturate(1.2) brightness(0.82)" }),
@@ -215,6 +234,9 @@ function buildPetAccessorySlotsCandidate({ headId, mouthId } = {}, theme = null)
 }
 
 module.exports = {
+  PET_OUTFIT_CATALOG,
+  isPetOutfitId,
+  resolvePetOutfitPayload,
   PET_TINT_CATALOG,
   PET_TINT_IDS,
   isPetTintId,

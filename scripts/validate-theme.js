@@ -776,7 +776,8 @@ const capabilities = themeSchema.buildCapabilities(raw, {
   trustedRuntimeAllowed: isBuiltinTheme,
 });
 for (const [key, value] of Object.entries(capabilities)) {
-  console.log(`  ${PASS} ${key}: ${value}`);
+  const display = key === "outfits" ? value.map(item => item.id).join(", ") || "none" : value;
+  console.log(`  ${PASS} ${key}: ${display}`);
 }
 
 // ── Summary ──

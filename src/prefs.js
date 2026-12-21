@@ -67,6 +67,7 @@ const {
 } = require("./text-scale");
 const {
   PET_TINT_IDS,
+  isPetOutfitId,
   PET_ACCESSORY_IDS,
   PET_MOUTH_ACCESSORY_IDS,
 } = require("./pet-customization-catalog");
@@ -472,6 +473,15 @@ const SCHEMA = {
     type: "object",
     defaultFactory: () => ({}),
     normalize: normalizeThemeAppearance,
+  },
+  petOutfit: {
+    type: "object",
+    defaultFactory: () => ({}),
+    normalize(value, defaultsValue) {
+      if (!value || typeof value !== "object" || Array.isArray(value)) return defaultsValue;
+      return Object.fromEntries(Object.entries(value).filter(([themeId, id]) =>
+        /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(themeId) && isPetOutfitId(id)));
+    },
   },
   // Per-theme wardrobe choice. Missing entries mean no accessory. The
   // discarded PR #529 global scalar was never shipped, so it is deliberately

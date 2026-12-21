@@ -59,6 +59,44 @@ function assertDeclaredTargetsExist(themeId, raw) {
   }
 }
 
+describe("outfit declarations", () => {
+  it("offers only theme-declared catalog outfits and dresses every Clawd asset", () => {
+    for (const id of ["clawd", "cloudling", "calico"]) {
+      const { raw, normalized, metadata } = capabilityPair(id);
+      const expected = id === "clawd" ? [{ id: "work", labelKey: "outfitWork" }] : [];
+      assert.deepStrictEqual(metadata.capabilities.outfits, expected);
+      assert.deepStrictEqual(normalized._capabilities.outfits, expected);
+      if (!expected.length) continue;
+      const { bodyFill, flatFiles } = normalized.customization.outfits;
+      assert.deepStrictEqual(flatFiles, ["clawd-error.svg", "clawd-sleeping.svg"]);
+      for (const file of collectRequiredAssetFiles(raw)) {
+        const source = fs.readFileSync(path.join(ROOT, "assets/svg", file), "utf8");
+        assert.ok(source.includes(`fill="${bodyFill}"`), file);
+      }
+    }
+  });
+
+  it("accepts data-only patterns and rejects unsafe or incomplete declarations", () => {
+    const { validateTheme, buildCapabilities } = require("../src/theme-schema");
+    const theme = readRawTheme("calico");
+    const rect = [1, 2, 3, 4, "#123456"];
+    const valid = { bodyFill: "#112233", patterns: { work: { standing: [rect] } } };
+    const check = (outfits) => ({ ...theme, customization: { outfits } });
+    assert.deepStrictEqual(validateTheme(check(valid)), []);
+    assert.strictEqual(buildCapabilities(check(valid)).outfits[0].id, "work");
+    for (const bad of [
+      { bodyFill: "url(#unsafe)" }, { flatFiles: ["../x.svg"] }, { flatFiles: ["x.svg"] },
+      { patterns: { custom: { standing: [rect] } } },
+      ...["<script/>", [], [[1, 2, 3, 4, "url(x)"]], [[...rect, 2]], [[0, 0, -1, 1, "#ffffff"]]]
+        .map((standing) => ({ patterns: { work: { standing } } })),
+    ]) {
+      const cfg = check({ ...valid, ...bad });
+      assert.ok(validateTheme(cfg).some(error => error.includes("customization.outfits")));
+      assert.deepStrictEqual(buildCapabilities(cfg).outfits, []);
+    }
+  });
+});
+
 describe("built-in accessory capability contracts", () => {
   it("keeps raw metadata and normalized runtime capability aligned", () => {
     for (const [themeId, expected] of [

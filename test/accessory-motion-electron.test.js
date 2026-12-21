@@ -16,14 +16,20 @@ function electronExecutable() {
   }
 }
 
-test("real SVG getCTM motion stays inside the declared accessory envelope", { timeout: 90_000 }, (t) => {
+test("real SVG getCTM motion stays inside the declared accessory envelope", { timeout: 90_000 },
+  t => runFixture(t, "accessory-motion-electron.js"));
+
+test("Work dresses every Clawd SVG and keeps eye motion inside the lenses", { timeout: 90_000 },
+  t => runFixture(t, "pet-outfit-electron.js"));
+
+function runFixture(t, file) {
   const executable = electronExecutable();
   if (!executable) return t.skip("Electron executable is not installed");
   if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
     return t.skip("Electron SVG audit needs an X11/Wayland display (CI can use xvfb-run)");
   }
 
-  const fixture = path.join(__dirname, "fixtures", "accessory-motion-electron.js");
+  const fixture = path.join(__dirname, "fixtures", file);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-accessory-motion-electron-"));
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
@@ -54,4 +60,4 @@ test("real SVG getCTM motion stays inside the declared accessory envelope", { ti
     0,
     [result.stdout, result.stderr].filter(Boolean).join("\n") || `Electron exited ${result.status}`
   );
-});
+}

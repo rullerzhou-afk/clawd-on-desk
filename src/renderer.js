@@ -90,6 +90,7 @@ let queuedSystemWakeReplayTimer = null;
 let _lowPowerStaticImageOverrides = {};
 let _petTintPayload = { id: "none", filter: "" };
 let _petTintSupported = false;
+let _petOutfit = null;
 const ACCESSORY_SLOT_NAMES = Object.freeze(["head", "mouth"]);
 const ACCESSORY_SMIL_RATE = 12;
 function createAccessorySlotRuntime(element, layer) {
@@ -153,6 +154,7 @@ function initWithConfig(cfg) {
   );
   _lowPowerStaticImageOverrides = (tc.rendering && tc.rendering.lowPowerStaticImageOverrides) || {};
   _petTintSupported = tc.petTintSupported === true;
+  _petOutfit = tc.petOutfitPayload?.standing ? tc.petOutfitPayload : null;
   if (Object.prototype.hasOwnProperty.call(tc, "petTintPayload")) {
     _petTintPayload = normalizePetTintPayload(tc.petTintPayload);
   }
@@ -909,7 +911,13 @@ window.electronAPI.onThemeConfig((newConfig) => {
   cancelReleaseCheck();
   cancelPendingSwap("theme-config");
   clearAllAccessoryRuntimes({ clearAsset: true });
+  const previousOutfit = _petOutfit;
   initWithConfig(newConfig);
+  if (previousOutfit || _petOutfit) {
+    const sameAsset = currentDisplayedAssetUrl === getAssetUrl(currentDisplayedSvg);
+    applyOutfitToObject(clawdEl, currentDisplayedSvg, sameAsset ? _petOutfit : null);
+    if (eyeTarget) applyEyeMove(lastEyeDx, lastEyeDy);
+  }
   applyPetTintToAllMedia();
   if (!currentDisplayedSvg) {
     currentIdleSvg = _initialIdleSvg;
@@ -924,6 +932,36 @@ window.electronAPI.onViewportOffset((offsetY) => {
 
 window.electronAPI.onViewportOffsetX((offsetX) => {
   setViewportOffsetX(offsetX);
+});
+
+function applyOutfitToObject(element, file, outfit, attempt = 0) {
+  if (element?.tagName !== "OBJECT" || !globalThis.petOutfit) return;
+  try {
+    const doc = element.contentDocument;
+    if (doc?.documentElement?.localName === "svg") {
+      globalThis.petOutfit.apply(doc, file, outfit, _eyeIds.eyes);
+    } else if (outfit && attempt < EYE_ATTACH_MAX_ATTEMPTS) {
+      // As with eye tracking, load may precede contentDocument availability.
+      setTimeout(() => {
+        if (element !== clawdEl || outfit !== _petOutfit) return;
+        applyOutfitToObject(element, file, outfit, attempt + 1);
+        if (eyeTarget) applyEyeMove(lastEyeDx, lastEyeDy);
+      }, EYE_ATTACH_RETRY_MS);
+    }
+  } catch (error) {
+    console.warn("Clawd: cannot apply outfit to", file, error.message);
+  }
+}
+
+window.electronAPI.onPetOutfitChange?.((payload) => {
+  if (!payload || payload.themeId !== _accessoryThemeId) return;
+  const next = payload.standing ? payload : null;
+  if (next?.id === _petOutfit?.id) return;
+  _petOutfit = next;
+  applyOutfitToObject(clawdEl, currentDisplayedSvg, next);
+  if (eyeTarget) applyEyeMove(lastEyeDx, lastEyeDy);
+  applyPetTintToAllMedia();
+  refreshPetMediaChannel();
 });
 
 // ── Pet color tint ──
@@ -957,7 +995,7 @@ function applyPetTintToElement(element) {
     && element.classList
     && element.classList.contains("clawd-img");
   if (!isPetObject && !isPetImg) return;
-  element.style.filter = _petTintSupported ? _petTintPayload.filter : "";
+  element.style.filter = _petTintSupported && !_petOutfit ? _petTintPayload.filter : "";
 }
 
 function applyPetTintToAllMedia() {
@@ -1471,7 +1509,7 @@ function shouldPauseJugglingFront() {
 }
 
 function applyPetTintToJugglingFront(front = getJugglingFrontObject()) {
-  if (front) front.style.filter = _petTintSupported ? _petTintPayload.filter : "";
+  if (front) front.style.filter = _petTintSupported && !_petOutfit ? _petTintPayload.filter : "";
 }
 
 function alignJugglingFrontObject(media, front) {
@@ -1750,14 +1788,14 @@ function setAccessorySlotsSnapshot(snapshot) {
   for (const slotName of ACCESSORY_SLOT_NAMES) {
     applyAccessorySlotPayload(slotName, snapshot.payloads[slotName]);
   }
-  refreshAccessoryMediaChannel();
+  refreshPetMediaChannel();
   return true;
 }
 
 if (window.electronAPI && typeof window.electronAPI.onPetAccessoryChange === "function") {
   window.electronAPI.onPetAccessoryChange((payload) => {
     applyAccessorySlotPayload("head", payload);
-    refreshAccessoryMediaChannel();
+    refreshPetMediaChannel();
   });
 }
 if (window.electronAPI && typeof window.electronAPI.onPetAccessorySlotsChange === "function") {
@@ -2042,14 +2080,15 @@ function needsObjectChannel(state, file) {
     const descriptor = getAccessoryDescriptor(slotName, file, state);
     return !!(slot && slot.payload.id !== "none" && descriptor && descriptor.followTarget);
   });
-  return _forceSvgObjectChannel
+  return !!_petOutfit
+    || _forceSvgObjectChannel
     || _objectChannelFiles.has(file)
     || needsEyeTracking(state)
     || _trustedScriptedSvgFiles.has(file)
     || needsAccessoryFollow;
 }
 
-function refreshAccessoryMediaChannel() {
+function refreshPetMediaChannel() {
   if (pendingNext && pendingSvgFile) {
     const pendingState = getPendingSwapState(pendingNext, currentState);
     const wantsObject = needsObjectChannel(pendingState, pendingSvgFile);
@@ -3160,6 +3199,7 @@ function swapToFile(file, state, useObjectChannel, options = {}) {
       if (isDragReacting && currentDragSvg === file && usesDirectionalDragBridge(file)) {
         applyDirectionalDragToObject(next, currentDragDirection, { warn: true });
       }
+      if (_petOutfit) applyOutfitToObject(next, file, _petOutfit);
       next.style.opacity = "1";
 
       for (const child of [...mediaLayer.querySelectorAll("object.clawd-object, img.clawd-img")]) {
@@ -3508,7 +3548,10 @@ let eyeAttachToken = 0;
 
 function applyEyeMove(dx, dy) {
   if (eyeTarget) {
-    eyeTarget.setAttribute("transform", `translate(${dx}, ${dy})`);
+    const [eyeX, eyeY] = _petOutfit
+      ? globalThis.petOutfit.eyeOffset(eyeTarget.ownerDocument, dx, dy)
+      : [dx, dy];
+    eyeTarget.setAttribute("transform", `translate(${eyeX}, ${eyeY})`);
   }
   if (bodyTarget || shadowTarget) {
     const bdx = Math.round(dx * _bodyScale * 2) / 2;
