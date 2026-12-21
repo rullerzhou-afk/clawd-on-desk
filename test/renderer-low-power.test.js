@@ -6165,7 +6165,7 @@ describe("renderer pet accessory wardrobe", () => {
         assert.strictEqual(h.root.setTimeCalls.length, 12);
         h.frame(2000);
         assert.strictEqual(h.root.setTimeCalls.length, 13, "skip missed steps");
-        assert.ok(Math.abs(h.root.setTimeCalls.at(-1) - 3.001) < 1e-8);
+        assert.ok(Math.abs(h.root.setTimeCalls.at(-1) - 3) < 1e-8);
       }
     });
 
@@ -6243,7 +6243,7 @@ describe("renderer pet accessory wardrobe", () => {
       assertOneClock();
       h.advanceTime(64);
       fire("mouth");
-      assert.deepStrictEqual(root.setTimeCalls, [0.084]);
+      assert.deepStrictEqual(root.setTimeCalls, [1 / 12]);
       const pending = slot.followTimer;
       assert.ok(pending && !slot.raf);
       h.electronHandlers.onEyeMove(1, 1);
@@ -6251,7 +6251,7 @@ describe("renderer pet accessory wardrobe", () => {
       assertOneClock();
       h.advanceTime(40);
       fire("mouth");
-      assert.deepStrictEqual(root.setTimeCalls, [0.084]);
+      assert.deepStrictEqual(root.setTimeCalls, [1 / 12]);
       h.electronHandlers.onEyeMove(2, 2);
       const cursorFrame = slot.raf;
       assert.ok(cursorFrame && !slot.followTimer);
@@ -6262,7 +6262,7 @@ describe("renderer pet accessory wardrobe", () => {
       typingAgain.animation.currentTime = 100;
       fire("mouth");
       assert.ok(slot.followTimer && !slot.raf);
-      assert.deepStrictEqual(root.setTimeCalls, [0.084, 0.224]);
+      assert.deepStrictEqual(root.setTimeCalls, [1 / 12, 2 / 12]);
       assert.strictEqual(root.unpauseCalls, unpauseCalls);
       assertOneClock();
     });
@@ -6321,7 +6321,54 @@ describe("renderer pet accessory wardrobe", () => {
       assert.deepStrictEqual(h.root.setTimeCalls, []);
       h.context.document.timeline.currentTime = start + 100;
       h.frame(14);
-      assert.deepStrictEqual(h.root.setTimeCalls, [0.1]);
+      assert.deepStrictEqual(h.root.setTimeCalls, [1 / 12]);
+    });
+
+    it("advances smoke by exact grid steps from follow frames", () => {
+      const h = followingSmoke();
+      h.frame(30);
+      h.frame(55);
+      h.frame(20);
+      h.frame(60);
+      h.frame(40);
+      h.frame(1000);
+      assert.deepStrictEqual(h.root.setTimeCalls, [1 / 12, 2 / 12, 14 / 12]);
+    });
+
+    it("keeps continuous SMIL time on the independent timer", () => {
+      const h = followingSmoke({ rate: 8 });
+      tick(h, 150);
+      assert.deepStrictEqual(h.root.setTimeCalls, [0.15]);
+    });
+
+    it("never moves the SMIL clock backwards when switching drivers", () => {
+      const h = followingSmoke();
+      h.frame(250);
+      assert.deepStrictEqual(h.root.setTimeCalls, [0.25]);
+      h.elements.delete("anchor");
+      h.frame(50);
+      tick(h, 40);
+      assert.strictEqual(h.root.setTimeCalls.length, 2);
+      assert.ok(Math.abs(h.root.setTimeCalls.at(-1) - 0.34) < 1e-8);
+      h.elements.set("anchor", h.anchor);
+      h.api.refreshAccessoryLayout("mouth");
+      assert.strictEqual(h.slot.smilTimer, null);
+      h.frame(5);
+      assert.strictEqual(h.root.setTimeCalls.length, 2,
+        "a timer step is not rewound to the grid by the next follow frame");
+      h.frame(75);
+      assert.deepStrictEqual(h.root.setTimeCalls, [0.25, 0.34, 5 / 12]);
+      h.elements.delete("anchor");
+      h.frame(10);
+      tick(h, 15);
+      assert.ok(Math.abs(h.root.setTimeCalls.at(-1) - 0.445) < 1e-8);
+      h.elements.set("anchor", h.anchor);
+      h.api.refreshAccessoryLayout("mouth");
+      h.frame(5);
+      assert.strictEqual(h.root.setTimeCalls.length, 4);
+      assert.ok(h.root.setTimeCalls.every((time, index) => (
+        index === 0 || time > h.root.setTimeCalls[index - 1]
+      )));
     });
 
     it("retains the independent clock below 24 Hz, including 12 and 20 Hz", () => {

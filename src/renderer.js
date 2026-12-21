@@ -334,9 +334,13 @@ function startAccessorySmilClock(slot, root) {
       const elapsed = (now ?? performance.now()) - anchorNow;
       const step = Math.floor(elapsed * ACCESSORY_SMIL_RATE / 1000);
       if (slot.smilTimer == null && step <= lastStep) return;
+      // Both drivers record lastStep so switching between them never rewinds.
       lastStep = step;
       try {
-        root.setCurrentTime(anchorTime + elapsed / 1000);
+        // Follow frames advance to grid points so each smoke step is a full 1/12s.
+        root.setCurrentTime(slot.smilTimer == null
+          ? anchorTime + step / ACCESSORY_SMIL_RATE
+          : anchorTime + elapsed / 1000);
       } catch {
         stopAccessorySmilClock(slot);
       }

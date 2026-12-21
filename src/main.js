@@ -2292,6 +2292,12 @@ function recoverPetAnimation() {
       type: "warning", message: t("recoverPetAnimationRetry"), buttons: [t("dismiss")],
     }).catch(() => {});
   };
+  // A fallback can fire while the reload is still loading; did-finish-load will
+  // still repaint the current visual, so only warn when no reload was issued.
+  const onFallback = () => {
+    if (animationRecoveryPending) return;
+    retryLater();
+  };
   if (!canReload()) return retryLater();
   themeFadeSequencer.run({
     reloadRenderOnly(renderWin) {
@@ -2301,7 +2307,7 @@ function recoverPetAnimation() {
       resetDisplayedVisualProjection("manual-animation-recovery", { preserveCommitted: true });
       return true;
     },
-    onFallback: retryLater,
+    onFallback,
   });
 }
 
@@ -6265,6 +6271,13 @@ function createWindow() {
     animationRecoveryPending = false;
     if (themeRuntime.isReloadInProgress()) return;
     syncRendererStateAfterLoad({ restoreVisualOnly });
+  });
+  // A failed main-frame load never reaches did-finish-load, so drop the recovery
+  // intent. This listener is registered at window creation, before the fade
+  // sequencer's per-reload failure listener, so the flag is already cleared
+  // when onFallback decides whether to warn.
+  win.webContents.on("did-fail-load", (_event, _code, _description, _url, isMainFrame) => {
+    if (isMainFrame) animationRecoveryPending = false;
   });
 
   // ── Crash recovery: renderer process can die from <object> churn ──
