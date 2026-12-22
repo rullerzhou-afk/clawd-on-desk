@@ -4715,8 +4715,8 @@ function disposeKimiPermissionSession(sessionId) {
 
 // Sessions with a pending attention wait: local Codex question/approval cards,
 // the Kiro IDE approval ledger, and the Copilot terminal-wait ledger. This set
-// drives both the pet projection and the notification cue, so HUD-only Claude
-// turn-ask cards are added separately in getHudPendingAttentionIds().
+// drives both the pet projection and the notification cue, so the HUD-only
+// Claude/DSH question cards are added separately in getHudPendingAttentionIds().
 function getPendingAttentionIds() {
   const ids = new Set();
   for (const entry of ctx.pendingPermissions || []) {
@@ -4768,8 +4768,9 @@ function hasPendingClaudeInteractionForSession(sessionId) {
 // approval or question never reaches the session's event history, so this is
 // the only fact that says "waiting for input"; the ordinal lets the HUD tell a
 // second request in the same session apart from the first one the user saw.
-// Same local filters as getPendingAttentionIds(); Codex waits are excluded by
-// isBlockingPermissionEntry because they already project pendingAttention.
+// Same local filters as getPendingAttentionIds(); Codex waits and the
+// read-only Claude/DSH question cards are excluded by isBlockingPermissionEntry
+// because they already project pendingAttention.
 const waitingRequestOrdinals = new WeakMap();
 let nextWaitingRequestOrdinal = 1;
 
