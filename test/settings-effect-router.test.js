@@ -60,6 +60,7 @@ function createHarness(options = {}) {
     dismissInteractivePermissionBubbles: () => calls.push(["dismissInteractivePermissionBubbles"]),
     clearCodexNotifyBubbles: (...args) => calls.push(["clearCodexNotifyBubbles", ...args]),
     clearCodexUserInputBubbles: (...args) => calls.push(["clearCodexUserInputBubbles", ...args]),
+    clearDshUserInputBubbles: (...args) => calls.push(["clearDshUserInputBubbles", ...args]),
     clearKimiNotifyBubbles: (...args) => calls.push(["clearKimiNotifyBubbles", ...args]),
     clearKiroDesktopReminderCards: (...args) => calls.push(["clearKiroDesktopReminderCards", ...args]),
     refreshPassiveNotifyAutoClose: () => calls.push(["refreshPassiveNotifyAutoClose"]),
@@ -159,6 +160,7 @@ describe("settings-effect-router", () => {
       ["dismissInteractivePermissionBubbles"],
       ["clearCodexNotifyBubbles", undefined, "settings-policy-disabled"],
       ["clearCodexUserInputBubbles", undefined, undefined, "settings-policy-disabled"],
+      ["clearDshUserInputBubbles", undefined, "settings-policy-disabled"],
       ["clearKimiNotifyBubbles", undefined, "settings-policy-disabled"],
       ["hideUpdateBubbleForPolicy"],
       ["rebuildAllMenus"],
@@ -220,6 +222,7 @@ describe("settings-effect-router", () => {
       ["rebuildAllMenus"],
     ]);
     assert.ok(!calls.some((c) => c[0] === "clearCodexUserInputBubbles"));
+    assert.ok(!calls.some((c) => c[0] === "clearDshUserInputBubbles"));
 
     calls.length = 0;
     emit({ notificationBubbleAutoCloseSeconds: 0 });
@@ -228,6 +231,7 @@ describe("settings-effect-router", () => {
       ["clearKiroDesktopReminderCards", "settings-policy-disabled"],
       ["clearCodexNotifyBubbles", undefined, "settings-policy-disabled"],
       ["clearCodexUserInputBubbles", undefined, undefined, "settings-policy-disabled"],
+      ["clearDshUserInputBubbles", undefined, "settings-policy-disabled"],
       ["clearKimiNotifyBubbles", undefined, "settings-policy-disabled"],
       ["rebuildAllMenus"],
     ]);

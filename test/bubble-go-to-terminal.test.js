@@ -447,6 +447,41 @@ describe("permission bubble compact/detail presentation", () => {
     assert.deepStrictEqual(harness.decisions, ["codex-user-input-focus"]);
   });
 
+  it("renders the DSH answer hint in Simplified and Traditional Chinese", () => {
+    const findQuestionHints = (root) => {
+      const found = [];
+      for (const child of root.children) {
+        if (typeof child.className === "string"
+          && child.className.split(/\s+/).includes("question-hint")) {
+          found.push(child);
+        }
+        found.push(...findQuestionHints(child));
+      }
+      return found;
+    };
+
+    for (const [lang, expected] of [
+      ["zh", "在 DeepSeek Harness 里选择或输入答案。"],
+      ["zh-TW", "在 DeepSeek Harness 裡選擇或輸入答案。"],
+    ]) {
+      const harness = createHarness();
+      const data = {
+        lang,
+        toolName: "DshUserInput",
+        isDshUserInputNotify: true,
+        toolInput: { questions: [{ id: "q1", question: "Choose one", options: [] }] },
+        interaction: interaction("notification", { nativeFallback: true }),
+        presentation: { expanded: false, measurementEpoch: 0 },
+      };
+      harness.show(data);
+      harness.show(data);
+
+      const hints = findQuestionHints(harness.element("elicitationForm"));
+      assert.strictEqual(hints.length, 1, `${lang} card should render one answer hint`);
+      assert.strictEqual(hints[0].textContent, expected);
+    }
+  });
+
   it("keeps the explicit Codex focus button as the same single action", () => {
     const harness = createHarness();
     harness.show({

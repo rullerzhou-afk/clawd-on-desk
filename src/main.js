@@ -5492,6 +5492,7 @@ const settingsEffectRouter = createSettingsEffectRouter({
   ),
   clearCodexUserInputBubbles,
   clearClaudeTurnAskBubbles,
+  clearDshUserInputBubbles,
   clearKimiNotifyBubbles,
   clearKiroDesktopReminderCards: (reason) => agentRuntime?.clearKiroDesktopReminderCards(reason),
   resyncKiroDesktopReminderCards: () => agentRuntime?.resyncKiroDesktopReminderCards(),
