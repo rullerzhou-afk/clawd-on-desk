@@ -424,6 +424,52 @@ describe("permission bubble compact/detail presentation", () => {
     });
   }
 
+  it("renders the DSH question reminder as a read-only card that points at DSH", () => {
+    const harness = createHarness();
+    harness.show({
+      toolName: "DshUserInput",
+      isDshUserInputNotify: true,
+      toolInput: {},
+      interaction: interaction("notification", { nativeFallback: true }),
+      presentation: { expanded: false, measurementEpoch: 0 },
+    });
+
+    const card = harness.element("card");
+    assert.strictEqual(card.classList.contains("codex-user-input-focus-card"), true,
+      "the DSH card reuses the shared native-question card");
+    assert.strictEqual(card.getAttribute("role"), "button");
+    assert.strictEqual(card.getAttribute("tabindex"), "0");
+    assert.strictEqual(harness.element("toolPillText").textContent, "DSH");
+    assert.strictEqual(harness.element("btnAllow").textContent, "Go to DeepSeek Harness");
+    assert.strictEqual(harness.element("btnDeny").style.display, "none");
+
+    card.click();
+    assert.deepStrictEqual(harness.decisions, ["codex-user-input-focus"]);
+  });
+
+  for (const [lang, expected] of [
+    ["zh", "在 DeepSeek Harness 里选择或输入答案。"],
+    ["zh-TW", "在 DeepSeek Harness 裡選擇或輸入答案。"],
+  ]) {
+    it(`renders the DSH answer hint in ${lang}`, () => {
+      const harness = createHarness();
+      harness.show({
+        lang,
+        toolName: "DshUserInput",
+        isDshUserInputNotify: true,
+        toolInput: {},
+        interaction: interaction("notification", { nativeFallback: true }),
+        presentation: { expanded: false, measurementEpoch: 0 },
+      });
+
+      assert.strictEqual(
+        harness.element("compactBlock").textContent,
+        expected,
+        `${lang} card should show the compact DSH answer hint`
+      );
+    });
+  }
+
   it("keeps the explicit Codex focus button as the same single action", () => {
     const harness = createHarness();
     harness.show({

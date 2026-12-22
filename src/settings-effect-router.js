@@ -88,6 +88,7 @@ function createSettingsEffectRouter(options = {}) {
   const clearCodexRemoteFallbackNotices = options.clearCodexRemoteFallbackNotices || noop;
   const clearCodexUserInputBubbles = options.clearCodexUserInputBubbles || noop;
   const clearClaudeTurnAskBubbles = options.clearClaudeTurnAskBubbles || noop;
+  const clearDshUserInputBubbles = options.clearDshUserInputBubbles || noop;
   const clearKiroDesktopReminderCards = options.clearKiroDesktopReminderCards || noop;
   const resyncKiroDesktopReminderCards = options.resyncKiroDesktopReminderCards || noop;
   const clearKimiNotifyBubbles = options.clearKimiNotifyBubbles || noop;
@@ -310,6 +311,7 @@ function createSettingsEffectRouter(options = {}) {
         clearCodexNotifyBubbles(undefined, "settings-policy-disabled");
         clearCodexUserInputBubbles(undefined, undefined, "settings-policy-disabled");
         clearClaudeTurnAskBubbles(undefined, "settings-policy-disabled");
+        clearDshUserInputBubbles(undefined, "settings-policy-disabled");
         clearKimiNotifyBubbles(undefined, "settings-policy-disabled");
       } catch (err) {
         warn(logWarn, "Clawd: clear notification bubbles failed:", err);

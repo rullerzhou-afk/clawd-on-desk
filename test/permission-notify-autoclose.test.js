@@ -120,13 +120,14 @@ function createPermissionHarness({
   };
   const permissionFactory = loadPermissionWithElectron(fakeElectron);
   let notificationAutoCloseMs = 10_000;
+  let doNotDisturb = false;
   const focused = [];
   const slackAnnouncements = [];
   const api = permissionFactory({
     win: { isDestroyed() { return false; } },
     permDebugLog: logPath,
     hideBubbles: false,
-    doNotDisturb: false,
+    get doNotDisturb() { return doNotDisturb; },
     bubbleFollowPet: false,
     sessions: new Map(),
     getBubblePolicy(kind) {
@@ -158,6 +159,9 @@ function createPermissionHarness({
     createdWindows,
     setNotificationAutoCloseMs(value) {
       notificationAutoCloseMs = value;
+    },
+    setDoNotDisturb(value) {
+      doNotDisturb = value;
     },
   };
 }
@@ -492,6 +496,92 @@ describe("permission passive notify auto-close refresh", () => {
     );
     assert.strictEqual(api.pendingPermissions.length, 0);
     assert.deepStrictEqual(harness.focused, []);
+  });
+
+  it("shows one passive DSH reminder per session and focuses DSH on click", () => {
+    const harness = createPermissionHarness();
+    const { api } = harness;
+    const rawSessionId = "deepseek-harness:s1";
+    const shown = api.showDshUserInputBubble({
+      sessionId: rawSessionId,
+      rawSessionId,
+      sourcePid: 42,
+      agentPid: 43,
+      dshCarrier: "desktop",
+    });
+
+    assert.strictEqual(shown, true);
+    assert.strictEqual(api.pendingPermissions.length, 1);
+    const entry = api.pendingPermissions[0];
+    assert.strictEqual(entry.isDshUserInputNotify, true);
+    assert.strictEqual(entry.agentId, "deepseek-harness");
+    assert.strictEqual(entry.rawSessionId, rawSessionId);
+    assert.strictEqual(entry.autoExpireTimer, null, "a blocking question must not use notification auto-expiry");
+    const payload = api.buildPermissionBubblePayload(entry);
+    assert.strictEqual(payload.isDshUserInputNotify, true);
+    assert.strictEqual(payload.nativeQuestionFocusUnavailable, false);
+    assert.strictEqual(api.refreshPassiveNotifyAutoClose(), 0);
+
+    // A later question in the same session refreshes the card instead of stacking.
+    assert.strictEqual(api.showDshUserInputBubble({ sessionId: rawSessionId }), true);
+    assert.strictEqual(api.pendingPermissions.length, 1);
+    assert.strictEqual(api.pendingPermissions[0].rawSessionId, rawSessionId);
+
+    api.handleDecide({ sender: { __window: entry.bubble } }, "codex-user-input-focus");
+    assert.strictEqual(api.pendingPermissions.length, 0);
+    assert.strictEqual(harness.focused.length, 1);
+    assert.strictEqual(harness.focused[0][0], rawSessionId);
+    const [, { fallbackEntry }] = harness.focused[0];
+    assert.strictEqual(fallbackEntry.rawSessionId, rawSessionId);
+    assert.strictEqual(fallbackEntry.dshCarrier, "desktop");
+  });
+
+  it("marks non-desktop DSH reminders as unable to focus and only dismisses them", () => {
+    for (const dshCarrier of [undefined, "web"]) {
+      const harness = createPermissionHarness();
+      const { api } = harness;
+      assert.strictEqual(api.showDshUserInputBubble({
+        sessionId: `deepseek-harness:${dshCarrier || "missing"}`,
+        rawSessionId: `deepseek-harness:${dshCarrier || "missing"}`,
+        dshCarrier,
+      }), true);
+      const entry = api.pendingPermissions[0];
+      const payload = api.buildPermissionBubblePayload(entry);
+      assert.strictEqual(payload.nativeQuestionFocusUnavailable, true, `carrier ${dshCarrier} cannot focus`);
+
+      api.handleDecide({ sender: { __window: entry.bubble } }, "codex-user-input-focus");
+      assert.strictEqual(api.pendingPermissions.length, 0);
+      assert.deepStrictEqual(harness.focused, [], "dismissing must not try to focus a missing window");
+    }
+  });
+
+  it("does not show DSH reminders during DND or with notifications off, and resumes after restoring", () => {
+    const dnd = createPermissionHarness();
+    dnd.setDoNotDisturb(true);
+    assert.strictEqual(dnd.api.showDshUserInputBubble({ sessionId: "deepseek-harness:dnd" }), false);
+    assert.strictEqual(dnd.api.pendingPermissions.length, 0);
+    dnd.setDoNotDisturb(false);
+    assert.strictEqual(dnd.api.showDshUserInputBubble({ sessionId: "deepseek-harness:dnd" }), true);
+    assert.strictEqual(dnd.api.pendingPermissions.length, 1);
+
+    const quiet = createPermissionHarness();
+    quiet.setNotificationAutoCloseMs(0);
+    assert.strictEqual(quiet.api.showDshUserInputBubble({ sessionId: "deepseek-harness:quiet" }), false);
+    assert.strictEqual(quiet.api.pendingPermissions.length, 0);
+    quiet.setNotificationAutoCloseMs(10_000);
+    assert.strictEqual(quiet.api.showDshUserInputBubble({ sessionId: "deepseek-harness:quiet" }), true);
+    assert.strictEqual(quiet.api.pendingPermissions.length, 1);
+  });
+
+  it("clears DSH reminders per session", () => {
+    const { api } = createPermissionHarness();
+    api.showDshUserInputBubble({ sessionId: "deepseek-harness:a" });
+    api.showDshUserInputBubble({ sessionId: "deepseek-harness:b" });
+
+    assert.strictEqual(api.clearDshUserInputBubbles("deepseek-harness:a"), 1);
+    assert.deepStrictEqual(api.pendingPermissions.map((entry) => entry.sessionId), ["deepseek-harness:b"]);
+    assert.strictEqual(api.clearDshUserInputBubbles(), 1);
+    assert.strictEqual(api.pendingPermissions.length, 0);
   });
 
   it("clears only the matching Codex user-input call", () => {

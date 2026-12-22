@@ -10,6 +10,7 @@ function isPassiveNotifyEntry(permEntry) {
     permEntry.isCodexNotify
     || permEntry.isCodexUserInputNotify
     || permEntry.isClaudeTurnAskNotify
+    || permEntry.isDshUserInputNotify
     || permEntry.isKimiNotify
     || permEntry.isKiroDesktopNotify
   ));
@@ -18,12 +19,15 @@ function isPassiveNotifyEntry(permEntry) {
 // Read-only "native question" cards: the agent asked the user something, but
 // the answer can only travel through the agent's own UI (Codex Desktop's
 // app-server connection for request_user_input; Claude Desktop's end-of-turn
-// box for mcp__ccd_turn__wrap_up). Clawd shows the question, never answers
-// it, and its only action is "dismiss + bring the agent's app forward".
+// box for mcp__ccd_turn__wrap_up; DSH's own provider for ask_user_question).
+// Clawd never answers them and only offers "dismiss + bring the agent's app
+// forward". Codex and Claude payloads include the question text, while DSH's
+// card carries none and only points the user at DeepSeek Harness.
 function isNativeQuestionNotify(permEntry) {
   return !!(permEntry && (
     permEntry.isCodexUserInputNotify
     || permEntry.isClaudeTurnAskNotify
+    || permEntry.isDshUserInputNotify
   ));
 }
 

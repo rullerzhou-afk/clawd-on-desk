@@ -515,6 +515,68 @@ describe("issue #1326: Claude cards stay off the pet and out of other reminders"
   });
 });
 
+describe("DSH ask_user_question shares the read-only HUD rules", () => {
+  const path = require("node:path");
+  const themeLoader = require("../src/theme-loader");
+
+  function makeState(overrides = {}) {
+    themeLoader.init(path.join(__dirname, "..", "src"));
+    const theme = structuredClone(themeLoader.loadTheme("clawd"));
+    theme.timings.minDisplay = {}; theme.timings.autoReturn = {};
+    return require("../src/state")({ theme, lang: "en", doNotDisturb: false,
+      miniMode: false, pendingPermissions: [], t: (k) => k,
+      playSound() {}, sendToRenderer() {}, syncHitWin() {}, sendToHitWin() {},
+      buildContextMenu() {}, buildTrayMenu() {}, processKill() { return true; },
+      ...overrides,
+    });
+  }
+
+  it("marks a DSH session as waiting in the HUD snapshot without driving the pet", () => {
+    const pending = [];
+    const state = makeState({ pendingPermissions: pending });
+    const id = makeSessionKey({ profileId: "local", rawSessionId: "dsh-hud" });
+    const entry = () => state.buildSessionSnapshot().sessions.find((session) => session.id === id);
+    try {
+      state.updateSession(id, "attention", "Stop", { agentId: "deepseek-harness", profileId: "local" });
+      const baseline = structuredClone(entry());
+      assert.equal(Object.hasOwn(baseline, "pendingAttention"), false);
+      const petBefore = state.resolveDisplayState();
+
+      pending.push({ sessionId: id, agentId: "deepseek-harness", res: null, isDshUserInputNotify: true });
+      assert.equal(entry().pendingAttention, true);
+      assert.equal(entry().effectiveState, "notification");
+      assert.equal(state.resolveDisplayState(), petBefore, "the DSH card does not drive the pet projection");
+
+      pending.length = 0;
+      assert.deepStrictEqual(entry(), baseline);
+    } finally { state.cleanup(); }
+  });
+
+  it("lets a Codex wait take the pet and ring once while a DSH card is open", (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+    const pending = [];
+    const sounds = [];
+    const state = makeState({
+      pendingPermissions: pending,
+      playSound: (name) => sounds.push(name),
+    });
+    const dshId = makeSessionKey({ profileId: "local", rawSessionId: "dsh-card" });
+    const codexId = makeSessionKey({ profileId: "local", rawSessionId: "codex-wait" });
+    try {
+      state.updateSession(codexId, "working", "UserPromptSubmit", { agentId: "codex", profileId: "local" });
+      pending.push({ sessionId: dshId, agentId: "deepseek-harness", res: null, isDshUserInputNotify: true });
+      state.refreshPendingAttention();
+      assert.equal(state.getCurrentState(), "working");
+      assert.deepStrictEqual(sounds, []);
+
+      pending.push({ sessionId: codexId, agentId: "codex", isCodex: true, res: {} });
+      state.refreshPendingAttention();
+      assert.equal(state.getCurrentState(), "notification");
+      assert.deepStrictEqual(sounds, ["confirm"]);
+    } finally { state.cleanup(); }
+  });
+});
+
 describe("issue #1326: passive notification predicates", () => {
   it("classifies Claude cards as passive native questions without changing other entries", () => {
     const cases = [

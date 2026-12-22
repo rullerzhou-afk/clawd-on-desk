@@ -44,6 +44,200 @@ test("DSH bridge maps only public session events and never copies tool arguments
   assert.strictEqual(JSON.stringify(payload).includes("never"), false);
 });
 
+test("DSH bridge observes a user question without changing the answer", async () => {
+  const { questionPayload, createSessionObservers } = await bridge();
+  const payload = questionPayload({ id: "s1", header: { cwd: "C:/repo" } }, "desktop");
+  assert.strictEqual(payload.session_id, "deepseek-harness:s1");
+  assert.strictEqual(payload.dsh_carrier, "desktop");
+  assert.deepStrictEqual(payload.dsh_question, { phase: "request" });
+  assert.deepStrictEqual(
+    questionPayload({ id: "s1", header: { cwd: "C:/repo" } }, "desktop", "resolved").dsh_question,
+    { phase: "resolved" },
+  );
+  assert.strictEqual(questionPayload(undefined), null, "a question without a session cannot be reported");
+
+  const posted = [];
+  const observers = createSessionObservers({
+    enqueue: (entry) => { posted.push(entry); return true; },
+    clear() {},
+  }, { carrier: "desktop" });
+  let released = 0;
+  const answer = observers.handleUserQuestion(
+    { agent: { session: { id: "s1" } }, questions: [{ question: "never copied" }] },
+    () => { released += 1; return "native-answer"; },
+  );
+  assert.strictEqual(answer, "native-answer", "the native answerer must still own the answer");
+  assert.strictEqual(released, 1);
+  await Promise.resolve();
+  assert.strictEqual(posted.length, 2);
+  assert.deepStrictEqual(posted.map((entry) => entry.dsh_question), [
+    { phase: "request" },
+    { phase: "resolved" },
+  ]);
+  assert.deepStrictEqual(posted.map((entry) => entry.dsh_carrier), ["desktop", "desktop"]);
+  assert.strictEqual(posted.some((entry) => JSON.stringify(entry).includes("never copied")), false);
+});
+
+test("DSH bridge reports resolved after an async answer settles and returns next()'s promise", async () => {
+  const { createSessionObservers } = await bridge();
+  const posted = [];
+  const observers = createSessionObservers({
+    enqueue: (entry) => { posted.push(entry); return true; },
+    clear() {},
+  });
+  let settle;
+  const answerPromise = new Promise((resolve) => { settle = resolve; });
+  const returned = observers.handleUserQuestion(
+    { agent: { session: { id: "s-async" } } },
+    () => answerPromise,
+  );
+  assert.strictEqual(returned, answerPromise, "next()'s promise must be returned unchanged");
+  assert.deepStrictEqual(posted.map((entry) => entry.dsh_question), [{ phase: "request" }]);
+  settle("native-answer");
+  assert.strictEqual(await returned, "native-answer");
+  assert.deepStrictEqual(posted.map((entry) => entry.dsh_question), [
+    { phase: "request" },
+    { phase: "resolved" },
+  ]);
+});
+
+test("DSH bridge reports resolved when the answer rejects or next() throws", async () => {
+  const { createSessionObservers } = await bridge();
+  const posted = [];
+  const observers = createSessionObservers({
+    enqueue: (entry) => { posted.push(entry); return true; },
+    clear() {},
+  });
+  const asyncFailure = new Error("answer failed");
+  const rejected = observers.handleUserQuestion(
+    { agent: { session: { id: "s-reject" } } },
+    () => Promise.reject(asyncFailure),
+  );
+  await assert.rejects(rejected, (err) => err === asyncFailure);
+  assert.deepStrictEqual(posted.map((entry) => entry.dsh_question), [
+    { phase: "request" },
+    { phase: "resolved" },
+  ]);
+
+  posted.length = 0;
+  const syncFailure = new Error("answer threw");
+  assert.throws(
+    () => observers.handleUserQuestion(
+      { agent: { session: { id: "s-throw" } } },
+      () => { throw syncFailure; },
+    ),
+    (err) => err === syncFailure,
+  );
+  assert.deepStrictEqual(posted.map((entry) => entry.dsh_question), [
+    { phase: "request" },
+    { phase: "resolved" },
+  ]);
+});
+
+test("DSH bridge reports resolved only after every open question in a session settles", async () => {
+  const { createSessionObservers } = await bridge();
+  const posted = [];
+  const observers = createSessionObservers({
+    enqueue: (entry) => { posted.push(entry); return true; },
+    clear() {},
+  });
+  let settleFirst;
+  let settleSecond;
+  const first = observers.handleUserQuestion(
+    { agent: { session: { id: "s-shared" } } },
+    () => new Promise((resolve) => { settleFirst = resolve; }),
+  );
+  const second = observers.handleUserQuestion(
+    { agent: { session: { id: "s-shared" } } },
+    () => new Promise((resolve) => { settleSecond = resolve; }),
+  );
+  assert.deepStrictEqual(posted.map((entry) => entry.dsh_question.phase), ["request", "request"]);
+
+  settleFirst("one");
+  await first;
+  assert.deepStrictEqual(posted.map((entry) => entry.dsh_question.phase), ["request", "request"]);
+
+  settleSecond("two");
+  await second;
+  assert.deepStrictEqual(posted.map((entry) => entry.dsh_question.phase), [
+    "request",
+    "request",
+    "resolved",
+  ]);
+});
+
+test("DSH bridge reports resolved for each question asked in turn in the same session", async () => {
+  const { createSessionObservers } = await bridge();
+  const posted = [];
+  const observers = createSessionObservers({
+    enqueue: (entry) => { posted.push(entry); return true; },
+    clear() {},
+  });
+  const request = { agent: { session: { id: "s-again" } } };
+
+  assert.strictEqual(observers.handleUserQuestion(request, () => "first"), "first");
+  await Promise.resolve();
+  assert.strictEqual(observers.handleUserQuestion(request, () => "second"), "second");
+  await Promise.resolve();
+
+  assert.deepStrictEqual(posted.map((entry) => entry.dsh_question), [
+    { phase: "request" },
+    { phase: "resolved" },
+    { phase: "request" },
+    { phase: "resolved" },
+  ]);
+});
+
+test("DSH bridge resolves each session independently when two sessions ask at once", async () => {
+  const { createSessionObservers } = await bridge();
+  const posted = [];
+  const observers = createSessionObservers({
+    enqueue: (entry) => { posted.push(entry); return true; },
+    clear() {},
+  });
+  let settleFirst;
+  let settleSecond;
+  const first = observers.handleUserQuestion(
+    { agent: { session: { id: "s-one" } } },
+    () => new Promise((resolve) => { settleFirst = resolve; }),
+  );
+  const second = observers.handleUserQuestion(
+    { agent: { session: { id: "s-two" } } },
+    () => new Promise((resolve) => { settleSecond = resolve; }),
+  );
+  const resolvedFor = (id) => posted.filter((entry) =>
+    entry.session_id === `deepseek-harness:${id}` && entry.dsh_question.phase === "resolved");
+
+  settleFirst("one");
+  await first;
+  assert.strictEqual(resolvedFor("s-one").length, 1, "the first session resolves immediately");
+  assert.strictEqual(resolvedFor("s-two").length, 0);
+
+  settleSecond("two");
+  await second;
+  assert.strictEqual(resolvedFor("s-two").length, 1);
+});
+
+test("DSH bridge sends no resolved signal after plugin disposal", async () => {
+  const { createSessionObservers } = await bridge();
+  const lifetime = new AbortController();
+  const posted = [];
+  const observers = createSessionObservers({
+    enqueue: (entry) => { posted.push(entry); return true; },
+    clear() {},
+  }, { lifetimeSignal: lifetime.signal });
+  let settle;
+  const pending = observers.handleUserQuestion(
+    { agent: { session: { id: "s-disposed" } } },
+    () => new Promise((resolve) => { settle = resolve; }),
+  );
+  assert.deepStrictEqual(posted.map((entry) => entry.dsh_question.phase), ["request"]);
+  lifetime.abort();
+  settle("late");
+  await pending;
+  assert.deepStrictEqual(posted.map((entry) => entry.dsh_question.phase), ["request"]);
+});
+
 test("DSH bridge flags a failed tool result from the message or its content items", async () => {
   const { mapSessionEvent } = await bridge();
   const failure = { event: "PostToolUseFailure", state: "error" };
@@ -384,6 +578,7 @@ test("DSH metadata backpressure cannot carry an old title across a restarted ses
 test("DSH plugin registers public seams only and contains session/created exceptions", async () => {
   const { apply } = await bridge();
   const listeners = new Map();
+  const listenerOptions = new Map();
   const approvalListeners = [];
   const projectionListeners = [];
   const injections = [];
@@ -394,7 +589,10 @@ test("DSH plugin registers public seams only and contains session/created except
     on(name, handler, options) { approvalListeners.push({ name, handler, options }); },
   };
   const ctx = {
-    on(name, handler) { listeners.set(name, handler); },
+    on(name, handler, options) {
+      listeners.set(name, handler);
+      listenerOptions.set(name, options);
+    },
     inject(dependencies, register) {
       injections.push(dependencies);
       if (dependencies[0] === "approval") register(approvalCtx);
@@ -413,7 +611,11 @@ test("DSH plugin registers public seams only and contains session/created except
     effect(factory) { disposer = factory(); },
   };
   apply(ctx);
-  assert.deepStrictEqual([...listeners.keys()], ["session/created", "session/event", "session/disposed"]);
+  assert.deepStrictEqual([...listeners.keys()], [
+    "session/created", "session/event", "session/disposed", "user-questions/request",
+  ]);
+  assert.strictEqual(typeof listeners.get("user-questions/request"), "function");
+  assert.deepStrictEqual(listenerOptions.get("user-questions/request"), { prepend: true });
   assert.deepStrictEqual(injections, [["sessionProjections"], ["approval"]]);
   assert.strictEqual(approvalListeners.length, 1);
   assert.strictEqual(approvalListeners[0].name, "approval/request");
