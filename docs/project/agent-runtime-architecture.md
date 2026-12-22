@@ -593,7 +593,7 @@ opencode 托管 generation 注册（#1026）：
   （Expected object）都被宿主拒绝。因此解析器只认长度 2、首项 string、次项 plain object 的 tuple；其他 array
   归 malformed/foreign 原样保留。重写 tuple 只替换 `plugin[index][0]`，options 值级保留，绝不把
   `[canonical, options]` 写回造成嵌套。多个 safe-owned tuple options 冲突时 `tuple-options-conflict` 零 mutation。
-  MiMo CLI 继续用宽规则；桌面端（`verifyPluginOwner`）还要求目录里 `package.json` 的 name 是 `clawd-mimocode-plugin`，或者目录已不存在且上一级是 `hooks`，其余同名条目视为第三方、原样保留，体检用同一条规则。
+  MiMo CLI 继续用宽规则；桌面端（`verifyPluginOwner`）遇到路径和当前安装不同的同名条目，还要求目录里 `package.json` 的 name 是 `clawd-mimocode-plugin`，或者目录已不存在且上一级是 `hooks`，其余同名条目视为第三方、原样保留，体检用同一条规则。
   卸载：只有 proven-owned entries 被移除；配置不再引用 targetRoot 后才清理 owned generation，再释放与本次
   source 匹配的 owner record。有效 generation 先原子改名到同级非 canonical `.cleanup-*` 再删除；文件占用使删除
   失败时，hash 槽仍已释放，residualPaths/warning 指向隔离目录，后续安装可重新物化。对旧版本已经留下的半残
