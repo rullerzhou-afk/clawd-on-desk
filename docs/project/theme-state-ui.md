@@ -17,7 +17,17 @@ AppImage 的 FUSE wrapper 被提前终止时，Electron 仍可能在退出清理
 - 渲染窗口（`win`）：透明大窗口，永久 `setIgnoreMouseEvents(true)`，只负责显示 SVG 动画和眼球追踪
 - 输入窗口（`hitWin`）：小矩形窗口，`transparent: true` + `setShape` 覆盖 hitbox 区域，Linux 与原生 activation controller 可用的 Windows 以 Electron `focusable: false` 创建；Windows controller 不可用时回退为 `focusable: true`。窗口永久 `setIgnoreMouseEvents(false)`，接收所有 pointer 事件
 
+macOS 右键菜单「恢复动画流畅度」（#1461）在菜单关闭后短暂淡出，只重载原 BrowserWindow 的桌宠渲染页。输入窗口、菜单辅助窗口和审批气泡保持原样。页面就绪时同步当前状态和配饰，动画从头播放，不重新触发状态提示音或启动探测。拖拽、迷你过渡、漫游或下落、预览、切换主题和隐藏期间不启动恢复。该操作可缓解长时间运行后的卡顿，不会定时重载，也不能保证卡顿不再发生。
+
 输入事件流：`hitWin renderer → IPC → main → renderWin renderer`
+
+可选的会话提醒标记由默认关闭的 `sessionStatusBadgeEnabled` 控制，独立于 Session HUD 的开关。
+
+- 有等待输入的会话时显示 !，有新完成的会话时显示 ✓，两者同时存在时优先显示 !。平时无标记，不显示工作数量。
+- 打开 HUD 后，实际显示的行视为已查看。固定 HUD 的可见行沿用此规则，折叠行仍可触发提醒。
+- 点击标记打开普通 Dashboard，清除本轮提醒。查看标记不清除 HUD 未读铃铛，不确认完成或代为审批。
+- 标记跟随身体框（主题 `hitBoxes.default`，按 idle 首帧稳定映射到屏幕）的右上角，贴着身体、不压身体：左侧离身体右边缘约 2px，下边缘对齐身体上边缘，空间不足时镜像翻到左侧；主题没有身体框时退回稳定轮廓的右上角。桌宠隐藏或进入 Mini 时暂时隐藏。
+- 权限气泡、更新气泡和 Orbit 避让标记，HUD 自动隐藏区域包含标记。
 
 Windows 的 hit window 在原生 activation controller 可用时按前台全屏状态切换 `WS_EX_NOACTIVATE`：非全屏时清除该扩展样式，全屏时重新设置以避免点击和拖拽把前台切到 Clawd。Electron 内部保持 non-focusable；首次显示前安装的 `WM_MOUSEACTIVATE` hook 通过一次性 `Chrome.IgnoreMouseActivate` 属性让 Chromium 对该消息返回 `MA_NOACTIVATE`（不因这条消息激活窗口，也不丢弃鼠标输入），避免 `MA_NOACTIVATEANDEAT` 吞掉点击。该消息的返回值不保证普通桌面点击始终保持 OS 前台归属，相关限制见 Known Limits。输入窗口仍和渲染窗口分离，并永久接收 mouse events。
 
@@ -32,6 +42,7 @@ Windows 的 hit window 在原生 activation controller 可用时按前台全屏�
 - 一次性状态：`attention/error/sweeping/notification/carrying` 显示后自动回退（`AUTO_RETURN_MS`）
 - Codex `PreCompact` 为清扫额外建立按对话的显示持有，普通其他对话活动不会提前切回工作；完成或同对话恢复活动后释放，再按完成提示的最小显示时长回退。丢失完成最多持有 10 分钟，headless 不持有，DND/禁用动画/审批锁保持原有语义。
 - 睡眠序列：20s 鼠标静止 → idle-look → 60s → yawning(3s) → dozing → 10min → collapsing(0.8s) → sleeping；鼠标移动触发 waking(1.5s) → 恢复
+- 动画暂停（策略在 `src/renderer.js` 的 `shouldPauseAnimationsForState()`）：深睡（`collapsing` / `sleeping`）默认总是暂停（5 秒宽限后等动画边界），脚本 SVG 靠主题的 `rendering.lowPowerStaticImageOverrides` 换成静态图（Cloudling）。「低功耗 idle」只管 `idle` / `mini-idle` / `dozing`。#1449 的「插电时，深睡也播放动画」（`deepSleepAnimationOnAc`，默认关）在开关打开、渲染进程 `navigator.getBattery()` 报 `charging=true` 且桌宠可见时放行深睡；还没读到、读取失败或超时都按暂停处理。读取明确失败后，关掉再打开开关会重读；超时不算失败，迟到的结果照常生效。Chromium 对没有电池、底层查询失败也报 `charging=true`，所以这些都算插电。电源状态只在渲染进程里，不进 prefs；唤醒和重新显示时补读一次缓存值，不阻塞，真正纠正靠后续 `chargingchange`。策略翻转导致素材要变（静态图 ↔ 动态 SVG）时，渲染进程发 `low-power-visual-refresh`，main 核对仍是同一状态、同一文件且没有反应在播放后，才重发当前状态；反应结束时重发的状态会自己选对素材。`mini-sleep` 不在深睡集合里；Calico 的睡眠是 APNG，本来就停不下来
 - 逻辑 `idle` 与静置视觉分离：Settings 可为当前主题选择一个常驻 idle 变体，但不改变状态优先级；thinking / working / permission / completion / sleep / reaction / roam 仍会覆盖它，结束后再回到所选视觉
 - 空闲小动作和自由漫步二选一：设置页用 `setIdleBehavior` 一次提交两个键，两个字段的校验器拒绝同时为 true，prefs 读写文件时再归一化。默认关闭的空闲小动作只借用主题的其他状态画面，逻辑状态始终为 `idle`；显示结算后才开始计算时长，结束时只有仍拥有该视觉 generation 才归还静置画面。每次真正进入 idle 重新等待首次延迟，自动漫步返回 idle 不重置。
 - 逻辑状态与真正显示的视觉也彼此分离：所有 state、reaction、随机 idle、低功耗替换和回退都先生成带 `visualGeneration` 的显示请求；renderer 结算后，main 才提交 `{ displayState, file, hitBox, source, visualGeneration }`。原生 hit window、配饰投影与 Presence 只读这份 committed visual，输入窗口仍即时读取逻辑状态做反应门控
@@ -43,7 +54,7 @@ Windows 的 hit window 在原生 activation controller 可用时按前台全屏�
 - 保留「空闲小动作播放期间自由漫步暂停」的兜底门禁；正常设置下两者互斥。
 - 桌宠隐藏期间页面整页 `visibility: hidden`（`html.pet-hidden`，规则在 `src/styles.css`），不再绘制。页面仍算可见，定时器、素材加载、视觉结算、提示音照常；配饰跟随循环停止、配饰 SVG 文档暂停，恢复显示时按当前姿势重算布局，再按低功耗状态恢复循环和文档。脚本 SVG 的 JS 循环不停，这部分开销还在。主进程在有效隐藏跨边沿时发 `pet-hidden-change`，页面加载后补发当前值（`syncRendererStateAfterLoad`）。
 - `rendering.discreteSampling` 里的 OBJECT 文件提交时，显示缩放不是 100% 就在 SVG 文档根写 `zoom = 1 / devicePixelRatio` 并重建布局树（根需有 `viewBox`；Chromium 只让有效缩放为 1 的 SVG 变换动画上合成线程）；配饰跟随把 `getCTM()` 乘回文档 zoom，换算成页面像素。显示缩放变化后抖动 400 ms 重载当前文档，动画重来一次；其他 OBJECT 文档（Codex 精灵图、Cloudling）和 `<img>` 通道不处理。
-- 配饰跟随在 `rendering.discreteSampling` 的格点上读取位置；文档里有不可采样的动画、光标过渡中或使用分层跟随时退回每帧读取。SMIL 配饰文档的时间线保持暂停，由定时器一秒推进 12 次。
+- 配饰跟随在 `rendering.discreteSampling` 的格点上读取位置。文档里有不可采样的动画、光标过渡中或使用分层跟随时退回每帧读取。SMIL 配饰文档的时间线保持暂停，按经过时间每秒推进约 12 次。在 macOS 上，跟随速度足够时复用位置更新回调推进烟雾，减少格点之间单独唤醒造成的动画统计中断（#1461）。打字和静止待机在格点之间等待定时器。有跟随目标时，眼球位置变化可按需提前唤醒跟随。缺少跟随目标、主题采样率低于 24 Hz 或其他平台保留独立烟雾定时器。
 - macOS 全屏检测只认活动原生 Space（type 4，分屏也算），不识别播放器自行铺满窗口；多屏按活动 Space 判断。默认置顶且自动隐藏关闭时不加载或调用探针。手动「显示桌宠」覆盖当前全屏隐藏，下一次全屏 Space 恢复隐藏。
 - working 子动画：Clawd 主题为 1 个会话 → typing，2 个 → headphones groove，3+ → building；Calico / Cloudling 仍为 typing / juggling / building；官方可下载主题 Hash Sage（可选安装）为执笔制符 / 御剑哈希符文 / 纸灵忙碌协作，Whale-chan（鲸鱼娘，可选安装）为今天也在努力呀 / 魔法添饭 / 雨天踩水
 - juggling 子动画：1 个 subagent → juggling，2+ → conducting（Hash Sage：1 → 御剑哈希符文，2+ → 纸灵忙碌协作；Whale-chan：1+ → 魔法添饭）
@@ -53,7 +64,7 @@ Windows 的 hit window 在原生 activation controller 可用时按前台全屏�
 Clawd 是主题化桌宠：动画资源、计时、hitbox、眼球追踪参数都来自主题配置。
 
 - 内置主题目录：`themes/clawd/`、`themes/calico/`、`themes/cloudling/`；`themes/template/` 是脚手架模板
-- 官方可下载主题：Clawd 主仓库**不**打包 Hash Sage、Whale-chan 等官方主题的素材；设置页从固定远端 catalog（`https://raw.githubusercontent.com/rullerzhou-afk/clawd-themes/main/catalog-v1.json`）读取主题信息、受限到 `<theme-id>-art.pages.dev/progress/` 的动画展示页，以及一个不超过 1 MiB 的版本化预览图。卡片显示“查看动画”与安装操作，不显示许可摘要或许可链接；完整许可仍保留在 catalog、仓库与主题包中。预览图与主题包都由 Electron main 下载到本地并校验固定 bytes/SHA-256 后才以 `file:` URL 交给 renderer；renderer 不直接加载远程图片。完整主题安装到 `<userData>/themes/<id>/`，并以 **external theme**（`isBuiltin=false`）加载，`trustedRuntime` 不生效。主题包下载/解压只在用户显式点击后发生，首版不做一键更新、backup/rollback 或断点续传。下载用 Electron main `net.request`（继承系统代理/证书，但**不能**像 Codex Pet 那样 pin DNS 结果），因此以「初始 URL 精确 repo/path + 每跳精确 CDN host allowlist + HTTPS/TLS + 无凭据 + 固定 bytes/SHA-256 + manual redirect/no-store/no-referrer」收窄请求面；catalog 无权扩展 host allowlist，未支持 host 返回稳定 `DOWNLOAD_HOST_UNSUPPORTED`。主仓库另附带一份目录快照 `src/official-theme-catalog-snapshot.json`（打包进安装包）。回落规则：网络拉取失败时，列表先用上一次成功加载的目录（内存 LKG 或磁盘缓存），都没有才用快照；第一次拉取有结果之前（`uninitialized`）不用快照；快照**不作安装依据**，安装只认经校验的网络/磁盘目录，保证卡片显示的版本和实际安装的版本同源。快照**不含任何主题素材或预览图**，要过 `parseCatalogText` 校验，参与版本不能回退的比较，只读不写盘，界面仍按 `offline` 显示并提供重试
+- 官方可下载主题：Clawd 主仓库**不**打包 Hash Sage、Whale-chan 等官方主题的素材；设置页从固定远端 catalog（`https://raw.githubusercontent.com/rullerzhou-afk/clawd-themes/main/catalog-v1.json`）读取主题信息、受限到 `<theme-id>-art.pages.dev/progress/` 的动画展示页，以及一个不超过 1 MiB 的版本化预览图。卡片显示“查看动画”与安装操作，并显示 catalog 的许可说明（`license.notice`）：最多两行，悬停看全文，点击经 `settings:open-external` 打开固定提交的 LICENSE（`license.noticeUrl`）；没有目录条目的卡片不显示这一行，完整许可仍保留在 catalog、仓库与主题包中。catalog 可以省略 `description`，省略时卡片不显示简介行。预览图与主题包都由 Electron main 下载到本地并校验固定 bytes/SHA-256 后才以 `file:` URL 交给 renderer；renderer 不直接加载远程图片。完整主题安装到 `<userData>/themes/<id>/`，并以 **external theme**（`isBuiltin=false`）加载，`trustedRuntime` 不生效。主题包下载/解压只在用户显式点击后发生，首版不做一键更新、backup/rollback 或断点续传。下载用 Electron main `net.request`（继承系统代理/证书，但**不能**像 Codex Pet 那样 pin DNS 结果），因此以「初始 URL 精确 repo/path + 每跳精确 CDN host allowlist + HTTPS/TLS + 无凭据 + 固定 bytes/SHA-256 + manual redirect/no-store/no-referrer」收窄请求面；catalog 无权扩展 host allowlist，未支持 host 返回稳定 `DOWNLOAD_HOST_UNSUPPORTED`。主仓库另附带一份目录快照 `src/official-theme-catalog-snapshot.json`（打包进安装包）。回落规则：网络拉取失败时，列表先用上一次成功加载的目录（内存 LKG 或磁盘缓存；磁盘缓存存的是发布格式的目录，读回时重新校验），都没有才用快照；第一次拉取有结果之前（`uninitialized`）不用快照；快照**不作安装依据**，安装只认经校验的网络/磁盘目录，保证卡片显示的版本和实际安装的版本同源。快照**不含任何主题素材或预览图**，要过 `parseCatalogText` 校验，参与版本不能回退的比较，只读不写盘，界面仍按 `offline` 显示并提供重试
 - 下载主题的来源标识：catalog 可选 `category: "official" | "community"`，省略按 official 兼容；社区条目必须有 `author`。设置页按分类分组、作者使用纯文本渲染。`officialTheme` / `managedOfficialTheme` 仍表示同一受管分发通道，不表示作品是官方创作；社区主题复用全部下载、外部主题权限和卸载 gate。安装 marker 保留 category / author，网络目录缺失或条目下架时使用该记录；历史无分类 marker 保持 official 默认。
 - 官方主题的 manager 专属目录：下载 `.part` 位于 `<userData>/theme-downloads/official/`，解压 staging 位于 `<userData>/theme-staging/official/`，均不在 `themes/` 下；manager 写入的 `.clawd-official-theme.json` marker 在 staging 内、最终同卷 `rename` 之前写入并复验。启动清理只遍历这两个专属目录的直接子级、只处理严格合法且超过 24 小时的孤儿
 - 主题目录的点号直接子目录（staging/backup/lock 等）永远不是主题：`theme-loader._scanThemesDir`、`theme-metadata.scanMetadata` 与 `_readThemeJson` 的按 id 直接读取用同一个「非点号直接子目录」判定，因此点目录既不会被扫描、也不会被选择或直接读取
@@ -74,6 +85,7 @@ Clawd 是主题化桌宠：动画资源、计时、hitbox、眼球追踪参数�
 - 启动主题加载的读取重试（#1295）：更新后首次启动的真实触发原因未证实，文件尚未写完或被占用只是候选。默认读一次，只有 `main.js` 启动调用传 5 次（100/250/500/1000ms 退避）；每个主题最多多等约 1.85 秒，请求主题与回退的 `clawd` 都读不到时约 3.7 秒。读不到、校验失败两条回退都转发预算，不转发 variant/overrides。最后一次尝试中，真实读取/解析错误优先于另一目录的文件不存在；确实不存在时保持 `Theme "x" not found`，有真实错误则附诊断；只要捕获到读取或解析错误，致命的 `Default theme 'clawd' not found` 就带诊断，包括文件不存在。打包版 asar 路径上的 `existsSync` 只看 asar 头，已有 entry 对应的物理文件缺失或被锁时仍可能为 true，因此直接读并检查错误码（ENOENT/ENOTDIR 静默）
 - 变体是白名单 deep-merge；数组和特定字段会整体替换
 - Animation override 是用户 per-slot 覆盖，和作者定义的 variants 正交
+- 服装由主题的 `customization.outfits` 声明，`petOutfit` 按主题保存目录 ID。穿戴时 SVG 临时走 object 通道，在显示前替换身体填充，眼镜随身体、瞳孔在镜片内移动。穿戴期间暂停 `petTint`，脱下恢复原值。服装不占用配饰槽，不改变命中几何。
 - 配饰是两个独立的主题级槽：`petAccessory` 对应 head，`petMouthAccessory` 对应 mouth。renderer 中两者都是 pet media 的外部兄弟层，固定顺序为 `pet media → head → mouth`，因此 pet tint 不会染到配饰，mouth 也能稳定画在手或 head 配饰之上
 - head / mouth 选择以一个 `{ themeId, payloads, accessoryGeneration }` 快照原子投递；main 仅在发送成功后提交为权威值（send-gated commit），没有独立的 renderer 接收 ACK。同内容重投递可复用 generation；内容变化才推进 generation，旧消息不得覆盖新选择。这与 displayed-visual 的终结 ACK 是不同合同
 - 独立的 `holidayAccessoryEnabled` 开关只在万圣节、圣诞节和跨年的短日期窗口临时覆盖 head 槽；mouth 槽保持用户选择。日期窗口结束后恢复常驻 head 选择，不回写任一配饰偏好
@@ -196,7 +208,7 @@ Settings 是独立 `BrowserWindow`，采用 5 层结构：
 - `bubbleFollowPet` 只选择跟随桌宠或固定在主屏，不影响 permission、notification、update 的显示 gate。
 - 跟随模式读取 `bubbleFollowPreference=auto|left|right`。`auto` 保持下方优先；左右值是安全偏好，空间不足时按候选顺序回退，绝不强制放到工作区外。
 - 固定模式读取 `bubbleFixedCorner=top-left|top-right|bottom-left|bottom-right`，锚定 primary display 的 `workArea`。主屏查询不可用时回退桌宠所在显示器，再失败才使用 synthetic work area。
-- permission stack 先定位并避让可见 Session HUD；update bubble 随后读取真实可见 permission/HUD 外窗矩形再定位；Orbit 最后读取更新后的几何。
+- permission stack 先定位并避让可见 Session HUD 与会话提醒标记；update bubble 随后读取真实可见 permission/HUD/徽标外窗矩形再定位；Orbit 最后读取更新后的几何。
 - 跟随模式使用桌宠所在显示器的 text scale；固定模式使用主屏 text scale。窗口 bounds、CSS px → DIP 与 renderer zoom 必须基于同一个目标显示器。
 - 权限气泡默认是约 340 CSS px 的三行摘要卡；普通工具在摘要态保留原有 Allow/Deny、Always/suggestion 和会话授权快捷操作，长正文经「查看详情」进入约 500 CSS px 的详情卡。Plan 摘要同时保留「查看计划」和快速批准，反馈/回终端等次级操作在展开后出现；Ask 摘要只可「回答」。详情正文滚动，标题和全部决定区固定，不提供自由拖拽改尺寸。
 - 桌面同时最多一个权限详情卡，切换时其他气泡恢复摘要，但各自 BrowserWindow/DOM 不销毁，因此 Ask 选择、Other 文本、Plan 修改草稿、步骤和滚动位置保留；IME composition 未结束时拒绝切换详情。petHidden 只隐藏窗口，不清空详情 owner 或草稿。

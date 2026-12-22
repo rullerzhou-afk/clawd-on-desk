@@ -13,6 +13,8 @@ const { __test: dshTest } = dsh;
 const { desktopFound, symlinkDir } = require("./dsh-desktop-fixtures");
 
 const SOURCE_DIR = path.join(__dirname, "..", "hooks", "dsh-clawd-bridge");
+// A version Clawd wrote as an exact "=<version>" marker before families existed.
+const HISTORICAL_EXACT_VERSION = "0.2.0-rc.2";
 const INSTALL_ID = "a".repeat(64);
 const LEASE_ID = "b".repeat(32);
 
@@ -153,7 +155,7 @@ function installRoots(harness, dshHome = harness.dshHome) {
 }
 
 function writeHistoricalLocalGeneration(harness, sourceDir = SOURCE_DIR) {
-  const contract = dshTest.dshContractForVersion(dsh.SUPPORTED_DSH_VERSION);
+  const contract = dshTest.dshContractForVersion(HISTORICAL_EXACT_VERSION);
   const bundleHash = dshTest.hashBridgeDirectorySync(fs, sourceDir, contract);
   const generationDir = path.join(harness.managedRoot, "generations", bundleHash);
   fs.mkdirSync(generationDir, { recursive: true });
@@ -166,7 +168,7 @@ function writeHistoricalLocalGeneration(harness, sourceDir = SOURCE_DIR) {
     bundleHash,
     sourceClawdVersion: "1.4.0",
     supportedDshRange: contract.supportedDshRange,
-    installedDshVersion: dsh.SUPPORTED_DSH_VERSION,
+    installedDshVersion: HISTORICAL_EXACT_VERSION,
     installedDshVersionAssumedAtStaging: false,
     verifiedDshArtifact: contract.verifiedDshArtifact,
     verifiedDshArtifactIntegrity: contract.verifiedDshArtifactIntegrity,
@@ -276,7 +278,7 @@ test("DSH remote: install changes generation identity when only the deployment c
 
 test("DSH remote: generation reuse compares the full deployment descriptor", async (t) => {
   const harness = makeHarness(t);
-  const contract = dshTest.dshContractForVersion(dsh.SUPPORTED_DSH_VERSION);
+  const contract = dshTest.dshContractForVersion(HISTORICAL_EXACT_VERSION);
   const bundle = await dshTest.readSourceBundle({ sourceDir: SOURCE_DIR, contract });
   const deployment = dshTest.normalizeRemoteDeployment(harness.deployment, { platform: process.platform });
   const generationId = dshTest.remoteGenerationId(bundle.bundleHash, deployment, { platform: process.platform });
@@ -296,7 +298,7 @@ test("DSH remote: generation reuse compares the full deployment descriptor", asy
     deployment: { ...deployment, runtimeKey: "runtime-b" },
     sourceClawdVersion: "1.5.0",
     supportedDshRange: contract.supportedDshRange,
-    installedDshVersion: dsh.SUPPORTED_DSH_VERSION,
+    installedDshVersion: HISTORICAL_EXACT_VERSION,
     installedDshVersionAssumedAtStaging: false,
     verifiedDshArtifact: contract.verifiedDshArtifact,
     verifiedDshArtifactIntegrity: contract.verifiedDshArtifactIntegrity,
@@ -876,7 +878,7 @@ test("DSH remote: production residue check refuses a generation under another in
     platform: process.platform,
   });
   const otherDeployment = remoteDeployment(harness, { installId: otherInstallId });
-  const contract = dshTest.dshContractForVersion(dsh.SUPPORTED_DSH_VERSION);
+  const contract = dshTest.dshContractForVersion(HISTORICAL_EXACT_VERSION);
   const bundle = await dshTest.readSourceBundle({ sourceDir: SOURCE_DIR, contract });
   const generationId = dshTest.remoteGenerationId(bundle.bundleHash, otherDeployment, { platform: process.platform });
   const generationDir = path.join(otherRoots.generationsDir, generationId);
@@ -892,7 +894,7 @@ test("DSH remote: production residue check refuses a generation under another in
     deployment: dshTest.normalizeRemoteDeployment(otherDeployment, { platform: process.platform }),
     sourceClawdVersion: "1.5.0",
     supportedDshRange: contract.supportedDshRange,
-    installedDshVersion: dsh.SUPPORTED_DSH_VERSION,
+    installedDshVersion: HISTORICAL_EXACT_VERSION,
     installedDshVersionAssumedAtStaging: false,
     verifiedDshArtifact: contract.verifiedDshArtifact,
     verifiedDshArtifactIntegrity: contract.verifiedDshArtifactIntegrity,

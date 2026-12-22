@@ -152,6 +152,13 @@ function translations() {
     sessionMinAgo: "{n}m",
     sessionHrAgo: "{n}h",
     sessionBadgeIdle: "Idle",
+    sessionBadgeDone: "Done",
+    sessionBadgeInterrupted: "Interrupted",
+    sessionNotification: "Waiting",
+    sessionJuggling: "Multitasking",
+    sessionThinking: "Thinking",
+    sessionWorking: "Working",
+    sessionExecuting: "Executing",
     sessionLocal: "Local",
     sessionAutomationLabel: "Session automation",
     sessionAutomationFollowGlobal: "Follow global",
@@ -306,7 +313,8 @@ async function loadHud(sessions, openResult = { status: "ok" }) {
   return {
     root: document.elements.get("hud"),
     openCalls,
-    pushSnapshot: (nextSessions = sessions) => snapshotListener({
+    pushSnapshot: (nextSessions = sessions, flags = {}) => snapshotListener({
+      ...flags,
       sessions: nextSessions,
       orderedIds: nextSessions.map((entry) => entry.id),
     }),
@@ -712,6 +720,55 @@ test("Dashboard keeps session automation failure feedback visible after rerender
     byClass(root, "session-automation-feedback")[0].textContent,
     "Could not update session automation."
   );
+});
+
+test("HUD status styles update live without rearming the completion bell", async () => {
+  const rows = [session("completed", { badge: "done", canFocus: true }), session("quiet")];
+  const { root, pushSnapshot } = await loadHud(rows);
+  const labels = () => byClass(root, "state-chip").map(el => el.textContent);
+  for (const hudStateLabelStyle of [undefined, "classic", "unknown"]) {
+    pushSnapshot(rows, { hudStateLabelStyle });
+    assert.deepStrictEqual(labels(), []);
+    assert.strictEqual(byClass(root, "dot").length, 2);
+    assert.strictEqual(byClass(root, "unread-bell").length, 1);
+  }
+  pushSnapshot(rows, { hudStateLabelStyle: "text" });
+  assert.deepStrictEqual(labels(), ["Done", "Idle"]);
+  assert.strictEqual(byClass(root, "dot").length, 0);
+  assert.strictEqual(byClass(root, "unread-bell").length, 1);
+  await byClass(root, "row")[0].dispatch("click");
+  assert.strictEqual(byClass(root, "unread-bell").length, 0);
+  assert.deepStrictEqual(labels(), ["Done", "Idle"]);
+
+  pushSnapshot(rows, { hudStateLabelStyle: "dot-text" });
+  assert.strictEqual(byClass(root, "dot-done").length, 1);
+  assert.strictEqual(byClass(root, "dot-idle").length, 1);
+  assert.strictEqual(byClass(root, "unread-bell").length, 0);
+  assert.deepStrictEqual(labels(), ["Done", "Idle"]);
+  pushSnapshot(rows, { hudShowStateLabels: false, hudStateLabelStyle: "text" });
+  assert.strictEqual(byClass(root, "dot").length, 2);
+  assert.deepStrictEqual(labels(), []);
+});
+
+test("HUD full labels preserve attention, subagent and interruption priority and row folding", async () => {
+  const rows = [
+    session("hidden", { hudHiddenByPreference: true }),
+    session("waiting", { badge: "done", pendingAttention: true }),
+    session("child", { badge: "done", activeSubagentCount: 1 }),
+    session("cancelled", { badge: "interrupted", pendingAttention: true }),
+    session("thinking", { badge: "running", state: "thinking" }),
+    session("executing", { badge: "running", state: "executing" }),
+    session("working", { badge: "running", state: "working" }),
+  ];
+  const { root, pushSnapshot } = await loadHud(rows);
+  for (const hudStateLabelStyle of ["text", "dot-text"]) {
+    pushSnapshot(rows, { hudStateLabelStyle });
+    assert.deepStrictEqual(byClass(root, "state-chip").map(el => el.textContent),
+      ["Waiting", "Multitasking", "Interrupted", "Thinking", "Executing"]);
+    assert.strictEqual(byClass(root, "unread-bell").length, 0);
+    assert.strictEqual(byClass(root, "row-folded").length, 1);
+    assert.strictEqual(byClass(root, "dot").length, hudStateLabelStyle === "text" ? 0 : 6);
+  }
 });
 
 test("completed temporary chat preference changes HUD rows while Dashboard keeps the same sessions", async () => {

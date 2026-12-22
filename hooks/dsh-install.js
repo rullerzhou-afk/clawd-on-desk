@@ -48,6 +48,11 @@ const BRIDGE_PROTOCOL_VERSION = 1;
 // The family table below is only the admission rule.
 const VERIFIED_DSH_ARTIFACTS = Object.freeze([
   Object.freeze({
+    version: "0.3.0-rc.2",
+    artifact: "@deepseek-ai/dsh@0.3.0-rc.2",
+    integrity: "sha512-BJ0uIr5IzKTt3ngON6wwzl1SNTTmU4PMFmPO3lpaxOGgfk7Mrk765Xie+Wptmm7lK9wWVs004+iVaTmuPkAM/A==",
+  }),
+  Object.freeze({
     version: "0.2.0-rc.2",
     artifact: "@deepseek-ai/dsh@0.2.0-rc.2",
     integrity: "sha512-EAJ3gPNcVt/uv8X19PMm9NkVhWgT7xXNMk0UKCVm+IQ5rpSQOcsMUa0HWlnYYVybKMsccjcRB21vVVsaXQ6IdA==",
@@ -80,20 +85,24 @@ const VERIFIED_DSH_ARTIFACTS = Object.freeze([
 // one artifact for it, then adding a family. Preferred family first, so a
 // fresh host-less install stages the first family's newest verified artifact.
 const DSH_VERSION_FAMILIES = Object.freeze([
+  Object.freeze({ family: "0.3", minVersion: "0.3.0-rc.2", range: ">=0.3.0-rc.2 <0.4.0-0" }),
   Object.freeze({ family: "0.2", minVersion: "0.2.0-rc.2", range: ">=0.2.0-rc.2 <0.3.0-0" }),
   Object.freeze({ family: "0.1", minVersion: "0.1.0-rc.6", range: ">=0.1.0-rc.6 <0.2.0-0" }),
 ]);
 
-// Exact-version contracts derived from the artifact list. They are the old
-// "=<version>" shape, kept only to recognize markers written before families
-// and to hash-verify those generations in place.
+// Exact-version contracts for versions Clawd wrote as "=<version>" markers
+// before version families existed. Entries are resolved from the artifact list
+// so integrity stays in one place; do not add future artifacts here.
 const HISTORICAL_DSH_CONTRACTS = Object.freeze(
-  VERIFIED_DSH_ARTIFACTS.map((entry) => Object.freeze({
-    version: entry.version,
-    supportedDshRange: `=${entry.version}`,
-    verifiedDshArtifact: entry.artifact,
-    verifiedDshArtifactIntegrity: entry.integrity,
-  }))
+  ["0.2.0-rc.2", "0.1.5-rc.3", "0.1.5-rc.1", "0.1.1-rc.2", "0.1.0-rc.6"].map((version) => {
+    const entry = VERIFIED_DSH_ARTIFACTS.find((artifact) => artifact.version === version);
+    return Object.freeze({
+      version,
+      supportedDshRange: `=${version}`,
+      verifiedDshArtifact: entry.artifact,
+      verifiedDshArtifactIntegrity: entry.integrity,
+    });
+  })
 );
 
 const PREFERRED_DSH_FAMILY = DSH_VERSION_FAMILIES[0];

@@ -1,5 +1,33 @@
 "use strict";
 
+const { PET_OUTFIT_CATALOG } = require("./pet-customization-catalog");
+
+// Theme artwork is data only. No element names, CSS, URLs or markup cross
+// from a theme into the renderer through an outfit.
+function normalizeOutfits(value) {
+  const hasOnly = (obj, keys) => isPlainObject(obj) && Object.keys(obj).every(k => keys.includes(k));
+  const color = v => typeof v === "string" && /^#[a-f0-9]{6}$/i.test(v);
+  const box = r => Array.isArray(r) && r.slice(0, 4).every(Number.isFinite) && r[2] > 0 && r[3] > 0;
+  const pattern = rows => Array.isArray(rows) && rows.length > 0 && rows.length <= 128
+    && rows.every(r => box(r) && color(r[4]) && (r.length === 5
+      || (r.length === 6 && Number.isFinite(r[5]) && r[5] >= 0 && r[5] <= 1)));
+  if (!hasOnly(value, ["bodyFill", "flatFiles", "patterns"]) || !color(value.bodyFill)) return null;
+  const { flatFiles = [], patterns } = value;
+  if (!Array.isArray(flatFiles) || !flatFiles.every(file =>
+    typeof file === "string" && /^[a-z0-9][a-z0-9._-]*\.svg$/i.test(file))) return null;
+  if (!hasOnly(patterns, PET_OUTFIT_CATALOG.map(entry => entry.id)) || !Object.keys(patterns).length) return null;
+  for (const item of Object.values(patterns)) {
+    if (!hasOnly(item, ["standing", "flat", "pupil", "lenses", "gazeAnimations"]) || !pattern(item.standing)) return null;
+    if ((flatFiles.length || item.flat !== undefined) && !pattern(item.flat)) return null;
+    if ((item.lenses !== undefined || item.pupil !== undefined) && (
+      !box(item.pupil) || item.pupil.length !== 4 || !Array.isArray(item.lenses) || item.lenses.length !== 2
+      || !item.lenses.every(r => box(r) && r.length === 4))) return null;
+    if (item.gazeAnimations !== undefined && (!item.lenses || !Array.isArray(item.gazeAnimations)
+      || !item.gazeAnimations.every(name => typeof name === "string" && /^[a-z0-9_-]+$/i.test(name)))) return null;
+  }
+  return { bodyFill: value.bodyFill, flatFiles, patterns };
+}
+
 // Defaults used when theme.json omits optional fields.
 
 const DEFAULT_SOUNDS = {
@@ -259,6 +287,9 @@ function validateTheme(cfg) {
         && typeof cfg.customization.petTint !== "boolean"
       ) {
         errors.push(`customization.petTint must be a boolean, got ${JSON.stringify(cfg.customization.petTint)}`);
+      }
+      if (cfg.customization.outfits !== undefined && !normalizeOutfits(cfg.customization.outfits)) {
+        errors.push("customization.outfits requires a hex bodyFill and valid catalog patterns, flat files and lens geometry");
       }
       const accessoryResult = normalizeAccessoryAttachments(
         cfg.customization.accessories,
@@ -907,10 +938,18 @@ function normalizeAccessoryFileDescriptor(value, viewBox, pathName, errors) {
   }
   hasOnlyKeys(
     value,
-    new Set(["visibility", "staticFrame", "followTarget", "hitBoxPadding"]),
+    new Set(["visibility", "staticFrame", "followTarget", "hitBoxPadding", "behindPet"]),
     pathName,
     errors
   );
+  if (value.behindPet !== undefined && typeof value.behindPet !== "boolean") {
+    errors.push(`${pathName}.behindPet must be a boolean`);
+    return null;
+  }
+  if (value.visibility !== "hidden" && value.behindPet === true && value.staticFrame === undefined) {
+    errors.push(`${pathName}.behindPet requires staticFrame`);
+    return null;
+  }
   if (value.visibility !== undefined) {
     if (value.visibility !== "hidden") {
       errors.push(`${pathName}.visibility must be "hidden"`);
@@ -920,6 +959,7 @@ function normalizeAccessoryFileDescriptor(value, viewBox, pathName, errors) {
       value.staticFrame !== undefined
       || value.followTarget !== undefined
       || value.hitBoxPadding !== undefined
+      || value.behindPet !== undefined
     ) {
       errors.push(`${pathName} hidden descriptors cannot define placement`);
       return null;
@@ -956,6 +996,7 @@ function normalizeAccessoryFileDescriptor(value, viewBox, pathName, errors) {
     staticFrame,
     ...(followTarget ? { followTarget } : {}),
     ...(hitBoxPadding ? { hitBoxPadding } : {}),
+    ...(value.behindPet === true ? { behindPet: true } : {}),
   };
 }
 
@@ -1273,7 +1314,12 @@ function resolveEffectiveAttachmentCollection(authoredCfg, effectiveCfg, options
       const resolvedItem = { files: {} };
       for (const [file, descriptor] of Object.entries(itemOverride.files || {})) {
         const usages = usagesByFile.get(file);
-        if (!usages || usages.length === 0) continue;
+        if (!usages || usages.length === 0) {
+          // Same reason as the base descriptors above: keep the authored
+          // override so a preview or a later rebinding resolves it unchanged.
+          resolvedItem.files[file] = descriptor;
+          continue;
+        }
         const viewBoxes = new Map();
         for (const usage of usages) {
           viewBoxes.set(viewBoxKey(usage.effectiveViewBox), usage.effectiveViewBox);
@@ -1322,6 +1368,7 @@ function resolveEffectiveMouthAccessoryAttachments(authoredCfg, effectiveCfg) {
 }
 
 function buildCapabilities(cfg, options = {}) {
+  const outfits = normalizeOutfits(cfg?.customization?.outfits);
   return {
     eyeTracking: !!(
       isPlainObject(cfg && cfg.eyeTracking)
@@ -1340,6 +1387,7 @@ function buildCapabilities(cfg, options = {}) {
       isPlainObject(cfg && cfg.customization)
       && cfg.customization.petTint === true
     ),
+    outfits: PET_OUTFIT_CATALOG.filter(({ id }) => outfits?.patterns[id]),
     accessories: deriveAccessoryCapability(cfg),
     mouthAccessories: deriveMouthAccessoryCapability(cfg),
   };
@@ -1384,6 +1432,10 @@ function collectRequiredAssetFiles(theme) {
   const files = new Set();
   for (const usage of projectThemeVisualUsages(theme)) {
     addThemeAssetFile(files, usage.file);
+  }
+  const flatFiles = theme?.customization?.outfits?.flatFiles;
+  if (Array.isArray(flatFiles)) {
+    for (const file of flatFiles) addThemeAssetFile(files, file);
   }
   // Exact attachment descriptors may also prepare an otherwise optional file
   // for the animation-override picker. Treat those library assets as required
@@ -1711,6 +1763,8 @@ function mergeDefaults(raw, themeId, isBuiltin) {
     theme.miniMode = { supported: false, states: {}, viewBox: null, timings: { minDisplay: {}, autoReturn: {} }, glyphFlips: {} };
   }
 
+  const outfits = normalizeOutfits(raw.customization?.outfits);
+  if (outfits) theme.customization.outfits = outfits;
   theme.customization.accessories = normalizeAccessoryAttachments(
     isPlainObject(raw.customization) ? raw.customization.accessories : undefined,
     theme

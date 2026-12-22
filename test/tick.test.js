@@ -534,6 +534,54 @@ describe("tick Cloudling pointer bridge", () => {
 
     assert.deepStrictEqual(pointers, [{ x: 40, y: 50, inside: true }]);
   });
+
+  it("does not resend an unchanged pointer payload on the next tick", () => {
+    const theme = cloneTheme(_defaultTheme);
+    const pointers = [];
+
+    ctx = makeCtx(theme, statesSeen);
+    ctx.getAssetPointerPayload = (_bounds, point) => ({
+      x: point.x / 10,
+      y: point.y / 10,
+      inside: true,
+    });
+    ctx.sendToRenderer = (channel, payload) => {
+      if (channel === "cloudling-pointer") pointers.push(payload);
+    };
+
+    tickApi = loader.initTick(ctx);
+    tickApi.startMainTick();
+    mock.timers.tick(1);
+    assert.deepStrictEqual(pointers, [{ x: 4, y: 5, inside: true }]);
+    mock.timers.tick(100);
+    assert.deepStrictEqual(pointers, [{ x: 4, y: 5, inside: true }]);
+  });
+
+  it("resends the current pointer after resetPointerBridge", () => {
+    const theme = cloneTheme(_defaultTheme);
+    const pointers = [];
+
+    ctx = makeCtx(theme, statesSeen);
+    ctx.getAssetPointerPayload = (_bounds, point) => ({
+      x: point.x / 10,
+      y: point.y / 10,
+      inside: true,
+    });
+    ctx.sendToRenderer = (channel, payload) => {
+      if (channel === "cloudling-pointer") pointers.push(payload);
+    };
+
+    tickApi = loader.initTick(ctx);
+    tickApi.startMainTick();
+    mock.timers.tick(1);
+    assert.deepStrictEqual(pointers, [{ x: 4, y: 5, inside: true }]);
+    tickApi.resetPointerBridge();
+    mock.timers.tick(100);
+    assert.deepStrictEqual(pointers, [
+      { x: 4, y: 5, inside: true },
+      { x: 4, y: 5, inside: true },
+    ]);
+  });
 });
 
 describe("tick eye tracking preference (#1276)", () => {
@@ -745,6 +793,49 @@ describe("tick adaptive polling", () => {
     mock.timers.reset();
     tickApi = null;
     ctx = null;
+  });
+
+  it("ticks the drag watchdog while cursor polling is skipped in working state", () => {
+    const theme = cloneTheme(_defaultTheme);
+    let watchdogTicks = 0;
+
+    ctx = makeCtx(theme, statesSeen);
+    ctx.currentState = "working";
+    ctx.dragLocked = true;
+    ctx.tickDragWatchdog = () => { watchdogTicks++; };
+    tickApi = loader.initTick(ctx);
+    tickApi.startMainTick();
+    mock.timers.tick(1);
+
+    assert.equal(watchdogTicks, 1);
+    assert.equal(cursorCalls, 0, "the watchdog must not require a cursor poll");
+  });
+
+  it("scheduleSoon(50) pulls a delayed background tick forward when drag-lock(true) arrives", () => {
+    const theme = cloneTheme(_defaultTheme);
+    let watchdogTicks = 0;
+    let dragLocked = false;
+
+    ctx = makeCtx(theme, statesSeen);
+    ctx.currentState = "working";
+    Object.defineProperty(ctx, "dragLocked", {
+      get() { return dragLocked; },
+      set(value) {
+        dragLocked = !!value;
+        if (dragLocked) tickApi.scheduleSoon(50);
+      },
+      configurable: true,
+    });
+    ctx.tickDragWatchdog = () => { watchdogTicks++; };
+    tickApi = loader.initTick(ctx);
+    tickApi.startMainTick();
+    mock.timers.tick(1);
+
+    ctx.dragLocked = true;
+    mock.timers.tick(49);
+    assert.equal(watchdogTicks, 0);
+    mock.timers.tick(1);
+    assert.equal(watchdogTicks, 1);
   });
 
   it("backs off idle cursor polling below the old fixed 20Hz rate", () => {

@@ -252,6 +252,7 @@ module.exports = {
   getAssetRectScreen,
   getAssetPointerPayload,
   getContentRectScreen,
+  fitViewBoxIntoRect,
   getHitRectScreen,
   resolveViewBox,
   usesObjectChannel,

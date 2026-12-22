@@ -393,11 +393,6 @@ describe("TraeCode hook installer (Windows)", () => {
     });
     const command = readJson(configPath).hooks.SessionStart[0].hooks[0].command;
 
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-traecode-argv-"));
-    tempDirs.push(tmpDir);
-    const probePath = path.join(tmpDir, "argv-probe.ps1");
-    fs.writeFileSync(probePath, "param([string]$Value)\n[Console]::Out.Write($Value)\n", "utf8");
-
     const powerShell = path.join(
       process.env.SystemRoot || "C:\\Windows",
       "System32",
@@ -407,16 +402,14 @@ describe("TraeCode hook installer (Windows)", () => {
     );
     const quotePowerShell = (value) => `'${String(value).replace(/'/g, "''")}'`;
     // Trae's hook runner builds this same shape before PowerShell calls the
-    // native sandbox executable. The probe is another native process, so it
-    // exercises PowerShell 5.1's argv serialization boundary without needing
-    // Trae installed in CI.
+    // native sandbox executable. Have Node report the actual argv, including
+    // any accidental splits, without loading a temporary .ps1 file.
     const outer = [
       "&",
-      quotePowerShell(powerShell),
-      "-NoProfile",
-      "-NonInteractive",
-      "-File",
-      quotePowerShell(probePath),
+      quotePowerShell(process.execPath),
+      "-e",
+      quotePowerShell("process.stdout.write(JSON.stringify(process.argv.slice(1)))"),
+      "--",
       "-Value",
       quotePowerShell(command),
     ].join(" ");
@@ -429,7 +422,7 @@ describe("TraeCode hook installer (Windows)", () => {
     ], { encoding: "utf8", timeout: 10000 });
 
     assert.strictEqual(probe.status, 0, `probe stderr=${probe.stderr}`);
-    assert.strictEqual(probe.stdout, command);
+    assert.deepStrictEqual(JSON.parse(probe.stdout), ["-Value", command]);
   });
 
   it("migrates a legacy bare-quoted command to EncodedCommand on Windows", () => {

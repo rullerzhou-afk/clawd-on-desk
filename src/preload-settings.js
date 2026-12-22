@@ -138,6 +138,12 @@ ipcRenderer.on("officialTheme:progress", (_event, payload) => {
 });
 
 contextBridge.exposeInMainWorld("settingsAPI", {
+  companions: payload => ipcRenderer.invoke("settings:companions", payload),
+  onCompanionsChanged: cb => {
+    const listener = () => cb();
+    ipcRenderer.on("settings:companions-changed", listener);
+    return () => ipcRenderer.removeListener("settings:companions-changed", listener);
+  },
   // Capability flag: true when a default Discord App ID is hardcoded (maintainer-
   // shipped), so the presence enable switch can be ready without a user-saved App ID.
   discordDefaultAppIdPresent,

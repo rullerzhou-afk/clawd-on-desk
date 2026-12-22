@@ -20,6 +20,9 @@ const NSWindowCollectionBehaviorAuxiliary = 1 << 17;
 const NSWindowCollectionBehaviorCanJoinAllApplications = 1 << 18;
 const NSWindowAnimationBehaviorNone = 2;
 const CGAssistiveTechHighWindowLevel = 1500;
+// Companion pets share the private Space with the main pet but sit one level
+// below it, so they stay under the main pet and its panels.
+const COMPANION_STATIONARY_LEVEL = CGAssistiveTechHighWindowLevel - 1;
 
 let objc = null;
 let selWindow = null;
@@ -161,7 +164,7 @@ function delegateWindowToStationarySpace(nsWindow) {
   }
 }
 
-function applyStationaryCollectionBehavior(browserWindow) {
+function applyStationaryCollectionBehavior(browserWindow, level = CGAssistiveTechHighWindowLevel) {
   if (!isMac || !browserWindow || browserWindow.isDestroyed()) return false;
 
   try {
@@ -200,7 +203,7 @@ function applyStationaryCollectionBehavior(browserWindow) {
     msgVoidBool(nsWindow, selSetHidesOnDeactivate, false);
     msgVoidBool(nsWindow, selSetMovable, false);
     msgVoidLong(nsWindow, selSetAnimationBehavior, NSWindowAnimationBehaviorNone);
-    msgVoidLong(nsWindow, selSetLevel, CGAssistiveTechHighWindowLevel);
+    msgVoidLong(nsWindow, selSetLevel, level);
     return delegateWindowToStationarySpace(nsWindow);
   } catch (err) {
     if (!warnedApplyFailure) {
@@ -311,6 +314,7 @@ function deDelegateWindowFromStationarySpace(browserWindow, level = 0) {
 }
 
 module.exports = {
+  COMPANION_STATIONARY_LEVEL,
   applyStationaryCollectionBehavior,
   deDelegateWindowFromStationarySpace,
   __test: {

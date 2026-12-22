@@ -1523,12 +1523,7 @@ describe("agent-runtime-main", () => {
           calls.push(["disposeKimi"]);
           return true;
         },
-        resolveDisplayState: () => {
-          calls.push(["resolve"]);
-          return "idle";
-        },
-        getSvgOverride: (state) => `svg:${state}`,
-        setState: (state, svg) => calls.push(["setState", state, svg]),
+        reselectMainPetAfter: (agentId) => calls.push(["reselect", agentId]),
       }),
     });
 
@@ -1538,8 +1533,7 @@ describe("agent-runtime-main", () => {
       ["clear", "kimi-cli"],
       ["dismiss", "kimi-cli"],
       ["disposeKimi"],
-      ["resolve"],
-      ["setState", "idle", "svg:idle"],
+      ["reselect", "kimi-cli"],
     ]);
   });
 

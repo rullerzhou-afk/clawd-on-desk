@@ -67,6 +67,7 @@ const {
 } = require("./text-scale");
 const {
   PET_TINT_IDS,
+  isPetOutfitId,
   PET_ACCESSORY_IDS,
   PET_MOUTH_ACCESSORY_IDS,
 } = require("./pet-customization-catalog");
@@ -196,7 +197,11 @@ const SCHEMA = {
     enum: ["top-left", "top-right", "bottom-left", "bottom-right"],
   },
   sessionHudEnabled: { type: "boolean", default: true },
+  // Independent opt-in floating overlay. Keep this separate from the
+  // click-revealed Session HUD so either surface can be used alone.
+  sessionStatusBadgeEnabled: { type: "boolean", default: false },
   sessionHudShowStateLabels: { type: "boolean", default: true },
+  sessionHudStateLabelStyle: { type: "string", default: "classic", enum: ["classic", "text", "dot-text"] },
   sessionHudShowElapsed: { type: "boolean", default: false },
   sessionHudShowContextUsage: { type: "boolean", default: true },
   // Display-only and opt-in: completed ordinary ephemeral side chats are also
@@ -358,6 +363,9 @@ const SCHEMA = {
   // The hook sends only pass/fail, never the command or full test output.
   testReactionsEnabled: { type: "boolean", default: false },
   lowPowerIdleMode: { type: "boolean", default: false },
+  // #1449: let deep sleep (collapsing / sleeping) keep playing while on AC.
+  // Whether the machine is on AC is renderer runtime state, never stored here.
+  deepSleepAnimationOnAc: { type: "boolean", default: false },
   mobilePreviewEnabled: { type: "boolean", default: false },
   // Separate, explicit consent for the broader permission-summary disclosure.
   // Never infer this from the legacy session-only mobile preview opt-in.
@@ -465,6 +473,15 @@ const SCHEMA = {
     type: "object",
     defaultFactory: () => ({}),
     normalize: normalizeThemeAppearance,
+  },
+  petOutfit: {
+    type: "object",
+    defaultFactory: () => ({}),
+    normalize(value, defaultsValue) {
+      if (!value || typeof value !== "object" || Array.isArray(value)) return defaultsValue;
+      return Object.fromEntries(Object.entries(value).filter(([themeId, id]) =>
+        /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(themeId) && isPetOutfitId(id)));
+    },
   },
   // Per-theme wardrobe choice. Missing entries mean no accessory. The
   // discarded PR #529 global scalar was never shipped, so it is deliberately

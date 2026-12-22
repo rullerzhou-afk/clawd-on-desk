@@ -91,6 +91,25 @@ Clawd can display the chat name from Cursor's standard desktop profile when Node
 
 **CodeBuddy** — uses Claude Code-compatible hooks in `~/.codebuddy/settings.json`. Install it from **Settings → AI Coding Tools** when you want local CodeBuddy tracking; after that Clawd keeps the hooks synced on launch while CodeBuddy remains enabled. The PermissionRequest entry uses the versioned marker `clawd-on-desk.permission.v1`; registration and uninstall leave unrelated HTTP hooks—including a third-party hook named only `clawd`—untouched. Bare `node hooks/codebuddy-install.js` preserves an existing marker-owned custom permission URL. Use `--permission-url local` to explicitly restore the local Clawd endpoint, or `--permission-url https://example/permission` to explicitly set a custom HTTP(S) endpoint.
 
+On reviewed local hook runtimes, CodeBuddy native questions support single choice, multiple
+choices, and Other answers. Plan cards support preview, native approval, and
+feedback; the IDE button preserves the native permission-mode wording. An
+ordinary tool card can enable session trust through the existing second
+confirmation; questions and plans remain manual. Submission stays visible
+until CodeBuddy confirms delivery. Unknown versions, Remote SSH/WSL native
+interactions, and uncertain delivery remain in CodeBuddy. See
+[CodeBuddy native interactions](codebuddy-native-interactions.md) for supported
+runtime versions, platform verification, and lifecycle details.
+
+macOS CLI/IDE, Windows CLI/IDE and Linux CLI have real native-interaction
+validation. IDE-only runtime exceptions are 2.185.0 and 2.190.0. CLI-only
+support includes exactly 2.191.3. The Windows UserCN app 5.0.0.45672353 reports hook
+runtime 2.188.1 and passed selected frozen-source regressions. The tested
+official Linux IDE lacks the reviewed bridge, and Linux
+session navigation remains unverified; CLI results do not establish IDE
+support. The [Linux evidence](../investigations/codebuddy-native-linux-evidence.md)
+records the exact tested release and remaining coverage.
+
 **Grok Build** — uses Claude Code-compatible hooks in `~/.grok/hooks/clawd-on-desk.json` (or `$GROK_HOME/hooks/clawd-on-desk.json`). Install it from **Settings → AI Coding Tools** when you want local Grok tracking; after that Clawd keeps the hooks synced on launch while Grok remains enabled. You can also run `node hooks/grok-install.js` manually. Integration is **state + Notification only**: Grok has no blocking `PermissionRequest` hook, so Clawd never registers `/permission`. Allow/Deny stays in the Grok TUI. A permission prompt can still ring the pet via Notification.
 
 **WorkBuddy** — uses Claude Code-compatible hooks in `~/.workbuddy-ai/settings.json` (current WorkBuddy AI) or `~/.workbuddy/settings.json` (legacy builds). Install it from **Settings → AI Coding Tools** when you want local WorkBuddy tracking; after that Clawd keeps the hooks synced on launch while WorkBuddy remains enabled. You can also run `node hooks/workbuddy-install.js` manually. WorkBuddy is a macOS/Windows Electron desktop app with no standalone Linux/WSL CLI; state-driven animations have been verified on macOS. Integration is **state + Notification only**: the desktop app always handles permission approval inside its own native sandbox and GUI confirmation cards, so Clawd never registers a `/permission` HTTP hook. A permission prompt reaches Clawd only as a waiting-for-confirmation Notification carrying its `session_id` — the bell/attention cue works (verified on Windows), but the approve/deny decision stays inside WorkBuddy. WorkBuddy does not send `SessionEnd`, so a finished conversation stays in the HUD until it idles past the session timeout (`workbuddy-desktop-idle-timeout`) or WorkBuddy quits; when Clawd can read WorkBuddy's local database, archiving or deleting a conversation retires its card within a few seconds instead, and if the database is unreadable it still waits for that idle timeout.
@@ -116,6 +135,10 @@ Clawd can display the chat name from Cursor's standard desktop profile when Node
 **opencode** — uses the effective plugin config under `~/.config/opencode/`: `config.json` → `opencode.json` → `opencode.jsonc`, with the later file winning. Install it from **Settings → AI Coding Tools** when you want local opencode tracking; after that Clawd keeps the plugin synced on launch while opencode remains enabled. You can also run `node hooks/opencode-install.js` manually. When host detection confirms opencode 2.x (`@opencode/cli`), Clawd writes its entry only under `plugins` and removes Clawd-owned entries from `plugin`. A detected v1 host keeps the existing v1 registration path and only clears Clawd-owned v2 leftovers; unknown detection leaves the v2 key untouched. This protects opencode 1.18.15 and older, which reject the `plugins` key. If detection cannot find a known installed host, set `CLAWD_OPENCODE_HOST=v1` or `v2` for the Clawd process only when you know which major version will load the config, then rerun Install/Repair. On v2 the plugin runs inside opencode's shared background service — run `opencode service restart` after Install/Repair to load the updated plugin; "Go to terminal" focus is degraded for v2 sessions (the service owns no terminal).
 
 **MiMo Code** — uses the effective plugin config under `~/.config/mimocode/`: `config.json` → `mimocode.json` → default `mimocode.jsonc`, with the later file winning. Install it from **Settings → AI Coding Tools** when you want local MiMo Code tracking; after that Clawd keeps the winning plugin entry synced on launch while MiMo Code remains enabled. You can also run `npm run install:mimocode-plugin` manually. MiMo Code shares the same `@mimo-ai/plugin` SDK, zero-latency event streaming, and Allow/Always/Deny permission behavior as opencode. In both integrations, child sessions spawned by the `task` tool are headless and do not participate in the visible multi-session animation fanout.
+
+**MiMo Desktop** shares the **MiMo Code** switch. Open Desktop once, then install the MiMo Code integration in Clawd. If it is already installed and enabled, restart Clawd to sync. Fully quit and reopen Desktop to load the plugin. On Windows, quit from the system tray. The CLI is optional.
+
+Desktop loads plugins registered in its own `engine-config` folder. Clawd supports both the China edition (`Xiaomi MiMo`) and the global edition (`Xiaomi MiMo AI`) of Desktop; on Windows, their folders are `%APPDATA%\Xiaomi MiMo\engine-config` and `%APPDATA%\Xiaomi MiMo AI\engine-config`. Once Desktop has generated `mimocode.json`, Clawd registers the plugin in the adjacent `mimocode.jsonc`, preserving the tools list Desktop rebuilds at launch. When multiple profiles exist, Doctor checks each registration and Uninstall removes Clawd entries from all of them.
 
 **Pi** — uses a global extension directory at `~/.pi/agent/extensions/clawd-on-desk`. Install it from **Settings → AI Coding Tools** when you want local Pi tracking; after that Clawd keeps the extension synced on launch while Pi remains enabled. You can also run `npm run install:pi-extension` manually. Interactive Pi sessions report lifecycle and tool activity to Clawd, but Pi is state-only: Clawd does not show permission bubbles, does not call Pi terminal confirmation, and preserves Pi's default YOLO execution behavior.
 
@@ -160,7 +183,7 @@ Use the pet or tray **Permission handling** submenu to choose how Clawd handles 
 
 - **Ask every time** makes no automatic decisions.
 - **Question prompts only** automatically approves tool-shaped requests from explicitly supported agents, while questions and plan reviews still wait for you. Claude/Qwen use a reviewed built-in list, but not every supported adapter applies a per-tool allowlist.
-- **Auto-approve** handles every request the adapter marks automation-eligible. For Claude/Qwen this includes unrecognized non-empty request names; missing names, unsupported decision shapes, and CodeBuddy questions/plans still defer to the native flow. Use it only if you are comfortable delegating this broader set of decisions. After an app restart, this mode downgrades to **Question prompts only**.
+- **Auto-approve** handles every request the adapter marks automation-eligible. For Claude/Qwen this includes unrecognized non-empty request names; missing names and unsupported decision shapes defer to the native flow. Supported CodeBuddy native questions/plans wait for a human choice in Clawd; they are never automatically answered by session trust or these modes. Use it only if you are comfortable delegating this broader set of decisions. After an app restart, this mode downgrades to **Question prompts only**.
 
 Both automation modes are confirmation-gated. The Dashboard can independently set each eligible live session to **Ask every time** or the tools-only mode. New agents do not become eligible merely because they expose permission support, but tool-name handling remains adapter- and mode-specific as described above. State-only integrations and agents that own a native permission flow continue to use that native flow.
 

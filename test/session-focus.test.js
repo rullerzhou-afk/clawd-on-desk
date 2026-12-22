@@ -12,6 +12,7 @@ const {
   getSessionFocusWtHwnd,
   isFocusableLocalHudSession,
   isKdeWaylandSession,
+  mergeSessionFocusEntry,
 } = require("../src/session-focus");
 const { makeSessionKey } = require("../src/session-key");
 
@@ -379,6 +380,24 @@ describe("session focus helpers", () => {
       getSessionFocusTarget({ ...herdrDesktop, codexOriginator: "codex-tui" }, { osPlatform: "darwin" }),
       terminalTarget
     );
+  });
+
+  it("issue #1506: mergeSessionFocusEntry keeps cmux terminal metadata from the live session", () => {
+    const termId = "term_1ff0e0b12c4704fb9d5ec1cb4e27dbb7";
+    const socket = "/var/folders/5q/T/cmux-tui-501/cmux-app-rc.sock";
+    const current = mergeSessionFocusEntry({
+      codexClientEphemeral: true,
+      sourcePid: 731,
+      cmuxTerminalId: termId,
+      cmuxSocket: socket,
+    }, {
+      codexClientEphemeral: false,
+      sourcePid: 999,
+      cmuxTerminalId: "stale",
+      cmuxSocket: "/tmp/stale.sock",
+    }, "codex:s1");
+    assert.strictEqual(current.cmuxTerminalId, termId);
+    assert.strictEqual(current.cmuxSocket, socket);
   });
 
   it("rejects malformed entries defensively", () => {

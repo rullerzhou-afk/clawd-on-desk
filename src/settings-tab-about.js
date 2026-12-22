@@ -428,9 +428,14 @@
         const busy = normalized.state === "checking" || normalized.state === "downloading";
         updateBtn.disabled = busy;
         updateBtn.classList.toggle("checking", normalized.state === "checking");
+        const downloadingPercent = normalized.state === "downloading" && Number.isInteger(normalized.percent)
+          ? normalized.percent
+          : null;
         updateBtn.textContent = normalized.state === "checking"
           ? t("aboutCheckingForUpdates")
-          : t("aboutCheckForUpdates");
+          : (downloadingPercent === null
+            ? t("aboutCheckForUpdates")
+            : t("aboutDownloadingUpdate").replace("{percent}", String(downloadingPercent)));
         helpers.disposeMountedDisposable(state.mountedControls.aboutUpdateErrorDisclosure);
         state.mountedControls.aboutUpdateErrorDisclosure = null;
         updateStatusHost.innerHTML = "";
@@ -446,12 +451,19 @@
 
       async function runUpdateCheck() {
         if (!window.settingsAPI || typeof window.settingsAPI.checkForUpdates !== "function") return;
+        // The update hint stays clickable while a check or download runs; the
+        // button must not flash "checking" for a request that cannot start.
+        const busy = ["checking", "downloading"].includes(runtime.about.updateCheckSnapshot.state);
+        if (busy) return;
+        // A rejected check must fall back to what the button showed before,
+        // not to the "checking" snapshot that overwrote it.
+        const previousSnapshot = runtime.about.updateCheckSnapshot;
         applyUpdateCheckStatus({ state: "checking" });
         try {
           const result = await window.settingsAPI.checkForUpdates();
           applyUpdateCheckStatus(result);
         } catch (_) {
-          applyUpdateCheckStatus(runtime.about.updateCheckSnapshot);
+          applyUpdateCheckStatus(previousSnapshot);
         }
       }
       updateBtn.addEventListener("click", () => { void runUpdateCheck(); });

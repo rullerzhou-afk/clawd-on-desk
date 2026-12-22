@@ -247,7 +247,7 @@ function createThemeRuntime(options = {}) {
     const miniRuntime = getMiniRuntime();
     let preservedVirtualBounds = getPetWindowBounds();
 
-    callMethod(stateRuntime, "cleanup");
+    callMethod(stateRuntime, "cancelThemeVisualTimers");
     callMethod(tickRuntime, "cleanup");
     callMethod(miniRuntime, "cleanup");
     // Do not clear pending permission bubbles, sessions, or displayHint here;

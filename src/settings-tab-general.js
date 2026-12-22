@@ -8,6 +8,7 @@
     "textScale",
     "textScaleByDisplay",
     "lowPowerIdleMode",
+    "deepSleepAnimationOnAc",
     "keepAwakeWhileWorking",
     "showTray",
     "showDock",
@@ -510,6 +511,11 @@
         key: "lowPowerIdleMode",
         labelKey: "rowLowPowerIdleMode",
         descKey: "rowLowPowerIdleModeDesc",
+      }),
+      helpers.buildSwitchRow({
+        key: "deepSleepAnimationOnAc",
+        labelKey: "rowDeepSleepAnimationOnAc",
+        descKey: "rowDeepSleepAnimationOnAcDesc",
       }),
       helpers.buildSwitchRow({
         key: "keepAwakeWhileWorking",

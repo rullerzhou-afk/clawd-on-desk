@@ -37,6 +37,7 @@ const BUILTIN_ACCESSORY_MOTION_PADDING = Object.freeze({
     "clawd-working-typing-boss.svg": Object.freeze({ left: 0.5, top: 0.3, right: 0.5, bottom: 0.8 }),
     "clawd-working-ultrathink.svg": Object.freeze({ left: 0.5, top: 0.1, right: 0.6, bottom: 0.1 }),
     "clawd-notification.svg": Object.freeze({ left: 1.7, top: 0.6, bottom: 0.6 }),
+    // Every hat yields to the sprite's own helmet here; only the halo still animates.
     "clawd-working-building.svg": Object.freeze({ bottom: 5 }),
     "clawd-working-juggling.svg": Object.freeze({ left: 1.4, top: 0.2, right: 1.4, bottom: 1.4 }),
     "clawd-idle-bubble.svg": Object.freeze({ top: 1.2, bottom: 0.7 }),
@@ -49,6 +50,7 @@ const BUILTIN_ACCESSORY_MOTION_PADDING = Object.freeze({
     "clawd-react-double.svg": Object.freeze({ left: 1, top: 1, right: 1 }),
     "clawd-react-double-jump.svg": Object.freeze({ left: 0.9, top: 3.6, right: 0.9, bottom: 1.8 }),
     "clawd-working-sweeping.svg": Object.freeze({ left: 3.6, top: 0.9, right: 0.1, bottom: 1.6 }),
+    // Every hat yields to the sprite's own cap here; only the halo still animates.
     "clawd-working-carrying.svg": Object.freeze({ left: 0.9, top: 0.3, bottom: 1.3 }),
     "clawd-working-debugger.svg": Object.freeze({ left: 1.8, right: 4, bottom: 2 }),
     "clawd-sleeping.svg": Object.freeze({ left: 0.2, top: 5.3, right: 0.2 }),

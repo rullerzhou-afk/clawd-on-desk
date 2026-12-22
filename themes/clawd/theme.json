@@ -59,6 +59,51 @@
   },
   "customization": {
     "petTint": true,
+    "outfits": {
+      "bodyFill": "#DE886D",
+      "flatFiles": ["clawd-error.svg", "clawd-sleeping.svg"],
+      "patterns": {
+        "work": {
+          "standing": [
+            [-60, 8.5, 62, 60, "#2B2F3A"],
+            [13, 8.5, 60, 60, "#2B2F3A"],
+            [-60, 11, 140, 60, "#2B2F3A"],
+            [5, 11, 1, 1, "#3A4050"],
+            [9, 11, 1, 1, "#3A4050"],
+            [6, 11, 3, 1, "#F4F4F0"],
+            [7, 11, 1, 2, "#C8323C"],
+            [3.5, 7.5, 2, 2.75, "#FFFFFF", 0.18],
+            [9.5, 7.5, 2, 2.75, "#FFFFFF", 0.18],
+            [3, 7, 3, 0.5, "#15151A"],
+            [3, 10.25, 3, 0.5, "#15151A"],
+            [3, 7.5, 0.5, 2.75, "#15151A"],
+            [5.5, 7.5, 0.5, 2.75, "#15151A"],
+            [9, 7, 3, 0.5, "#15151A"],
+            [9, 10.25, 3, 0.5, "#15151A"],
+            [9, 7.5, 0.5, 2.75, "#15151A"],
+            [11.5, 7.5, 0.5, 2.75, "#15151A"],
+            [6, 7.75, 3, 0.5, "#15151A"],
+            [2, 7.75, 1, 0.5, "#15151A"],
+            [12, 7.75, 1, 0.5, "#15151A"]
+          ],
+          "flat": [
+            [-60, 14, 140, 60, "#2B2F3A"],
+            [6, 14, 3, 0.5, "#F4F4F0"],
+            [7, 14, 1, 1, "#C8323C"]
+          ],
+          "pupil": [4, 8, 1, 2],
+          "lenses": [[3.5, 7.5, 2, 2.75], [9.5, 7.5, 2, 2.75]],
+          "gazeAnimations": [
+            "eyes-follow", "eyes-anim", "eye-track", "eyes-read", "eye-track-yawn",
+            "rect-move", "crab-eyes", "eyesEnter", "read-code", "eyes-rect-move",
+            "eyes-gaze", "eyes-panic", "eyes-look-l", "eyes-look-r", "eyes-look",
+            "rest-eye-l", "rest-eye-r", "eye-shift",
+            "eye-dir", "eyes-think", "eye-code", "eyes-wizard", "eyes-user-hover",
+            "eyes-intro"
+          ]
+        }
+      }
+    },
     "accessories": {
       "default": {
         "staticFrame": {
@@ -321,25 +366,7 @@
           }
         },
         "clawd-working-building.svg": {
-          "staticFrame": {
-            "cx": 7.5,
-            "baseY": 1,
-            "width": 16
-          },
-          "hitBoxPadding": {
-            "left": 2,
-            "top": 4,
-            "right": 2,
-            "bottom": 4
-          },
-          "followTarget": {
-            "id": "accessory-anchor",
-            "frame": {
-              "cx": 7.5,
-              "baseY": 1,
-              "width": 16
-            }
-          }
+          "visibility": "hidden"
         },
         "clawd-headphones-groove.svg": {
           "visibility": "hidden"
@@ -513,19 +540,7 @@
           }
         },
         "clawd-working-carrying.svg": {
-          "staticFrame": {
-            "cx": 7.5,
-            "baseY": 6.5,
-            "width": 16
-          },
-          "followTarget": {
-            "id": "accessory-anchor",
-            "frame": {
-              "cx": 7.5,
-              "baseY": 6.5,
-              "width": 16
-            }
-          }
+          "visibility": "hidden"
         },
         "clawd-working-debugger.svg": {
           "staticFrame": {
@@ -672,14 +687,80 @@
                 }
               }
             },
-            "clawd-working-carrying.svg": {
-              "visibility": "hidden"
-            },
             "clawd-sleeping.svg": {
               "visibility": "hidden"
             },
+            "clawd-idle-reading.svg": {
+              "staticFrame": {
+                "cx": 7.5,
+                "baseY": 6.5,
+                "width": 16
+              },
+              "followTarget": {
+                "id": "accessory-anchor",
+                "frame": {
+                  "cx": 7.5,
+                  "baseY": 6.5,
+                  "width": 16
+                }
+              },
+              "behindPet": true
+            }
+          }
+        },
+        "halo": {
+          "files": {
+            "clawd-idle-reading.svg": {
+              "staticFrame": {
+                "cx": 7.5,
+                "baseY": 6.5,
+                "width": 16
+              },
+              "followTarget": {
+                "id": "accessory-anchor",
+                "frame": {
+                  "cx": 7.5,
+                  "baseY": 6.5,
+                  "width": 16
+                }
+              },
+              "behindPet": true
+            },
             "clawd-working-building.svg": {
-              "visibility": "hidden"
+              "staticFrame": {
+                "cx": 7.5,
+                "baseY": 1,
+                "width": 16
+              },
+              "hitBoxPadding": {
+                "left": 2,
+                "top": 4,
+                "right": 2,
+                "bottom": 4
+              },
+              "followTarget": {
+                "id": "accessory-anchor",
+                "frame": {
+                  "cx": 7.5,
+                  "baseY": 1,
+                  "width": 16
+                }
+              }
+            },
+            "clawd-working-carrying.svg": {
+              "staticFrame": {
+                "cx": 7.5,
+                "baseY": 6.5,
+                "width": 16
+              },
+              "followTarget": {
+                "id": "accessory-anchor",
+                "frame": {
+                  "cx": 7.5,
+                  "baseY": 6.5,
+                  "width": 16
+                }
+              }
             }
           }
         }

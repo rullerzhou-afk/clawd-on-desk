@@ -33,12 +33,15 @@ const {
   getPlatformConfig,
   applyOrcaPaneKey,
 } = require("./shared-process");
+const { DEFAULT_TARGET_BYTES, utf8ByteLength } = require("./state-payload-size");
 
 const TOOL_MATCH_STRING_MAX = 240;
 const TOOL_MATCH_ARRAY_MAX = 16;
 const TOOL_MATCH_OBJECT_KEYS_MAX = 32;
 const TOOL_MATCH_DEPTH_MAX = 6;
 const DEFAULT_HOOK_DEBUG_MAX_BYTES = 256 * 1024;
+// Leave room in the /state body before Clawd applies its display title limit.
+const ZCODE_SESSION_TITLE_MAX = 256;
 // 10s headroom under the installer's 600000ms PermissionRequest timeoutMs: the
 // HTTP wait must end before ZCode kills the hook, so a wedged server still
 // yields "{}" (no decision → native permission flow) rather than a hard kill.
@@ -92,6 +95,72 @@ const EVENT_TO_PID_LIFECYCLE = {
 function normalizeZcodeSessionId(value) {
   const raw = value != null && value !== "" ? String(value) : "default";
   return raw.startsWith("zcode:") ? raw : `zcode:${raw}`;
+}
+
+function resolveZcodeSessionDbPath(homeDir, env, cwd) {
+  const cliDir = path.join(homeDir, ".zcode", "cli");
+  let configuredPath;
+  // ZCode applies the last defined alias in environment enumeration order.
+  for (const [key, value] of Object.entries(env)) {
+    if ((key === "ZCODE_SESSION_DB_PATH" || key === "ZCODE_SESSION_DB") && value !== undefined) {
+      configuredPath = value;
+    }
+  }
+  if (!configuredPath) {
+    try {
+      const config = JSON.parse(fs.readFileSync(path.join(cliDir, "config.json"), "utf8"));
+      configuredPath = config?.storage?.sessionDbPath;
+    } catch {
+      // ZCode ignores missing or invalid user configuration.
+    }
+  }
+  if (typeof configuredPath !== "string" || !configuredPath) return path.join(cliDir, "db", "db.sqlite");
+  if (configuredPath.startsWith("~/")) return path.join(homeDir, configuredPath.slice(2));
+  return path.resolve(cwd || process.cwd(), configuredPath);
+}
+
+function nodeSqliteOpensReadOnly(version) {
+  const match = typeof version === "string" && /^(\d+)\.(\d+)\.\d+$/.exec(version);
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  // Use releases that load node:sqlite without a flag and already honor readOnly.
+  return major >= 24 || (major === 23 && minor >= 4) || (major === 22 && minor >= 13);
+}
+
+function loadSqlite() {
+  // Older Node versions emit this notice once per hook process.
+  const emitWarning = process.emitWarning;
+  process.emitWarning = function (warning, type, ...args) {
+    if (type === "ExperimentalWarning"
+      && warning === "SQLite is an experimental feature and might change at any time") return;
+    return emitWarning.call(this, warning, type, ...args);
+  };
+  try {
+    return require("node:sqlite");
+  } finally {
+    process.emitWarning = emitWarning;
+  }
+}
+
+function readZcodeSessionTitle(sessionId, env, cwd, homeDir, nodeVersion = process.versions.node) {
+  if (!sessionId || sessionId === "default" || !nodeSqliteOpensReadOnly(nodeVersion)) return "";
+
+  try {
+    const dbPath = resolveZcodeSessionDbPath(homeDir || os.homedir(), env, cwd);
+    if (!fs.existsSync(dbPath)) return "";
+    const { DatabaseSync } = loadSqlite();
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const row = db.prepare("SELECT title FROM session WHERE id = ?").get(sessionId);
+      return typeof row?.title === "string" ? row.title.trim().slice(0, ZCODE_SESSION_TITLE_MAX) : "";
+    } finally {
+      db.close();
+    }
+  } catch {
+    // Home, path, SQLite loading, lock, schema, or close failures only skip the title.
+    return "";
+  }
 }
 
 function getZcodePidResolverContext(hookName, payload) {
@@ -519,6 +588,17 @@ async function run(payload, argvEvent, deps = {}) {
     };
   }
 
+  if (!remote && hookName !== "PermissionRequest") {
+    const rawSessionId = body.session_id.slice("zcode:".length);
+    const title = readZcodeSessionTitle(rawSessionId, env, body.cwd, deps.homeDir, deps.nodeVersion);
+    if (title) {
+      body.session_title = title;
+      if (utf8ByteLength(JSON.stringify(body)) > DEFAULT_TARGET_BYTES) {
+        delete body.session_title;
+      }
+    }
+  }
+
   return new Promise((resolveRun) => {
     const postState = deps.postState || postStateToRunningServer;
     postState(JSON.stringify(body), { timeoutMs: 100 }, (posted, port) => {
@@ -622,6 +702,7 @@ module.exports = {
   isZcodeAgentCommandLine,
   isZcodeElicitationUpdatedInput,
   main,
+  nodeSqliteOpensReadOnly,
   normalizeZcodeSessionId,
   normalizeToolMatchValue,
   requestZcodePermission,

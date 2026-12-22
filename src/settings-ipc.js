@@ -472,6 +472,21 @@ function registerSettingsIpc(options = {}) {
     }
   }
 
+  if (options.companions) handle("settings:companions", async (event, payload) => {
+    const rejected = rejectUntrustedSettingsEvent(event);
+    if (rejected) return rejected;
+    try {
+      if (payload?.op === "delete") {
+        const pet = options.companions.snapshot().pets.find(entry => entry.id === payload.id);
+        if (pet && await options.confirmCompanionDelete(pet.name)) await options.companions.action(payload);
+      } else if (payload?.op !== "list") {
+        await options.companions.action(payload);
+      }
+      return { status: "ok", ...options.companions.snapshot() };
+    } catch (err) {
+      return { status: "error", message: err.message };
+    }
+  });
   handle("settings:get-snapshot", () => settingsController.getSnapshot());
   handle("settings:recap-query", async (event, period) => {
     const rejected = rejectUntrustedSettingsEvent(event);

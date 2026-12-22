@@ -32,6 +32,30 @@ function fixture(t) {
     fs.mkdirSync(path.dirname(local(target)), { recursive: true });
     fs.writeFileSync(local(target), typeof text === "string" ? text : JSON.stringify(text));
   }
+  const simulatedLinks = new Map();
+  function symlink(target, link, type) {
+    const location = local(link);
+    fs.mkdirSync(path.dirname(location), { recursive: true });
+    try {
+      fs.symlinkSync(target, location, type);
+      return;
+    } catch (err) {
+      if (process.platform !== "win32" || !["EPERM", "EACCES"].includes(err.code)) throw err;
+    }
+    // Junctions work without symlink privileges for directories inside this
+    // fixture. Never create a junction into the simulated remote user's home.
+    if (type === "dir" && target.startsWith(root + path.sep)) {
+      try {
+        fs.symlinkSync(target, location, "junction");
+        t.diagnostic("Windows symlink permission unavailable; using a real directory junction");
+        return;
+      } catch (err) {
+        if (!["EPERM", "EACCES"].includes(err.code)) throw err;
+      }
+    }
+    t.diagnostic("Windows symlink permission unavailable; simulating only this link's lstat/readlink");
+    simulatedLinks.set(link, target);
+  }
   const faults = {};
   const calls = [];
   const mappedFs = new Proxy(fs, { get(target, name) {
@@ -40,6 +64,10 @@ function fixture(t) {
     return (file, ...rest) => {
       calls.push({ name, file, rest });
       if (faults[name]) faults[name](file, ...rest);
+      if (simulatedLinks.has(file)) {
+        if (name === "lstatSync") return { isSymbolicLink: () => true, isDirectory: () => false };
+        if (name === "readlinkSync") return simulatedLinks.get(file);
+      }
       return name === "renameSync"
         ? original(local(file), local(rest[0]))
         : original(local(file), ...rest);
@@ -55,7 +83,7 @@ function fixture(t) {
     dshDesktopDiscovery: { status: "absent", appRoot: null, checkedPaths: [], reason: null },
   };
   const run = (operation, fields = {}) => windowsOperation({ layout, expected, operation, ...fields }, deps);
-  return { root, layout, owner, expected, identity, runtimePath, local, put, faults, calls, deps, run };
+  return { root, layout, owner, expected, identity, runtimePath, local, put, symlink, faults, calls, deps, run };
 }
 
 test("issue #1316: absent runtime and identity mean no local desktop and first deployment", async (t) => {
@@ -1125,8 +1153,7 @@ test("DSH remote: cleanup preflight checks junction residue even when package.js
   const installRoot = path.win32.join(remoteRoot, f.owner.installId);
   const generation = path.win32.join(installRoot, "homes", "a".repeat(64), "generations", "b".repeat(64));
   const link = path.win32.join(f.layout.remoteHome, ".dsh", "profiles", "desktop", "node_modules", "@dsh-external", "dsh-clawd-bridge");
-  fs.mkdirSync(path.dirname(f.local(link)), { recursive: true });
-  fs.symlinkSync(generation, f.local(link), "dir");
+  f.symlink(generation, link, "dir");
   const result = await f.run("dshCleanupPreflight", { owner: f.owner, remoteRoot, installId: f.owner.installId, assets: [] });
   assert.equal(result.desktop.state, "missing");
   assert.equal(result.desktop.linkState, "link");
@@ -1279,8 +1306,7 @@ test("DSH remote: preflight rejects a desktop profile link and an ambiguous DSH_
   const f = fixture(t);
   f.deps.dshDesktopDiscovery = { status: "present" };
   const link = path.win32.join(f.layout.remoteHome, ".dsh", "profiles", "desktop", "package.json");
-  fs.mkdirSync(path.dirname(f.local(link)), { recursive: true });
-  fs.symlinkSync(path.win32.join(f.layout.remoteHome, "elsewhere.json"), f.local(link), "file");
+  f.symlink(path.win32.join(f.layout.remoteHome, "elsewhere.json"), link, "file");
   await assert.rejects(f.run("preflight"), { reason: "path_link" });
 
   const g = fixture(t);
@@ -1298,8 +1324,7 @@ test("DSH remote: preflight rejects a link on the remote DSH root chain", async 
   const f = fixture(t);
   f.deps.dshDesktopDiscovery = { status: "present" };
   const remoteRoot = path.win32.join(f.layout.clawdStateDir, "remote-integrations", "deepseek-harness");
-  fs.mkdirSync(path.dirname(f.local(remoteRoot)), { recursive: true });
-  fs.symlinkSync(f.local(f.layout.clawdStateDir), f.local(remoteRoot), "dir");
+  f.symlink(f.local(f.layout.clawdStateDir), remoteRoot, "dir");
   await assert.rejects(f.run("preflight"), { reason: "path_link" });
 });
 

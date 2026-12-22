@@ -57,10 +57,11 @@ describe("spawned-hook test harness", () => {
     }
   });
 
-  it("does not leak inherited Claude, Grok or Orca environment into the child", () => {
+  it("does not leak the parent's agent environment into the child", () => {
     const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-ambient-config-"));
     const setters = {
       CLAUDE_CONFIG_DIR: configDir,
+      CODEX_INTERNAL_ORIGINATOR_OVERRIDE: "Codex",
       GROK_HOOK_EVENT: "Stop",
       ORCA_PANE_KEY: "test-pane",
     };
@@ -77,6 +78,7 @@ describe("spawned-hook test harness", () => {
       });
       const env = JSON.parse(result.stdout);
       assert.strictEqual(env.claudeConfigDir, null);
+      assert.strictEqual(env.codexOriginator, null);
       assert.strictEqual(env.grokHookEvent, null);
       assert.strictEqual(env.orcaPaneKey, null);
     } finally {
@@ -88,17 +90,18 @@ describe("spawned-hook test harness", () => {
     }
   });
 
-  it("passes an explicitly provided CLAUDE_CONFIG_DIR through to the child", () => {
+  it("passes explicit Claude and Codex settings through to the child", () => {
     const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-explicit-config-"));
     try {
       const result = runSpawnedHook({
         script: FIXTURE,
         args: ["none"],
         httpContract: "expect-none",
-        env: { CLAUDE_CONFIG_DIR: configDir },
+        env: { CLAUDE_CONFIG_DIR: configDir, CODEX_INTERNAL_ORIGINATOR_OVERRIDE: "Codex" },
       });
       const env = JSON.parse(result.stdout);
       assert.strictEqual(env.claudeConfigDir, configDir);
+      assert.strictEqual(env.codexOriginator, "Codex");
     } finally {
       fs.rmSync(configDir, { recursive: true, force: true });
     }

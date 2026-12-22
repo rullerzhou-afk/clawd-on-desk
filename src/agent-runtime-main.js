@@ -1246,9 +1246,8 @@ function createAgentRuntimeMain(options = {}) {
     // an agent is disabled, dismissing the bubble must release that hold too.
     if (agentId === "kimi-cli" && state && typeof state.disposeAllKimiPermissionState === "function") {
       const disposed = state.disposeAllKimiPermissionState();
-      if (disposed && typeof state.resolveDisplayState === "function" && typeof state.setState === "function") {
-        const resolved = state.resolveDisplayState();
-        state.setState(resolved, state.getSvgOverride ? state.getSvgOverride(resolved) : undefined);
+      if (disposed && typeof state.reselectMainPetAfter === "function") {
+        state.reselectMainPetAfter("kimi-cli");
       }
     }
     return removed;

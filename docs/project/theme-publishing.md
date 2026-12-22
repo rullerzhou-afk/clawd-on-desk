@@ -65,7 +65,7 @@ node scripts/verify-theme-release.js --archive dist/my-theme-1.0.0.clawd-theme.z
 1. 合并审阅过的主题 metadata 文件，记录包含 `themes/<id>/LICENSE` 的实际提交 SHA。此时先不改 catalog。
 2. 准备版本标签 `<id>-v<version>` 的草稿 Release，上传 `<id>-<version>.clawd-theme.zip`，以及内容与 `themes/<id>/preview.webp` 一致的 `<id>-<version>.preview.webp`。保留构建输出供核对。
 3. 核对附件后发布 Release。草稿附件不能供未登录用户或目录 CI 下载，因此正式 catalog 必须等公开下载可用后再提交。
-4. 添加或更新 `catalog-v1.json` 的主题条目。archive 大小与 SHA-256 取自实际构建结果；preview 大小与 SHA-256 取自上传的那份预览图。社区条目的 category 和 author 必须与 manifest 一致。有展示页再填写符合规则的链接；许可链接固定到第 1 步的提交：`https://github.com/rullerzhou-afk/clawd-themes/blob/<commit>/themes/<id>/LICENSE`。
+4. 添加或更新 `catalog-v1.json` 的主题条目。archive 大小与 SHA-256 取自实际构建结果；preview 大小与 SHA-256 取自上传的那份预览图。社区条目的 category 和 author 必须与 manifest 一致。有展示页再填写符合规则的链接；许可链接固定到第 1 步的提交：`https://github.com/rullerzhou-afk/clawd-themes/blob/<commit>/themes/<id>/LICENSE`。`description` 是卡片简介，可以省略；写了就必须与主题包 manifest 一致。
 5. 将 `catalogVersion` 增加到大于当前 main 的值。任何 catalog 内容变化都必须递增，包括纠错或移除条目。
 6. 运行以下检查：
 

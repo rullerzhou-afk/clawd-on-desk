@@ -63,6 +63,8 @@ const {
 } = require("./server-route-permission");
 const { createRemoteSshIngress } = require("./remote-ssh-ingress");
 const { handleQuestionPost } = require("./server-route-question");
+const { handleCodebuddyInteractionPost } = require("./server-route-codebuddy");
+const { ROUTE: CODEBUDDY_INTERACTION_ROUTE } = require("../hooks/codebuddy-native-wire");
 const {
   getCodexOfficialTurnKey,
   resolveCodexOfficialHookState,
@@ -315,7 +317,8 @@ const claudeHookOperations = createClaudeHookOperations({
 // Sources whose hooks-write also takes the (best-effort, single-slot) Claude
 // statusline. Keeping this list explicit — rather than "every register call" —
 // is what keeps periodic health/Doctor repair from ever touching statusline;
-// see AGENTS.md / the #657 plan §6.4 for the full source matrix.
+// see docs/project/agents/claude-code.md / the #657 plan §6.4 for the full
+// source matrix.
 const CLAUDE_STATUSLINE_REGISTER_SOURCES = new Set(["startup", "settings-agent-install", "settings-agent-enable"]);
 const CLAUDE_STATUSLINE_UNREGISTER_SOURCES = new Set(["settings-agent-uninstall", "cleanup"]);
 
@@ -993,6 +996,10 @@ const integrationSync = createIntegrationSyncRuntime({
   getAgentIntegrationOptions,
   startClaudeSettingsWatcher,
   stopClaudeSettingsWatcher,
+  // ctx.resolveNodeBinAsyncImpl is the same test seam the watcher uses.
+  resolveNodeBinAsync: typeof ctx.resolveNodeBinAsyncImpl === "function"
+    ? ctx.resolveNodeBinAsyncImpl
+    : resolveNodeBinAsync,
 });
 const {
   syncClawdHooks,
@@ -1010,7 +1017,30 @@ const {
   stopIntegrationForAgent,
   uninstallIntegrationForAgent,
   syncEnabledStartupIntegrations,
+  cancelStartupIntegrationSync: cancelRuntimeStartupIntegrationSync,
 } = integrationSync;
+
+// Resolves once the first startup sync has settled, was skipped, was cancelled,
+// or the server never reached it (bind or runtime write failure). Never rejects.
+let settleStartupIntegrationsSynced;
+const startupIntegrationsSynced = new Promise((resolve) => {
+  settleStartupIntegrationsSynced = resolve;
+});
+
+function whenStartupIntegrationsSynced() {
+  return startupIntegrationsSynced;
+}
+
+// One cancellation generation covers both a startup sync waiting on its Node
+// lookup and one that is only queued: About cleanup can run after listening
+// queued the startup callback but before it ran, and the runtime's own round
+// counter only sees the former.
+let startupSyncCancelGeneration = 0;
+
+function cancelStartupIntegrationSync() {
+  startupSyncCancelGeneration += 1;
+  cancelRuntimeStartupIntegrationSync();
+}
 
 function notifySuspiciousShrink(before, after) {
   lastClaudeHookGuardNotice = {
@@ -1311,6 +1341,9 @@ function routeHttpRequest(req, res, remoteProfile = null) {
       } else {
         handleDshFocusStream(req, res);
       }
+    } else if (req.method === "POST" && req.url === CODEBUDDY_INTERACTION_ROUTE) {
+      if (!remoteProfile && rejectUnsafeLocalHookRequest(req, res, CODEBUDDY_INTERACTION_ROUTE)) return;
+      handleCodebuddyInteractionPost(req, res, { ctx, remoteProfile });
     } else if (req.method === "POST" && req.url === "/question") {
       if (!remoteProfile && rejectUnsafeLocalHookRequest(req, res, "/question")) return;
       handleQuestionPost(req, res, { ctx, remoteProfile });
@@ -1391,6 +1424,7 @@ function startHttpServer() {
       startupFailure = failure;
       console.warn(`Clawd local server failed (${failure.code}, port ${failure.port}): ${failure.message}`);
       settle(null);
+      settleStartupIntegrationsSynced();
     };
     const listen = () => {
       try { httpServer.listen(listenPorts[listenIndex], "127.0.0.1"); }
@@ -1418,6 +1452,7 @@ function startHttpServer() {
           startupFailure = { stage: "runtime", port, code: "RUNTIME_WRITE_FAILED" };
           try { httpServer.close(); } catch {}
           settle(null);
+          settleStartupIntegrationsSynced();
           return;
         }
       }
@@ -1428,7 +1463,27 @@ function startHttpServer() {
         if (!saved) console.warn("Clawd could not save its local server restart port hint");
       }
       console.log(`Clawd state server listening on 127.0.0.1:${port}`);
-      setImmediateFn(() => { syncEnabledStartupIntegrations(); });
+      const startupGeneration = startupSyncCancelGeneration;
+      setImmediateFn(() => {
+        // About cleanup or cleanup() may have run between listening and this
+        // callback; a sync started now would re-register what they just tore down.
+        if (startupGeneration !== startupSyncCancelGeneration) {
+          settleStartupIntegrationsSynced();
+          return;
+        }
+        try {
+          Promise.resolve(syncEnabledStartupIntegrations()).then(
+            settleStartupIntegrationsSynced,
+            (err) => {
+              console.warn("Clawd: startup integration sync failed:", err && err.message ? err.message : err);
+              settleStartupIntegrationsSynced();
+            }
+          );
+        } catch (err) {
+          console.warn("Clawd: startup integration sync failed:", err && err.message ? err.message : err);
+          settleStartupIntegrationsSynced();
+        }
+      });
       settle(port);
     });
     listen();
@@ -1436,6 +1491,8 @@ function startHttpServer() {
 }
 
 function cleanup() {
+  cancelStartupIntegrationSync();
+  settleStartupIntegrationsSynced();
   // Stop the supervisor before disposing the queue: a fs-watch event firing
   // during teardown must not enqueue new work onto a queue that is about to
   // reject everything. Runtime status is cleared last since nothing after
@@ -1483,6 +1540,8 @@ return {
   stopIntegrationForAgent,
   startClaudeSettingsWatcher,
   stopClaudeSettingsWatcher,
+  whenStartupIntegrationsSynced,
+  cancelStartupIntegrationSync,
   cleanup,
 };
 

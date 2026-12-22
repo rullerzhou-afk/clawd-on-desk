@@ -272,14 +272,43 @@ The existing schema fields are the only runtime truth. They already act as the t
 | `workingTiers` | Optional multi-session working overrides. Omit to fall back to `states.working`. A tier may list several `files` to pick from (see Working Tiers). |
 | `jugglingTiers` | Optional subagent juggling overrides. Its legacy `minSessions` / `maxSessions` fields count live subagents, not top-level sessions. Omit to fall back to `states.juggling` if you provide that state. |
 | `customization.petTint` | Opts the theme into the app's built-in pet color filters. Omit it or set it to `false` when filters distort authored colors. Themes cannot provide custom CSS filter strings. |
+| `customization.outfits` | Declares SVG body patterns for catalog outfits. Omit it to hide the Outfit picker. |
 | `customization.accessories` | Opts the theme into Clawd's built-in **head** accessory catalog only when every reachable visual has a deterministic attachment or an explicit hidden policy. Exact `files` entries may also prepare optional assets exposed by the animation-override picker; those files become required theme assets. |
 | `customization.mouthAccessories` | Independently opts the theme into the built-in mouth accessory catalog under the same complete-coverage rule, including optional picker assets declared by exact `files` entries. Omit it for head-only themes. |
 
 The loader also derives read-only metadata such as `idleMode` (`tracked` / `animated` / `static`) from these fields, but that metadata is not a second schema authority.
 
+#### Outfits
+
+An outfit changes the fill of the SVG itself, so the clothing follows the body through animation and mirroring. Head and mouth accessories still use their own layers. Settings remembers the choice per theme and pauses the saved color filter until the user selects **None**.
+
+This example adds a jacket and tie to a theme that uses Clawd’s pixel grid. Replace the flat filename with your own, or omit both `flatFiles` and `flat` if every pose uses the same coordinates.
+
+```json
+{
+  "customization": {
+    "outfits": {
+      "bodyFill": "#DE886D",
+      "flatFiles": ["sleep.svg"],
+      "patterns": {
+        "work": {
+          "standing": [[-60, 11, 140, 60, "#2B2F3A"], [7, 11, 1, 2, "#C8323C"]],
+          "flat": [[-60, 14, 140, 60, "#2B2F3A"], [7, 14, 1, 1, "#C8323C"]]
+        }
+      }
+    }
+  }
+}
+```
+
+- `work` is the current catalog ID. Use a six-digit hex `fill` attribute on the body shapes or groups in every SVG. Matching ignores case. CSS fills and raster images do not participate.
+- Each pattern paints 1–128 rectangles in order over the original color. Each row is `[x, y, width, height, "#RRGGBB", optionalOpacity]` in SVG user units. Dimensions are positive and opacity ranges from 0 to 1. The repeating tile starts at (-60, -60) and measures 140 × 140. Raw SVG and CSS are unsupported.
+- For fixed glasses, also declare `lenses` (two openings) and `pupil` (the resting left pupil), each box given as `[x, y, width, height]`. Use matching geometry on the right. The renderer constrains single-target tracking and clips eyes in face coordinates. List CSS keyframe names for independent pupil translations in `gazeAnimations`. Keep blinking inside the gaze group.
+- See `themes/clawd/theme.json` for the complete Work outfit. Check all poses, including the flat files and any animation overrides, in the app.
+
 #### Accessory attachments
 
-Head and mouth accessories render as separate layers outside the pet media, so they keep their own colors. Their fixed paint order is pet media, head, then mouth. Static attachments stay on the normal media channel; while either selected slot uses `followTarget`, that SVG is rendered through the object channel so the external layers can follow their animated targets. Each slot must provide complete attachment coverage before Settings exposes its picker:
+Head and mouth accessories render as separate layers outside the pet media, so they keep their own colors. Their fixed paint order is pet media, head, then mouth — a head `files[basename]` descriptor may opt a single visual into `behindPet: true` to paint the head layer below the pet media for that visual only. Static attachments stay on the normal media channel; while either selected slot uses `followTarget`, that SVG is rendered through the object channel so the external layers can follow their animated targets. Each slot must provide complete attachment coverage before Settings exposes its picker:
 
 ```json
 "customization": {
@@ -342,6 +371,7 @@ Head and mouth accessories render as separate layers outside the pet media, so t
 - Head attachments may define sparse `itemOverrides.<catalog-id>.files` entries. An exact item/file descriptor wins over the materialized base file descriptor; there is no additional default or mini fallback. `itemOverrides` requires the PR #811 accessory runtime (the first release after 0.16.0); Clawd 0.16.0 and older reject this new key instead of ignoring it.
 - `mouthAccessories` intentionally has no `itemOverrides` in this schema version.
 - Use `{ "visibility": "hidden" }` for poses where an accessory should disappear, such as a covered sleeping pose. Do not combine `visibility` with placement fields.
+- `behindPet` is an optional boolean on a head `files[basename]` descriptor. It is rejected on `default` / `mini` and ignored on the mouth slot, whose layer always stays above the pet. It paints the head layer behind the pet media for that visual, which keeps sprite-drawn effects that rise above the head — such as the idle-reading thought particles — visible instead of being covered by wide headwear. The rest of the descriptor is unchanged (an explicit `staticFrame` is still required), it must not be combined with `{ "visibility": "hidden" }`, and hit geometry is unaffected. Set it in `itemOverrides.<catalog-id>.files[basename]` to apply it to a single head accessory. In the built-in Clawd reading idle, only `western-cowboy-hat` and `halo` clear the head, so Clawd opts in just those two to keep the pet from covering the bottom row of the other headwear.
 - Every reachable state, reaction, idle animation, tier, display hint, mini state, low-power override, update visual, DND sleep transition, and declared idle easter egg must be covered. Incomplete or stale metadata disables only the affected head or mouth capability.
 - Themes choose attachment geometry only. They cannot add accessory files, URLs, scripts, selector heuristics, or custom renderer code.
 

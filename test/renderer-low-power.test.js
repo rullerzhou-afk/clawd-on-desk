@@ -172,6 +172,10 @@ class FakeElement {
     return this.attributes.get(name) || "";
   }
 
+  removeAttribute(name) {
+    this.attributes.delete(name);
+  }
+
   hasAttribute(name) {
     return this.attributes.has(name);
   }
@@ -339,6 +343,7 @@ function createRendererHarness(options = {}) {
   const electronAPI = new Proxy({}, {
     get(_target, prop) {
       const name = String(prop);
+      if (name === "isMac") return options.isMac === true;
       if (name.startsWith("on")) {
         return (callback) => { electronHandlers[name] = callback; };
       }
@@ -425,6 +430,9 @@ function createRendererHarness(options = {}) {
       audioInstances.push(this);
     },
   };
+  // The VM has no navigator unless a test supplies one (a fake BatteryManager
+  // source for the deep-sleep-on-AC switch, #1449).
+  if (options.navigator) context.navigator = options.navigator;
   context.globalThis = context;
 
 const source = `${readNormalized(ACCESSORY_LAYOUT)}
@@ -458,6 +466,7 @@ globalThis.__rendererTest = {
   attachEyeTracking,
   isEyeTrackingReady,
   setLowPowerIdleMode,
+  setDeepSleepAnimationOnAc,
   setCurrentState(value) { currentState = value; },
   setLayeredTrackingForTest(document) {
     _trackingLayers = { test: { wrappers: [], maxOffset: 1, ease: 1, x: 0, y: 0 } };
@@ -495,6 +504,8 @@ globalThis.__rendererTest = {
   get jugglingFrontCallbacks() { return [jugglingFront.timer, jugglingFront.raf]; },
   get lastAccessoryGeneration() { return _lastAccessoryGeneration; },
   get lowPowerSvgPaused() { return lowPowerSvgPaused; },
+  get powerSourceOnAc() { return powerSourceOnAc; },
+  get deepSleepPlaybackAllowed() { return deepSleepPlaybackAllowed; },
   get eyeTarget() { return eyeTarget; },
 };`;
   vm.runInNewContext(source, context);
@@ -652,6 +663,253 @@ describe("renderer directional drag reactions (#620)", () => {
     return { objectEl: pending, ...attached };
   }
 
+  describe("drag release recovery", () => {
+    function loadPending(harness) {
+      const next = harness.api.pendingNext;
+      if (next.tagName === "OBJECT") attachDirectionalSvgDocument(next);
+      next.listeners.get("load")();
+    }
+
+    function dragging() {
+      const h = makeDirectionalHarness({ idleFollowSvg: "rest.svg" });
+      h.electronHandlers.onStateChange("working", "work.svg");
+      loadPending(h);
+      h.electronHandlers.onStartDragReaction("left");
+      loadPending(h);
+      return h;
+    }
+
+    function runReleaseTimer(h) {
+      const timer = h.activeTimers().find(t => t.ms === 250);
+      assert.ok(timer, "expected a bounded release check");
+      timer.cleared = true;
+      timer.callback();
+    }
+
+    function runReleaseChecks(h, count) {
+      for (let i = 0; i < count; i++) {
+        const timer = h.activeTimers().find(t => t.ms === 250);
+        if (!timer) return i;
+        timer.cleared = true;
+        timer.callback();
+      }
+      return count;
+    }
+
+    function failBothChannels(h) {
+      h.api.pendingNext.listeners.get("error")();
+      h.api.pendingNext.listeners.get("error")();
+      assert.strictEqual(h.api.pendingNext, null, "both channels gave up");
+    }
+
+    const fallbackRequests = (h) => h.electronCalls
+      .filter((call) => call.name === "requestReleasedPoseFallback")
+      .map((call) => call.args[0]);
+
+    it("asks main to request the file each fallback stage draws", () => {
+      // The fallback swaps without a visual request, so main's projection would
+      // keep the drag pose's hit box. Main's request for the drawn file joins
+      // the swap that is already loading and settles normally.
+      const h = dragging();
+      h.electronHandlers.onEndDragReaction();
+      h.electronHandlers.onStateChange("thinking", "think.svg");
+      failBothChannels(h);
+      runReleaseTimer(h);
+      assert.strictEqual(h.api.pendingSvgFile, "think.svg");
+      assert.deepStrictEqual(fallbackRequests(h), ["think.svg"]);
+      h.electronHandlers.onStateChange({
+        themeId: null, logicalState: "working", displayState: "thinking", file: "think.svg",
+        source: "state", visualGeneration: 41,
+      });
+      assert.strictEqual(h.api.pendingNext.__clawdVisualRequest?.visualGeneration, 41);
+
+      failBothChannels(h);
+      runReleaseTimer(h);
+      assert.strictEqual(h.api.pendingSvgFile, "rest.svg");
+      assert.deepStrictEqual(fallbackRequests(h), ["think.svg", "rest.svg"]);
+      h.electronHandlers.onStateChange({
+        themeId: null, logicalState: "working", displayState: "idle", file: "rest.svg",
+        source: "state", visualGeneration: 42,
+      });
+      loadPending(h);
+      assert.strictEqual(h.api.currentDisplayedState, "idle");
+      const settled = h.electronCalls.filter((call) => call.name === "notifyPetVisualSettled").at(-1).args[0];
+      assert.strictEqual(settled.visualGeneration, 42);
+      assert.strictEqual(settled.outcome, "swapped");
+      assert.strictEqual(settled.actualFile, "rest.svg");
+    });
+
+    it("leaves the drag pose even when main does not request the fallback file", () => {
+      const h = dragging();
+      h.electronHandlers.onEndDragReaction();
+      runReleaseTimer(h);
+      loadPending(h);
+      assert.strictEqual(h.api.currentDisplayedState, "working");
+      assert.deepStrictEqual(fallbackRequests(h), ["work.svg"]);
+    });
+
+    it("gives each fallback stage its own wait budget", () => {
+      const h = dragging();
+      h.electronHandlers.onEndDragReaction();
+      h.electronHandlers.onStateChange("thinking", "think.svg");
+      // The state reply spends nearly all of one budget before it fails.
+      runReleaseChecks(h, 30);
+      failBothChannels(h);
+      runReleaseTimer(h);
+      assert.strictEqual(h.api.pendingSvgFile, "think.svg", "the first fallback starts");
+      // Its own load then outlasts what a shared budget had left.
+      runReleaseChecks(h, 10);
+      failBothChannels(h);
+      runReleaseTimer(h);
+      assert.strictEqual(h.api.pendingSvgFile, "rest.svg", "the initial idle still gets its turn");
+    });
+
+    it("still recovers when the same drag file is re-rendered as a new element", () => {
+      // An accessory change or a display-scale reload re-renders the released
+      // drag file through the other media channel while the reply is missing.
+      const h = makeDirectionalHarness({ idleFollowSvg: "rest.svg", rendering: { svgChannel: "img" } });
+      h.electronHandlers.onStateChange("working", "work.svg");
+      loadPending(h);
+      h.electronHandlers.onStartDragReaction("left");
+      loadPending(h);
+      assert.strictEqual(h.api.clawdEl.tagName, "IMG");
+      h.electronHandlers.onEndDragReaction();
+      h.api.swapToFile("drag-directional.svg", h.api.currentDisplayedState, true);
+      loadPending(h);
+      assert.strictEqual(h.api.clawdEl.tagName, "OBJECT");
+      runReleaseTimer(h);
+      assert.strictEqual(h.api.pendingSvgFile, "work.svg");
+    });
+
+    it("never replaces a newer, different pose drawn after the release", () => {
+      const h = dragging();
+      h.electronHandlers.onEndDragReaction();
+      h.api.swapToFile("other.svg", null, true);
+      loadPending(h);
+      runReleaseTimer(h);
+      assert.strictEqual(h.api.pendingSvgFile, null);
+      assert.strictEqual(h.api.currentDisplayedSvg, "other.svg");
+    });
+
+    it("keeps a same-file state load that is in flight when the drag ends", () => {
+      // A Kimi permission pulse reloads the displayed drag file under the
+      // current state. That load is a state reply, not a late drag load.
+      const h = dragging();
+      h.electronHandlers.onKimiPermissionPulse();
+      const pending = h.api.pendingNext;
+      assert.strictEqual(h.api.pendingSvgFile, "drag-directional.svg");
+      assert.strictEqual(pending.__clawdPendingState, "working");
+      h.electronHandlers.onEndDragReaction();
+      assert.strictEqual(h.api.pendingNext, pending, "the state load is not cancelled");
+      loadPending(h);
+      assert.strictEqual(h.api.currentDisplayedState, "working");
+    });
+
+    it("marks the drag's resume so main can tell it from a click reaction's", () => {
+      const h = dragging();
+      const resumes = () => h.electronCalls.filter((call) => call.name === "resumeFromReaction").map((call) => call.args);
+      h.electronHandlers.onEndDragReaction();
+      assert.deepStrictEqual(resumes(), [[true]]);
+      h.electronHandlers.onPlayClickReaction("tap.svg", 1000);
+      const reactionTimer = h.activeTimers().find((timer) => timer.ms === 1000);
+      reactionTimer.cleared = true;
+      reactionTimer.callback();
+      assert.deepStrictEqual(resumes(), [[true], []]);
+    });
+
+    it("keeps one release check when a new drag starts and ends before the first fires", () => {
+      const h = dragging();
+      h.electronHandlers.onEndDragReaction();
+      assert.strictEqual(h.activeTimers().filter(t => t.ms === 250).length, 1);
+      h.electronHandlers.onStartDragReaction("right");
+      loadPending(h);
+      h.electronHandlers.onEndDragReaction();
+      assert.strictEqual(h.activeTimers().filter(t => t.ms === 250).length, 1);
+    });
+
+    it("discards a late drag load without replacing the previous pose", () => {
+      const h = makeDirectionalHarness();
+      const previous = h.api.clawdEl;
+      h.electronHandlers.onStartDragReaction("left");
+      const late = h.api.pendingNext;
+      attachDirectionalSvgDocument(late);
+      h.electronHandlers.onEndDragReaction();
+      late.listeners.get("load")();
+      assert.strictEqual(h.api.clawdEl, previous);
+      assert.strictEqual(h.api.pendingNext, null);
+      assert.strictEqual(h.electronCalls.filter(c => c.name === "resumeFromReaction").length, 1);
+    });
+
+    it("does not commit a released image-channel drag when its load is late", () => {
+      const h = makeDirectionalHarness({ rendering: { svgChannel: "img" } });
+      const previous = h.api.clawdEl;
+      h.electronHandlers.onStartDragReaction("right");
+      const image = h.api.pendingNext;
+      assert.strictEqual(image.tagName, "IMG");
+      h.electronHandlers.onEndDragReaction();
+      image.listeners.get("load")();
+      assert.equal(h.api.pendingNext, null);
+      assert.equal(h.api.clawdEl, previous);
+    });
+
+    it("returns to the last working pose if no state reply arrives", () => {
+      const h = dragging();
+      h.electronHandlers.onEndDragReaction();
+      h.electronHandlers.onEndDragReaction();
+      runReleaseTimer(h);
+      assert.strictEqual(h.api.pendingSvgFile, "work.svg");
+      loadPending(h);
+      assert.strictEqual(h.api.currentDisplayedState, "working");
+      assert.strictEqual(h.electronCalls.filter(c => c.name === "resumeFromReaction").length, 1);
+    });
+
+    it("keeps a slow state reply, then recovers if both channels fail", () => {
+      const h = dragging();
+      h.electronHandlers.onEndDragReaction();
+      h.electronHandlers.onStateChange("thinking", "think.svg");
+      const pending = h.api.pendingNext;
+      runReleaseTimer(h);
+      assert.strictEqual(h.api.pendingNext, pending);
+      for (let i = 0; i < 2; i++) {
+        h.api.pendingNext.listeners.get("error")();
+        h.api.pendingNext.listeners.get("error")();
+        runReleaseTimer(h);
+        assert.strictEqual(h.api.pendingSvgFile, i === 0 ? "think.svg" : "rest.svg");
+      }
+      loadPending(h);
+      assert.strictEqual(h.api.currentDisplayedState, "idle");
+    });
+
+    it("does not supersede a new drag, click, theme or a committed state", () => {
+      for (const action of ["drag", "click", "theme", "state"]) {
+        const h = dragging();
+        h.electronHandlers.onEndDragReaction();
+        if (action === "drag") h.electronHandlers.onStartDragReaction("right");
+        if (action === "click") h.electronHandlers.onPlayClickReaction("tap.svg", 1000);
+        if (action === "theme") h.electronHandlers.onThemeConfig({ assetsPath: "new" });
+        if (action === "state") {
+          h.electronHandlers.onStateChange("working", "drag-directional.svg");
+          if (h.api.pendingNext) loadPending(h);
+        }
+        const next = h.api.pendingNext;
+        const token = h.api.activeSwapToken;
+        drainActiveTimers(h, t => t.ms === 250);
+        assert.strictEqual(h.api.pendingNext, next, action);
+        assert.strictEqual(h.api.activeSwapToken, token, action);
+      }
+    });
+
+    it("gives up after a bounded wait without cancelling a newer load", () => {
+      const h = dragging();
+      h.electronHandlers.onEndDragReaction();
+      h.electronHandlers.onStateChange("working", "new.svg");
+      const next = h.api.pendingNext;
+      const checks = drainActiveTimers(h, t => t.ms === 250);
+      assert.ok(checks > 0 && checks < 50);
+      assert.strictEqual(h.api.pendingNext, next);
+    });
+  });
+
   it("keeps drag, release, and mid-drag state changes in one Codex Pet document", () => {
     const harness = makeUniversalCodexPetHarness();
     const attached = commitUniversalCodexPet(
@@ -688,7 +946,44 @@ describe("renderer directional drag reactions (#620)", () => {
     assert.strictEqual(harness.api.activeSwapToken, token);
     assert.strictEqual(harness.api.currentDisplayedSvg, "codex-pet-idle-loop.svg");
     assert.strictEqual(attached.root.getAttribute("data-clawd-codex-pet-visual"), "idle-loop");
+    assert.strictEqual(attached.root.hasAttribute("data-clawd-drag-direction"), false);
     assert.strictEqual(harness.mediaLayer.querySelectorAll("object.clawd-object, img.clawd-img").length, 1);
+  });
+
+  it("keeps the last facing until the drag visual changes, even across a quick redrag (#1433)", () => {
+    const harness = makeUniversalCodexPetHarness();
+    const { root, objectEl } = commitUniversalCodexPet(harness, "codex-pet-idle-loop.svg", "idle-loop");
+    const { onStartDragReaction, onEndDragReaction, onStateChange } = harness.electronHandlers;
+
+    onStartDragReaction("left");
+    onEndDragReaction();
+    // Main has not sent the next visual yet. Removing left here shows the right row.
+    assert.strictEqual(harness.api.isDragReacting, false);
+    assert.strictEqual(harness.api.currentDragDirection, null);
+    assert.strictEqual(root.getAttribute("data-clawd-codex-pet-visual"), "drag-directional");
+    assert.strictEqual(root.getAttribute("data-clawd-drag-direction"), "left");
+
+    onStartDragReaction("right");
+    onEndDragReaction();
+    assert.strictEqual(root.getAttribute("data-clawd-drag-direction"), "right");
+    onStateChange("working", "codex-pet-running-loop.svg");
+    assert.strictEqual(harness.api.clawdEl, objectEl);
+    assert.strictEqual(root.getAttribute("data-clawd-codex-pet-visual"), "running-loop");
+    assert.strictEqual(root.hasAttribute("data-clawd-drag-direction"), false);
+    assert.strictEqual(root.getAttribute("data-clawd-drag-directional"), "v1");
+  });
+
+  it("does not reuse a left drag for a directionless Codex Pet preview after idle (#1433)", () => {
+    const harness = makeUniversalCodexPetHarness();
+    const { root, objectEl } = commitUniversalCodexPet(harness, "codex-pet-idle-loop.svg", "idle-loop");
+    harness.electronHandlers.onStartDragReaction("left");
+    harness.electronHandlers.onEndDragReaction();
+    harness.electronHandlers.onStateChange("idle", "codex-pet-idle-loop.svg");
+    harness.electronHandlers.onPlayClickReaction("codex-pet-drag-directional-loop.svg", 1000, { settingsPreview: true });
+
+    assert.strictEqual(harness.api.clawdEl, objectEl);
+    assert.strictEqual(root.getAttribute("data-clawd-codex-pet-visual"), "drag-directional");
+    assert.notStrictEqual(root.getAttribute("data-clawd-drag-direction"), "left");
   });
 
   it("restarts an already selected universal one-shot without replacing its object", () => {
@@ -3211,6 +3506,561 @@ describe("renderer low-power idle mode", () => {
   });
 });
 
+describe("renderer deep sleep on AC (#1449)", () => {
+  const CLOUDLING_SVG = "cloudling-sleeping.svg";
+  const CLOUDLING_STATIC = "cloudling-sleeping-static.png";
+
+  // A stand-in for Blink's BatteryManager: one object whose `charging` is the
+  // last value it received, with chargingchange fired after it updates.
+  function createFakeBattery(charging) {
+    const listeners = [];
+    return {
+      charging,
+      listeners,
+      addEventListener(type, callback) {
+        if (type === "chargingchange") listeners.push(callback);
+      },
+      setCharging(value) {
+        this.charging = value;
+        for (const callback of [...listeners]) callback();
+      },
+    };
+  }
+
+  // With `firstRead`, the first call returns firstRead(); later calls follow `mode`.
+  function createBatteryNavigator(battery, mode = "resolve", { firstRead = null } = {}) {
+    const nav = {
+      calls: 0,
+      resolve: null,
+      getBattery() {
+        nav.calls += 1;
+        if (nav.calls === 1 && firstRead) return firstRead();
+        if (mode === "reject") return Promise.reject(new Error("NotAllowedError"));
+        if (mode === "throw") throw new Error("SecurityError");
+        if (mode === "pending") {
+          return new Promise((resolve) => { nav.resolve = () => resolve(battery); });
+        }
+        return Promise.resolve(battery);
+      },
+    };
+    return nav;
+  }
+
+  const flushMicrotasks = () => new Promise((resolve) => setImmediate(resolve));
+
+  function graceTimers(harness) {
+    return harness.activeTimers().filter((timer) => timer.ms === 5000);
+  }
+
+  function fireGrace(harness) {
+    const timers = graceTimers(harness);
+    assert.strictEqual(timers.length, 1, "exactly one pause grace timer should be pending");
+    timers[0].cleared = true;
+    timers[0].callback();
+  }
+
+  function powerWarnings(harness) {
+    return harness.warnings.filter((warning) => warning.includes("power source unavailable"));
+  }
+
+  async function createSleepingClawd({ charging = true, mode = "resolve", enable = true } = {}) {
+    const battery = createFakeBattery(charging);
+    const nav = createBatteryNavigator(battery, mode);
+    const harness = createRendererHarness({ navigator: nav });
+    const svg = attachFakeSvgDocument(harness.clawd);
+    harness.api.setCurrentState("sleeping");
+    harness.api.scheduleLowPowerIdlePause();
+    if (enable) {
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+      await flushMicrotasks();
+    }
+    return { battery, nav, harness, svg };
+  }
+
+  function cloudlingRequest(generation) {
+    return {
+      themeId: "cloudling",
+      logicalState: "sleeping",
+      displayState: "sleeping",
+      file: CLOUDLING_SVG,
+      source: "state",
+      visualGeneration: generation,
+    };
+  }
+
+  // `dragSvg` is the shape main sends after the user swaps the drag animation
+  // in Settings: the new file only, no left/right files.
+  async function createSleepingCloudling({ charging = false, dragSvg = null } = {}) {
+    const battery = createFakeBattery(charging);
+    const nav = createBatteryNavigator(battery);
+    const harness = createRendererHarness({
+      navigator: nav,
+      themeConfig: {
+        ...(dragSvg ? { dragSvg, dragSvgs: { left: null, right: null } } : {}),
+        rendering: {
+          objectChannelFiles: [CLOUDLING_SVG],
+          lowPowerStaticImageOverrides: {
+            sleeping: { from: CLOUDLING_SVG, to: CLOUDLING_STATIC },
+          },
+        },
+      },
+    });
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    await flushMicrotasks();
+    harness.electronHandlers.onStateChange(cloudlingRequest(1));
+    harness.api.pendingNext.listeners.get("load")();
+    return { battery, nav, harness };
+  }
+
+  function refreshRequests(harness) {
+    return harness.electronCalls
+      .filter((call) => call.name === "requestLowPowerVisualRefresh")
+      // Built inside the VM realm; compare as plain data.
+      .map((call) => JSON.parse(JSON.stringify(call.args[0])));
+  }
+
+  function lastSettlement(harness) {
+    const settled = harness.electronCalls.filter((call) => call.name === "notifyPetVisualSettled");
+    return settled.length ? settled[settled.length - 1].args[0] : null;
+  }
+
+  it("does not read the power source while the switch is off", async () => {
+    const { nav, harness } = await createSleepingClawd({ enable: false });
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+    harness.electronHandlers.onPetHiddenChange(true);
+    harness.electronHandlers.onPetHiddenChange(false);
+    harness.electronHandlers.onSystemWake({ id: "wake-off", trigger: "resume", attempt: 0 });
+    await flushMicrotasks();
+
+    assert.strictEqual(nav.calls, 0);
+    assert.strictEqual(harness.api.shouldPauseForLowPower(), true);
+  });
+
+  it("keeps deep sleep paused until the first power reading arrives", async () => {
+    const { nav, harness, svg } = await createSleepingClawd({ mode: "pending", enable: false });
+    fireGrace(harness);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    await flushMicrotasks();
+    assert.strictEqual(nav.calls, 1);
+    assert.strictEqual(harness.api.powerSourceOnAc, null);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, true, "no reading yet counts as paused");
+    assert.ok(svg.svgDoc.getElementById("clawd-low-power-pause-svg"));
+
+    nav.resolve();
+    await flushMicrotasks();
+    assert.strictEqual(harness.api.powerSourceOnAc, true);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+    assert.strictEqual(svg.svgDoc.getElementById("clawd-low-power-pause-svg"), null);
+    assert.strictEqual(graceTimers(harness).length, 0);
+  });
+
+  for (const [label, navigatorFor] of [
+    ["navigator is missing", () => undefined],
+    ["getBattery is missing", () => ({})],
+    ["getBattery rejects", (battery) => createBatteryNavigator(battery, "reject")],
+    ["getBattery throws", (battery) => createBatteryNavigator(battery, "throw")],
+  ]) {
+    it(`stays paused and logs once when ${label}`, async () => {
+      const battery = createFakeBattery(true);
+      const harness = createRendererHarness({ navigator: navigatorFor(battery) });
+      attachFakeSvgDocument(harness.clawd);
+      harness.api.setCurrentState("sleeping");
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+      await flushMicrotasks();
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+      // This reads again and fails the same way; the log still holds one line.
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+      await flushMicrotasks();
+
+      assert.strictEqual(harness.api.powerSourceOnAc, null);
+      harness.api.scheduleLowPowerIdlePause();
+      fireGrace(harness);
+      assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+      assert.strictEqual(powerWarnings(harness).length, 1);
+    });
+  }
+
+  for (const [label, firstRead] of [
+    ["rejects", () => Promise.reject(new Error("NotAllowedError"))],
+    ["resolves an object without addEventListener", () => Promise.resolve({})],
+  ]) {
+    it(`reads again when the switch is turned back on after the first read ${label}`, async () => {
+      const battery = createFakeBattery(true);
+      const nav = createBatteryNavigator(battery, "resolve", { firstRead });
+      const harness = createRendererHarness({ navigator: nav });
+      attachFakeSvgDocument(harness.clawd);
+      harness.api.setCurrentState("sleeping");
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+      await flushMicrotasks();
+      assert.strictEqual(harness.api.powerSourceOnAc, null);
+
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+      harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+      await flushMicrotasks();
+
+      assert.strictEqual(nav.calls, 2);
+      assert.strictEqual(harness.api.powerSourceOnAc, true);
+      assert.strictEqual(harness.api.shouldPauseForLowPower(), false);
+      assert.strictEqual(powerWarnings(harness).length, 1);
+    });
+  }
+
+  it("reads again when getBattery appears after the first read found none", async () => {
+    const battery = createFakeBattery(true);
+    const nav = {};
+    const harness = createRendererHarness({ navigator: nav });
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+    nav.getBattery = () => Promise.resolve(battery);
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    await flushMicrotasks();
+
+    assert.strictEqual(harness.api.powerSourceOnAc, true);
+    assert.strictEqual(powerWarnings(harness).length, 1);
+  });
+
+  it("logs a read that never answers, and still takes a late answer", async () => {
+    const battery = createFakeBattery(true);
+    const nav = createBatteryNavigator(battery, "pending");
+    const harness = createRendererHarness({ navigator: nav });
+    attachFakeSvgDocument(harness.clawd);
+    harness.api.setCurrentState("sleeping");
+    const before = harness.timers.length;
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    const readTimeout = harness.timers.slice(before).find((timer) => !timer.cleared);
+    assert.ok(readTimeout, "the read should arm a timeout");
+    readTimeout.cleared = true;
+    readTimeout.callback();
+    assert.strictEqual(powerWarnings(harness).length, 1);
+    assert.strictEqual(harness.api.shouldPauseForLowPower(), true);
+
+    // A timeout is not a failure: that read is still pending, so a second
+    // switch-on must not start another one.
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    assert.strictEqual(nav.calls, 1);
+
+    nav.resolve();
+    await flushMicrotasks();
+    assert.strictEqual(harness.api.powerSourceOnAc, true);
+    assert.strictEqual(harness.api.shouldPauseForLowPower(), false);
+    assert.strictEqual(powerWarnings(harness).length, 1);
+  });
+
+  it("counts charging=true as on AC and anything else as not", async () => {
+    const { battery, harness } = await createSleepingClawd({ charging: true });
+    assert.strictEqual(harness.api.powerSourceOnAc, true);
+    battery.setCharging(false);
+    assert.strictEqual(harness.api.powerSourceOnAc, false);
+    battery.setCharging(undefined);
+    assert.strictEqual(harness.api.powerSourceOnAc, null);
+    assert.strictEqual(harness.api.shouldPauseForLowPower(), true);
+  });
+
+  it("plugging in resumes at once and cancels the pending pause", async () => {
+    const { battery, harness, svg } = await createSleepingClawd({ charging: false });
+    const grace = graceTimers(harness)[0];
+    assert.ok(grace, "on battery, deep sleep waits out the grace period");
+
+    battery.setCharging(true);
+    assert.strictEqual(grace.cleared, true, "the old pause timer must be cancelled");
+    assert.strictEqual(graceTimers(harness).length, 0);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+
+    // Already paused (grace elapsed) before the charger goes in.
+    battery.setCharging(false);
+    fireGrace(harness);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+    const unpausesBefore = svg.root.unpauseCalls;
+    battery.setCharging(true);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+    assert.strictEqual(svg.svgDoc.getElementById("clawd-low-power-pause-svg"), null);
+    assert.ok(svg.root.unpauseCalls > unpausesBefore);
+    assert.strictEqual(graceTimers(harness).length, 0);
+  });
+
+  it("unplugging sends the current pose down the normal pause path", async () => {
+    const { battery, harness, svg } = await createSleepingClawd({ charging: true });
+    assert.strictEqual(graceTimers(harness).length, 0);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+
+    battery.setCharging(false);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, false, "unplugging waits out the grace period");
+    fireGrace(harness);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+    assert.ok(svg.svgDoc.getElementById("clawd-low-power-pause-svg"));
+    assert.deepStrictEqual(
+      harness.electronCalls.filter((call) => call.name === "setLowPowerIdlePaused").map((call) => call.args[0]),
+      [true]
+    );
+  });
+
+  it("turning the switch off on AC pauses deep sleep again", async () => {
+    const { harness } = await createSleepingClawd({ charging: true });
+    assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+
+    harness.electronHandlers.onDeepSleepAnimationOnAcChange(false);
+    fireGrace(harness);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+  });
+
+  it("only applies to collapsing and sleeping", async () => {
+    const { harness } = await createSleepingClawd({ charging: true });
+    assert.strictEqual(harness.api.shouldPauseAnimationsForState("collapsing"), false);
+    assert.strictEqual(harness.api.shouldPauseAnimationsForState("sleeping"), false);
+    assert.strictEqual(harness.api.shouldPauseAnimationsForState("mini-sleep"), false);
+    harness.api.setLowPowerIdleMode(true);
+    for (const state of ["idle", "mini-idle", "dozing"]) {
+      assert.strictEqual(harness.api.shouldPauseAnimationsForState(state), true, state);
+    }
+  });
+
+  it("keeps deep sleep paused while the pet is hidden", async () => {
+    const { battery, harness } = await createSleepingClawd({ charging: true });
+    harness.electronHandlers.onPetHiddenChange(true);
+    fireGrace(harness);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+
+    // Power changes while hidden do not let it play.
+    battery.setCharging(false);
+    battery.setCharging(true);
+    assert.strictEqual(harness.api.shouldPauseForLowPower(), true);
+
+    harness.electronHandlers.onPetHiddenChange(false);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+    assert.strictEqual(graceTimers(harness).length, 0);
+  });
+
+  it("showing the pet again uses the latest power reading", async () => {
+    const { battery, harness } = await createSleepingClawd({ charging: true });
+    harness.electronHandlers.onPetHiddenChange(true);
+    fireGrace(harness);
+    // The charger went out while hidden and no event has arrived yet.
+    battery.charging = false;
+    harness.electronHandlers.onPetHiddenChange(false);
+    assert.strictEqual(harness.api.powerSourceOnAc, false);
+    assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+  });
+
+  it("swaps Cloudling's static sleep image in both directions through main", async () => {
+    const { battery, harness } = await createSleepingCloudling({ charging: false });
+    assert.strictEqual(harness.api.clawdEl.tagName, "IMG");
+    assert.strictEqual(harness.api.currentDisplayedSvg, CLOUDLING_STATIC);
+    assert.deepStrictEqual(refreshRequests(harness), []);
+
+    battery.setCharging(true);
+    assert.deepStrictEqual(refreshRequests(harness), [{ state: "sleeping", file: CLOUDLING_SVG }]);
+    assert.strictEqual(harness.api.currentDisplayedSvg, CLOUDLING_STATIC, "the renderer waits for main");
+
+    harness.electronHandlers.onStateChange(cloudlingRequest(2));
+    assert.strictEqual(harness.api.pendingNext.tagName, "OBJECT");
+    harness.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(harness.api.clawdEl.tagName, "OBJECT");
+    assert.strictEqual(harness.api.currentDisplayedSvg, CLOUDLING_SVG);
+    assert.strictEqual(lastSettlement(harness).visualGeneration, 2);
+    assert.strictEqual(lastSettlement(harness).actualFile, CLOUDLING_SVG);
+
+    // A repeated event with no change asks for nothing.
+    battery.setCharging(true);
+    assert.strictEqual(refreshRequests(harness).length, 1);
+
+    battery.setCharging(false);
+    assert.deepStrictEqual(refreshRequests(harness)[1], { state: "sleeping", file: CLOUDLING_SVG });
+    harness.electronHandlers.onStateChange(cloudlingRequest(3));
+    assert.strictEqual(harness.api.pendingNext.tagName, "IMG");
+    harness.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(harness.api.currentDisplayedSvg, CLOUDLING_STATIC);
+    assert.strictEqual(lastSettlement(harness).visualGeneration, 3);
+    assert.strictEqual(lastSettlement(harness).actualFile, CLOUDLING_STATIC);
+    assert.strictEqual(lastSettlement(harness).channel, "img");
+  });
+
+  it("does not ask for a swap the pending load already covers", async () => {
+    const { battery, harness } = await createSleepingCloudling({ charging: false });
+    battery.setCharging(true);
+    assert.strictEqual(refreshRequests(harness).length, 1);
+    harness.electronHandlers.onStateChange(cloudlingRequest(2));
+    assert.strictEqual(harness.api.pendingSvgFile, CLOUDLING_SVG);
+
+    // The charger goes out before the SVG loads: the static image is wanted
+    // and nothing pending shows it, so main is asked again.
+    battery.setCharging(false);
+    assert.strictEqual(refreshRequests(harness).length, 2);
+
+    // Back on AC while the SVG is still loading: it is the wanted asset, so
+    // main is not asked a third time.
+    battery.setCharging(true);
+    assert.strictEqual(refreshRequests(harness).length, 2);
+  });
+
+  it("puts Cloudling's static image back while the pet is hidden", async () => {
+    const { harness } = await createSleepingCloudling({ charging: true });
+    assert.strictEqual(harness.api.currentDisplayedSvg, CLOUDLING_SVG);
+
+    harness.electronHandlers.onPetHiddenChange(true);
+    assert.strictEqual(refreshRequests(harness).length, 1);
+    harness.electronHandlers.onStateChange(cloudlingRequest(2));
+    harness.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(harness.api.currentDisplayedSvg, CLOUDLING_STATIC);
+
+    harness.electronHandlers.onPetHiddenChange(false);
+    assert.strictEqual(refreshRequests(harness).length, 2);
+    harness.electronHandlers.onStateChange(cloudlingRequest(3));
+    harness.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(harness.api.currentDisplayedSvg, CLOUDLING_SVG);
+  });
+
+  it("does not interrupt a reaction; the state re-sent after it picks the asset", async () => {
+    const { battery, harness } = await createSleepingCloudling({ charging: false });
+    harness.electronHandlers.onPlayClickReaction("cloudling-poke.svg", 1000);
+    assert.strictEqual(harness.api.isReacting, true);
+
+    battery.setCharging(true);
+    assert.deepStrictEqual(refreshRequests(harness), []);
+    assert.strictEqual(harness.api.isReacting, true);
+
+    const reactionTimer = harness.activeTimers().find((timer) => timer.ms === 1000);
+    reactionTimer.cleared = true;
+    reactionTimer.callback();
+    assert.strictEqual(harness.api.isReacting, false);
+    assert.ok(harness.electronCalls.some((call) => call.name === "resumeFromReaction"));
+
+    // main answers resume-from-reaction with the current state.
+    harness.electronHandlers.onStateChange(cloudlingRequest(2));
+    assert.strictEqual(harness.api.pendingNext.tagName, "OBJECT");
+    assert.strictEqual(harness.api.pendingSvgFile, CLOUDLING_SVG);
+    assert.deepStrictEqual(refreshRequests(harness), []);
+  });
+
+  it("does not interrupt a settings preview of the deep-sleep asset itself", async () => {
+    const { battery, harness } = await createSleepingCloudling({ charging: true });
+    harness.electronHandlers.onPlayClickReaction(CLOUDLING_SVG, 1000, { settingsPreview: true });
+    assert.strictEqual(harness.api.isReacting, true);
+
+    battery.setCharging(false);
+    assert.deepStrictEqual(refreshRequests(harness), []);
+    assert.strictEqual(harness.api.isReacting, true);
+  });
+
+  it("does not interrupt a drag that shows the deep-sleep asset", async () => {
+    const { battery, harness } = await createSleepingCloudling({ charging: true, dragSvg: CLOUDLING_SVG });
+    harness.electronHandlers.onStartDragReaction("left");
+    assert.strictEqual(harness.api.isDragReacting, true);
+
+    battery.setCharging(false);
+    assert.deepStrictEqual(refreshRequests(harness), []);
+    assert.strictEqual(harness.api.isDragReacting, true);
+  });
+
+  it("re-reads on wake when the cache is already fresh", async () => {
+    for (const [before, after] of [[false, true], [true, false]]) {
+      const { battery, harness } = await createSleepingClawd({ charging: before });
+      if (!before) fireGrace(harness);
+      // The charger changed while the system slept; Blink updated its cache
+      // but the event has not been delivered.
+      battery.charging = after;
+      harness.electronHandlers.onSystemWake({ id: `wake-fresh-${after}`, trigger: "resume", attempt: 0 });
+
+      assert.strictEqual(harness.api.powerSourceOnAc, after);
+      assert.strictEqual(harness.api.lowPowerSvgPaused, false, "wake always resumes first");
+      assert.strictEqual(graceTimers(harness).length, after ? 0 : 1);
+    }
+  });
+
+  it("re-reads on wake without waiting, then follows the late event", async () => {
+    for (const [before, after] of [[false, true], [true, false]]) {
+      const { battery, harness } = await createSleepingClawd({ charging: before });
+      if (!before) fireGrace(harness);
+      harness.electronHandlers.onSystemWake({ id: `wake-stale-${after}`, trigger: "resume", attempt: 0 });
+      // Still the pre-sleep value: the wake path used it and did not block.
+      assert.strictEqual(harness.api.powerSourceOnAc, before);
+      assert.strictEqual(graceTimers(harness).length, before ? 0 : 1);
+
+      battery.setCharging(after);
+      assert.strictEqual(harness.api.powerSourceOnAc, after);
+      assert.strictEqual(graceTimers(harness).length, after ? 0 : 1);
+      if (!after) {
+        fireGrace(harness);
+        assert.strictEqual(harness.api.lowPowerSvgPaused, true);
+      } else {
+        assert.strictEqual(harness.api.lowPowerSvgPaused, false);
+      }
+    }
+  });
+
+  it("subscribes again after a renderer reload", async () => {
+    const battery = createFakeBattery(true);
+    const first = createRendererHarness({ navigator: createBatteryNavigator(battery) });
+    first.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    await flushMicrotasks();
+    assert.strictEqual(battery.listeners.length, 1);
+
+    // A reloaded page starts from scratch: no reading, so deep sleep pauses.
+    const nav = createBatteryNavigator(battery);
+    const reloaded = createRendererHarness({ navigator: nav });
+    attachFakeSvgDocument(reloaded.clawd);
+    reloaded.api.setCurrentState("sleeping");
+    reloaded.api.scheduleLowPowerIdlePause();
+    assert.strictEqual(nav.calls, 0);
+    assert.strictEqual(graceTimers(reloaded).length, 1);
+
+    // syncRendererStateAfterLoad re-sends the switch.
+    reloaded.electronHandlers.onDeepSleepAnimationOnAcChange(true);
+    await flushMicrotasks();
+    assert.strictEqual(nav.calls, 1);
+    assert.strictEqual(battery.listeners.length, 2);
+    assert.strictEqual(graceTimers(reloaded).length, 0);
+    assert.strictEqual(reloaded.api.lowPowerSvgPaused, false);
+
+    const main = readNormalized(MAIN);
+    const sync = matchSource(main, /function syncRendererStateAfterLoad\([\s\S]*?\n}\n/);
+    assert.match(sync[0], /sendToRenderer\("deep-sleep-animation-on-ac-change", _settingsController\.get\("deepSleepAnimationOnAc"\) === true\)/);
+  });
+
+  it("preload forwards the switch and sends a sanitized refresh request", () => {
+    const harness = loadPreloadWithElectron();
+    try {
+      const seen = [];
+      harness.electronAPI.onDeepSleepAnimationOnAcChange((enabled) => seen.push(enabled));
+      harness.emitFromMain("deep-sleep-animation-on-ac-change", true);
+      harness.emitFromMain("deep-sleep-animation-on-ac-change", false);
+      assert.deepStrictEqual(seen, [true, false]);
+
+      harness.electronAPI.requestLowPowerVisualRefresh({ state: "sleeping", file: CLOUDLING_SVG, extra: 1 });
+      harness.electronAPI.requestLowPowerVisualRefresh(null);
+      assert.deepStrictEqual(
+        harness.sentToMain.filter((entry) => entry.channel === "low-power-visual-refresh").map((entry) => entry.args),
+        [[{ state: "sleeping", file: CLOUDLING_SVG }], [{ state: null, file: null }]]
+      );
+    } finally {
+      harness.restore();
+    }
+  });
+
+  it("preload sends the released-pose fallback as a bare file name", () => {
+    const harness = loadPreloadWithElectron();
+    try {
+      harness.electronAPI.requestReleasedPoseFallback("rest.svg");
+      harness.electronAPI.requestReleasedPoseFallback(7);
+      assert.deepStrictEqual(
+        harness.sentToMain.filter((entry) => entry.channel === "released-pose-fallback").map((entry) => entry.args),
+        [[{ file: "rest.svg" }], [{ file: null }]]
+      );
+      harness.electronAPI.resumeFromReaction(true);
+      harness.electronAPI.resumeFromReaction(1);
+      harness.electronAPI.resumeFromReaction();
+      assert.deepStrictEqual(
+        harness.sentToMain.filter((entry) => entry.channel === "resume-from-reaction").map((entry) => entry.args),
+        [[{ fromDrag: true }], [{ fromDrag: false }], [{ fromDrag: false }]]
+      );
+    } finally {
+      harness.restore();
+    }
+  });
+});
+
 describe("renderer object-channel selection", () => {
   it("uses OBJECT for Clawd's sleep and thinking SVGs when the theme lists them", () => {
     for (const [state, file] of [
@@ -3429,6 +4279,97 @@ describe("renderer object-channel selection", () => {
       harness.electronCalls.filter((call) => call.name === "notifyPetVisualReady"),
       [{ name: "notifyPetVisualReady", args: [] }]
     );
+  });
+});
+
+describe("renderer first-frame recovery", () => {
+  function start() {
+    return createRendererHarness({
+      initialObjectData: "",
+      themeConfig: { idleFollowSvg: "idle.svg", idleDefaultVisual: "reading.svg", rendering: { svgChannel: "object" } },
+    });
+  }
+
+  function failBoth(h) {
+    assert.strictEqual(h.api.pendingNext.tagName, "OBJECT");
+    h.api.pendingNext.listeners.get("error")();
+    assert.strictEqual(h.api.pendingNext.tagName, "IMG");
+    h.api.pendingNext.listeners.get("error")();
+  }
+
+  function retry(h) {
+    return drainActiveTimers(h, timer => timer.ms === 350, 1);
+  }
+
+  it("retries the first pose despite an opaque empty placeholder and then uses the theme idle", () => {
+    const h = start();
+    h.clawd.style.opacity = "1";
+    failBoth(h);
+    assert.strictEqual(retry(h), 1);
+    assert.strictEqual(h.api.pendingSvgFile, "reading.svg");
+    failBoth(h);
+    retry(h);
+    assert.strictEqual(h.api.pendingSvgFile, "idle.svg");
+    h.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(h.api.currentDisplayedSvg, "idle.svg");
+    assert.strictEqual(h.electronCalls.filter(c => c.name === "notifyPetVisualReady").length, 1);
+    assert.strictEqual(retry(h), 0);
+  });
+
+  it("does not acknowledge an empty SVG as the first frame and can use another idle pose", () => {
+    const h = createRendererHarness({
+      initialObjectData: "",
+      themeConfig: { idleFollowSvg: "idle.svg", idleFallbackSvg: "look.svg", rendering: { svgChannel: "object" } },
+    });
+    for (let i = 0; i < 3; i++) {
+      const object = h.api.pendingNext;
+      object.contentDocument = { documentElement: { localName: "svg", childElementCount: 0 } };
+      object.listeners.get("load")();
+      assert.strictEqual(h.api.currentDisplayedSvg, null);
+      assert.strictEqual(h.api.pendingNext, null);
+      assert.strictEqual(retry(h), 1);
+    }
+    assert.strictEqual(h.api.pendingSvgFile, "look.svg");
+    h.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(h.electronCalls.filter(c => c.name === "notifyPetVisualReady").length, 1);
+  });
+
+  it("resumes after theme-config cancels the initial swap without a following state", () => {
+    const h = start();
+    h.electronHandlers.onThemeConfig({ idleFollowSvg: "replacement.svg" });
+    assert.strictEqual(h.api.pendingNext, null);
+    retry(h);
+    assert.strictEqual(h.api.pendingSvgFile, "replacement.svg");
+  });
+
+  it("leaves a newer pending or committed state alone", () => {
+    const h = start();
+    failBoth(h);
+    const stale = h.activeTimers().find(t => t.ms === 350);
+    assert.ok(stale);
+    h.electronHandlers.onStateChange("working", "typing.svg");
+    const next = h.api.pendingNext;
+    stale.callback();
+    assert.strictEqual(h.api.pendingNext, next);
+    next.listeners.get("load")();
+    stale.callback();
+    assert.strictEqual(h.api.currentDisplayedSvg, "typing.svg");
+    assert.strictEqual(h.api.pendingNext, null);
+  });
+
+  it("pauses retries while hidden and stops after three recovery attempts", () => {
+    const h = start();
+    h.electronHandlers.onPetHiddenChange(true);
+    failBoth(h);
+    retry(h);
+    assert.strictEqual(h.api.pendingNext, null);
+    h.electronHandlers.onPetHiddenChange(false);
+    for (let i = 0; i < 3; i++) {
+      assert.strictEqual(retry(h), 1);
+      failBoth(h);
+    }
+    assert.strictEqual(retry(h), 0);
+    assert.strictEqual(h.api.pendingNext, null);
   });
 });
 
@@ -4330,6 +5271,78 @@ describe("renderer pet accessory wardrobe", () => {
     assert.strictEqual(harness.mouthAccessory.data, "../assets/accessories/cigarette.svg");
   });
 
+  it("paints the head accessory behind the pet only for a behindPet descriptor", () => {
+    const config = dualSlotConfig();
+    config.accessorySlots.head.attachments.files["reading.svg"] = {
+      staticFrame: { cx: 50, baseY: 40, width: 20 },
+      behindPet: true,
+    };
+    const harness = createRendererHarness({ initialObjectData: "", themeConfig: config });
+    harness.api.pendingNext.listeners.get("load")();
+    harness.accessory.onload();
+    harness.mouthAccessory.onload();
+    assert.strictEqual(harness.accessoryLayer.style.zIndex, "");
+
+    harness.api.swapToFile("reading.svg", "idle", false);
+    harness.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(harness.accessory.style.visibility, "visible");
+    assert.strictEqual(harness.accessoryLayer.style.zIndex, "-1");
+
+    harness.api.swapToFile("first.svg", "idle", false);
+    harness.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(harness.accessoryLayer.style.zIndex, "");
+  });
+
+  it("updates the head layer when switching or removing headwear during the reading idle", () => {
+    const config = dualSlotConfig();
+    const { head, mouth, themeId } = config.accessorySlots;
+    const cowboyHat = head.payload;
+    const westernHat = {
+      id: "western-cowboy-hat",
+      assetFile: "western-cowboy-hat.svg",
+      aspect: 17 / 5,
+      widthScale: 1.0625,
+      offsetY: -0.5,
+    };
+    const reading = head.attachments.files["first.svg"];
+    head.attachments.files["reading.svg"] = reading;
+    head.attachments.itemOverrides = {
+      [westernHat.id]: {
+        files: { "reading.svg": { ...reading, behindPet: true } },
+      },
+    };
+    head.payload = westernHat;
+
+    const harness = createRendererHarness({ initialObjectData: "", themeConfig: config });
+    harness.api.pendingNext.listeners.get("load")();
+    harness.accessory.onload();
+    harness.mouthAccessory.onload();
+    harness.api.swapToFile("reading.svg", "idle", false);
+    harness.api.pendingNext.listeners.get("load")();
+    assert.strictEqual(harness.accessoryLayer.style.zIndex, "-1");
+
+    let accessoryGeneration = config.accessorySlots.accessoryGeneration;
+    function selectHeadwear(payload) {
+      harness.electronHandlers.onPetAccessorySlotsChange({
+        themeId,
+        accessoryGeneration: ++accessoryGeneration,
+        payloads: { head: payload, mouth: mouth.payload },
+      });
+    }
+
+    selectHeadwear(cowboyHat);
+    harness.accessory.onload();
+    assert.strictEqual(harness.accessoryLayer.style.zIndex, "");
+
+    selectHeadwear(westernHat);
+    harness.accessory.onload();
+    assert.strictEqual(harness.accessoryLayer.style.zIndex, "-1");
+
+    selectHeadwear({ id: "none" });
+    assert.strictEqual(harness.accessoryLayer.style.zIndex, "", "removing the hat resets the layer");
+    assert.strictEqual(harness.api.currentDisplayedSvg, "reading.svg");
+  });
+
   it("keeps a hot-selected mouth object mounted but invisible until its SVG loads", () => {
     const config = dualSlotConfig();
     config.accessorySlots.mouth.attachments.files["hidden.svg"] = { visibility: "hidden" };
@@ -5093,6 +6106,406 @@ describe("renderer pet accessory wardrobe", () => {
       for (const timer of harness.activeTimers().filter((entry) => entry.interval)) timer.callback();
     }
 
+    class FakeCSSAnimation {
+      constructor() {
+        this.playState = "running";
+        this.playbackRate = 1;
+        this.startTime = 0;
+        this.currentTime = 0;
+        this.effect = {
+          getComputedTiming: () => ({ duration: 12000, iterations: Infinity }),
+          updateTiming() {},
+        };
+      }
+    }
+
+    function followingSmoke({ isMac = true, rate = 24, sampled = false, hat = false, eyes = true, withEyes = false } = {}) {
+      const config = dualSlotConfig({
+        eyeTrackingStates: eyes ? ["idle"] : [],
+        rendering: { objectChannelFiles: ["first.svg"], discreteSampling: { "first.svg": rate } },
+      });
+      config.accessorySlots.mouth.attachments.files["first.svg"] = {
+        staticFrame: { cx: 50, baseY: 40, width: 20 },
+        followTarget: { id: "anchor", frame: { cx: 8, baseY: 6, width: 4 } },
+      };
+      if (hat) {
+        config.accessorySlots.head.attachments.files["first.svg"] =
+          config.accessorySlots.mouth.attachments.files["first.svg"];
+      }
+      const h = createRendererHarness({ initialObjectData: "", themeConfig: config, isMac });
+      const pet = h.api.pendingNext;
+      pet.contentWindow.CSSAnimation = FakeCSSAnimation;
+      const animation = new FakeCSSAnimation();
+      const { elements } = attachFakeSvgDocument(pet, { withEyes, animations: sampled ? [animation] : [] });
+      const anchor = { getCTM: () => ({ a: 2, b: 0, c: 0, d: 2, e: 10, f: 12 }) };
+      elements.set("anchor", anchor);
+      const { root } = attachFakeSvgDocument(h.mouthAccessory, { withSmil: true });
+      pet.listeners.get("load")();
+      h.accessory.onload();
+      h.mouthAccessory.onload();
+      const slot = h.api.accessorySlots.mouth;
+      function frame(ms) {
+        h.advanceTime(ms);
+        assert.ok(slot.raf && !slot.raf.cleared);
+        slot.raf.cleared = true;
+        animation.currentTime += ms;
+        slot.raf.callback(h.context.performance.now());
+      }
+      return { ...h, slot, root, frame, elements, anchor };
+    }
+
+    it("shares the macOS follow frames without adding a timer or a second frame request", () => {
+      for (const hz of [24, 50, 60, 120, 144]) {
+        const h = followingSmoke();
+        for (let i = 0; i < hz; i++) {
+          h.frame(1000 / hz);
+          assert.strictEqual(h.activeTimers().filter(t => t.raf || t.interval).length, 1);
+        }
+        h.frame(1); // allow for rounding at the one-second boundary
+        assert.strictEqual(h.root.setTimeCalls.length, 12);
+        h.frame(2000);
+        assert.strictEqual(h.root.setTimeCalls.length, 13, "skip missed steps");
+        assert.ok(Math.abs(h.root.setTimeCalls.at(-1) - 3) < 1e-8);
+      }
+    });
+
+    it("restarts follow without creating a throwaway SMIL timer", () => {
+      const h = followingSmoke();
+      assert.strictEqual(h.slot.smilTimer, null);
+      assert.strictEqual(typeof h.slot.smilTick, "function");
+      const intervalsCreated = h.timers.filter((timer) => timer.interval).length;
+      h.api.refreshAccessoryLayout("mouth");
+      assert.strictEqual(h.timers.filter((timer) => timer.interval).length, intervalsCreated);
+      assert.strictEqual(h.slot.smilTimer, null);
+      assert.ok(h.slot.raf && !h.slot.raf.cleared);
+      h.frame(100);
+      assert.deepStrictEqual(h.root.setTimeCalls, [1 / 12]);
+    });
+
+    it("keeps the smoke clock driven after switching from follow to a static pose", () => {
+      const follow = {
+        staticFrame: { cx: 50, baseY: 40, width: 20 },
+        followTarget: { id: "anchor", frame: { cx: 8, baseY: 6, width: 4 } },
+      };
+      const config = dualSlotConfig({
+        eyeTrackingStates: ["idle"],
+        rendering: {
+          objectChannelFiles: ["first.svg", "static.svg"],
+          discreteSampling: { "first.svg": 24, "static.svg": 24 },
+        },
+      });
+      config.accessorySlots.mouth.attachments.files = {
+        "first.svg": follow,
+        "static.svg": { staticFrame: { cx: 50, baseY: 40, width: 20 } },
+      };
+      const h = createRendererHarness({ initialObjectData: "", themeConfig: config, isMac: true });
+      const slot = h.api.accessorySlots.mouth;
+      function commit(file, state, pending) {
+        const next = pending || (h.api.swapToFile(file, state), h.api.pendingNext);
+        next.contentWindow.CSSAnimation = FakeCSSAnimation;
+        const attached = attachFakeSvgDocument(next, { animations: [] });
+        attached.elements.set("anchor", { getCTM: () => ({ a: 2, b: 0, c: 0, d: 2, e: 10, f: 12 }) });
+        next.listeners.get("load")();
+      }
+      commit("first.svg", "idle", h.api.pendingNext);
+      attachFakeSvgDocument(h.mouthAccessory, { withSmil: true });
+      h.accessory.onload();
+      h.mouthAccessory.onload();
+      assert.strictEqual(typeof slot.smilTick, "function");
+      assert.strictEqual(slot.smilTimer, null, "follow frames drive the clock");
+      commit("static.svg", "working");
+      assert.strictEqual(typeof slot.smilTick, "function", "the clock keeps running");
+      assert.notStrictEqual(slot.smilTimer, null, "a static pose gets its own clock");
+      commit("first.svg", "idle");
+      assert.strictEqual(slot.smilTimer, null, "follow frames drive the clock again");
+    });
+
+    it("hands the shared smoke clock over between a sampled typing pose and eye tracking", () => {
+      const follow = {
+        staticFrame: { cx: 50, baseY: 40, width: 20 },
+        followTarget: { id: "anchor", frame: { cx: 8, baseY: 6, width: 4 } },
+      };
+      const config = dualSlotConfig({
+        eyeTrackingStates: ["idle"],
+        rendering: {
+          objectChannelFiles: ["first.svg", "typing.svg"],
+          discreteSampling: { "first.svg": 24, "typing.svg": 24 },
+        },
+      });
+      config.accessorySlots.mouth.attachments.files = { "first.svg": follow, "typing.svg": follow };
+      const h = createRendererHarness({ initialObjectData: "", themeConfig: config, isMac: true });
+      const slot = h.api.accessorySlots.mouth;
+
+      function commit(file, state, pending) {
+        const next = pending || (h.api.swapToFile(file, state), h.api.pendingNext);
+        next.contentWindow.CSSAnimation = FakeCSSAnimation;
+        const animation = new FakeCSSAnimation();
+        const attached = attachFakeSvgDocument(next, { animations: [animation] });
+        attached.elements.set("anchor", { getCTM: () => ({ a: 2, b: 0, c: 0, d: 2, e: 10, f: 12 }) });
+        next.listeners.get("load")();
+        return { animation };
+      }
+      function fire(slotName) {
+        const target = h.api.accessorySlots[slotName];
+        const frame = target.raf || target.followTimer;
+        assert.ok(frame, `${slotName} keeps one follow driver scheduled`);
+        frame.cleared = true;
+        frame.callback(h.context.performance.now());
+      }
+      function assertOneClock() {
+        const slots = Object.values(h.api.accessorySlots);
+        assert.strictEqual(h.activeTimers().filter((timer) => timer.interval).length, 0,
+          "the shared SMIL clock never also runs its own interval");
+        assert.strictEqual(slot.smilTimer, null);
+        assert.strictEqual(slot.smilTick, clock, "the clock is not restarted across swaps");
+        const frames = slots.filter((entry) => entry.raf && !entry.raf.cleared).length;
+        const waits = slots.filter((entry) => entry.followTimer && !entry.followTimer.cleared).length;
+        assert.strictEqual(frames + waits, 1, "exactly one follow driver is scheduled");
+      }
+
+      // Swap while waiting on a grid point, and also with a frame pending.
+      commit("first.svg", "idle", h.api.pendingNext);
+      const { root } = attachFakeSvgDocument(h.mouthAccessory, { withSmil: true });
+      h.accessory.onload();
+      h.mouthAccessory.onload();
+      const clock = slot.smilTick;
+      assert.strictEqual(typeof clock, "function");
+      const unpauseCalls = root.unpauseCalls;
+      assertOneClock();
+      h.advanceTime(10);
+      fire("mouth");
+      const idleWait = slot.followTimer;
+      assert.ok(idleWait && !slot.raf);
+      assertOneClock();
+
+      const typing = commit("typing.svg", "working");
+      assert.ok(idleWait.cleared);
+      assertOneClock();
+      assert.ok(slot.raf && !slot.followTimer);
+      h.advanceTime(10);
+      typing.animation.currentTime = 10;
+      fire("mouth");
+      const typingWait = slot.followTimer;
+      assert.ok(typingWait && !slot.raf);
+      assert.deepStrictEqual(root.setTimeCalls, []);
+
+      commit("first.svg", "idle");
+      assert.ok(typingWait.cleared);
+      assertOneClock();
+      h.advanceTime(64);
+      fire("mouth");
+      assert.deepStrictEqual(root.setTimeCalls, [1 / 12]);
+      const pending = slot.followTimer;
+      assert.ok(pending && !slot.raf);
+      h.electronHandlers.onEyeMove(1, 1);
+      assert.ok(pending.cleared);
+      assertOneClock();
+      h.advanceTime(40);
+      fire("mouth");
+      assert.deepStrictEqual(root.setTimeCalls, [1 / 12]);
+      h.electronHandlers.onEyeMove(2, 2);
+      const cursorFrame = slot.raf;
+      assert.ok(cursorFrame && !slot.followTimer);
+      const typingAgain = commit("typing.svg", "working");
+      assert.ok(cursorFrame.cleared);
+      assertOneClock();
+      h.advanceTime(100);
+      typingAgain.animation.currentTime = 100;
+      fire("mouth");
+      assert.ok(slot.followTimer && !slot.raf);
+      assert.deepStrictEqual(root.setTimeCalls, [1 / 12, 2 / 12]);
+      assert.strictEqual(root.unpauseCalls, unpauseCalls);
+      assertOneClock();
+    });
+
+    it("sleeps between sampled idle poses until a cursor update needs a frame", () => {
+      const h = followingSmoke({ sampled: true, hat: true });
+      const head = h.api.accessorySlots.head;
+      function fireHat() {
+        assert.ok(head.raf && !head.raf.cleared);
+        head.raf.cleared = true;
+        head.raf.callback(h.context.performance.now());
+      }
+      h.frame(10);
+      fireHat();
+      const waits = [head.followTimer, h.slot.followTimer];
+      assert.ok(waits.every(t => t && !t.cleared));
+      assert.strictEqual(waits[0].ms, waits[1].ms);
+      assert.strictEqual(h.activeTimers().filter(t => t.raf || t.interval).length, 0);
+      h.api.applyEyeMove(1, 1);
+      h.api.applyEyeMove(2, 2);
+      assert.ok(waits.every(t => t.cleared));
+      assert.strictEqual(h.activeTimers().filter(t => t.raf).length, 2);
+      h.frame(15);
+      fireHat();
+      assert.strictEqual(h.activeTimers().filter(t => t.raf || t.interval).length, 0);
+      const mouthWait = h.slot.followTimer;
+      h.api.clearAccessoryRuntime("mouth", { clearAsset: true });
+      assert.ok(mouthWait.cleared);
+      assert.ok(head.followTimer && !head.followTimer.cleared);
+      assert.strictEqual(h.slot.smilTick, null);
+    });
+
+    it("schedules one follow frame on eye input then sleeps until the next sample", () => {
+      const h = followingSmoke({ sampled: true, withEyes: true });
+      assert.ok(h.api.eyeTarget);
+      h.frame(120);
+      for (let n = 0; n < 15; n++) {
+        const idle = h.slot.followTimer;
+        assert.ok(idle && !idle.cleared && !h.slot.raf);
+        h.electronHandlers.onEyeMove(1, 1);
+        h.electronHandlers.onEyeMove(2, 1);
+        assert.ok(idle.cleared && h.slot.raf);
+        assert.strictEqual(h.activeTimers().filter(t => t.raf).length, 1);
+        h.frame(1000 / 120);
+        assert.strictEqual(h.api.eyeTarget.getAttribute("transform"), "translate(2, 1)");
+        assert.ok(h.slot.followTimer && !h.slot.raf);
+        assert.strictEqual(h.activeTimers().filter(t => t.raf || t.interval).length, 0);
+      }
+    });
+
+    it("uses the frame timestamp even when executing late across a smoke step", () => {
+      const h = followingSmoke();
+      const start = h.context.performance.now();
+      h.context.document.timeline = { currentTime: start + 80 };
+      h.frame(95);
+      assert.deepStrictEqual(h.root.setTimeCalls, []);
+      h.context.document.timeline.currentTime = start + 100;
+      h.frame(14);
+      assert.deepStrictEqual(h.root.setTimeCalls, [1 / 12]);
+    });
+
+    it("advances smoke by exact grid steps from follow frames", () => {
+      const h = followingSmoke();
+      h.frame(30);
+      h.frame(55);
+      h.frame(20);
+      h.frame(60);
+      h.frame(40);
+      h.frame(1000);
+      assert.deepStrictEqual(h.root.setTimeCalls, [1 / 12, 2 / 12, 14 / 12]);
+    });
+
+    it("keeps continuous SMIL time on the independent timer", () => {
+      const h = followingSmoke({ rate: 8 });
+      tick(h, 150);
+      assert.deepStrictEqual(h.root.setTimeCalls, [0.15]);
+    });
+
+    it("never moves the SMIL clock backwards when switching drivers", () => {
+      const h = followingSmoke();
+      h.frame(250);
+      assert.deepStrictEqual(h.root.setTimeCalls, [0.25]);
+      h.elements.delete("anchor");
+      h.frame(50);
+      tick(h, 40);
+      assert.strictEqual(h.root.setTimeCalls.length, 2);
+      assert.ok(Math.abs(h.root.setTimeCalls.at(-1) - 0.34) < 1e-8);
+      h.elements.set("anchor", h.anchor);
+      h.api.refreshAccessoryLayout("mouth");
+      assert.strictEqual(h.slot.smilTimer, null);
+      h.frame(5);
+      assert.strictEqual(h.root.setTimeCalls.length, 2,
+        "a timer step is not rewound to the grid by the next follow frame");
+      h.frame(75);
+      assert.deepStrictEqual(h.root.setTimeCalls, [0.25, 0.34, 5 / 12]);
+      h.elements.delete("anchor");
+      h.frame(10);
+      tick(h, 15);
+      assert.ok(Math.abs(h.root.setTimeCalls.at(-1) - 0.445) < 1e-8);
+      h.elements.set("anchor", h.anchor);
+      h.api.refreshAccessoryLayout("mouth");
+      h.frame(5);
+      assert.strictEqual(h.root.setTimeCalls.length, 4);
+      assert.ok(h.root.setTimeCalls.every((time, index) => (
+        index === 0 || time > h.root.setTimeCalls[index - 1]
+      )));
+    });
+
+    it("retains the independent clock below 24 Hz, including 12 and 20 Hz", () => {
+      for (const rate of [12, 20, 23, 24, 30]) {
+        const h = followingSmoke({ rate, sampled: true });
+        assert.strictEqual(h.slot.smilTimer != null, rate < 24);
+        h.frame(10);
+        assert.ok(h.slot.followTimer && !h.slot.raf);
+      }
+    });
+
+    it("lets sampled poses without eye tracking sleep between shared head and mouth frames", () => {
+      const h = followingSmoke({ sampled: true, hat: true, eyes: false });
+      const head = h.api.accessorySlots.head;
+      function fire(timer) {
+        assert.ok(timer && !timer.cleared);
+        timer.cleared = true;
+        timer.callback(h.context.performance.now());
+      }
+      for (let i = 1; i <= 24; i++) {
+        h.advanceTime(1000 / 24);
+        fire(head.raf);
+        fire(h.slot.raf);
+        assert.strictEqual(h.slot.smilTimer, null);
+        assert.strictEqual(h.activeTimers().filter(t => t.interval || t.raf).length, 0);
+        const timers = [head.followTimer, h.slot.followTimer];
+        h.electronHandlers.onEyeMove(0.1, 0.2);
+        for (const timer of timers) fire(timer);
+      }
+      h.frame(1);
+      assert.strictEqual(h.root.setTimeCalls.length, 12);
+      const queued = h.slot.followTimer;
+      h.electronHandlers.onPetHiddenChange(true);
+      assert.ok(queued.cleared);
+      assert.strictEqual(h.slot.smilTick, null);
+      assert.strictEqual(h.activeTimers().filter(t => t.interval || t.raf).length, 0);
+    });
+
+    it("keeps one timer for slow themes, other platforms and a missing follow target", () => {
+      for (const options of [{ rate: 8 }, { isMac: false }]) {
+        const h = followingSmoke(options);
+        h.frame(100);
+        assert.deepStrictEqual(h.root.setTimeCalls, []);
+        tick(h, 150);
+        assert.deepStrictEqual(h.root.setTimeCalls, [0.25]);
+      }
+      const h = followingSmoke();
+      h.frame(250);
+      h.elements.delete("anchor");
+      h.frame(100);
+      assert.strictEqual(h.slot.followKey, null);
+      tick(h, 150);
+      const timer = h.slot.smilTimer;
+      h.elements.set("anchor", h.anchor);
+      h.api.refreshAccessoryLayout("mouth");
+      assert.ok(timer.cleared);
+      assert.strictEqual(h.slot.smilTimer, null);
+      h.frame(250);
+      assert.deepStrictEqual(h.root.setTimeCalls, [0.25, 0.5, 0.75]);
+    });
+
+    it("retires the shared clock on hide, low power, failure and unload", () => {
+      for (const lowPower of [true, false]) {
+        const h = followingSmoke();
+        const pause = lowPower ? h.api.setLowPowerSvgPaused : h.electronHandlers.onPetHiddenChange;
+        h.frame(250);
+        const old = h.slot.smilTick;
+        pause(true);
+        assert.strictEqual(h.slot.smilTick, null);
+        assert.strictEqual(h.slot.smilTimer, null);
+        tick(h, 60000);
+        pause(false);
+        old();
+        h.frame(250);
+        assert.deepStrictEqual(h.root.setTimeCalls, [0.25, 0.5]);
+        if (lowPower) {
+          h.root.setCurrentTime = () => { throw new Error("retired document"); };
+          h.frame(100);
+        } else {
+          h.windowListeners.get("beforeunload")();
+        }
+        assert.strictEqual(h.slot.smilTick, null);
+        assert.strictEqual(h.slot.smilTimer, null);
+      }
+    });
+
     it("holds SMIL paused and advances one 12 Hz clock from a single-precision anchor", () => {
       const harness = smokeHarness({ time: 2 ** 22 });
       assert.strictEqual(harness.root.paused, true);
@@ -5268,19 +6681,6 @@ describe("renderer pet accessory wardrobe", () => {
     });
 
     it("clears both slots' follow frames, follow timers and SMIL clocks before unloading", () => {
-      class FakeCSSAnimation {
-        constructor() {
-          this.playState = "running";
-          this.playbackRate = 1;
-          this.startTime = 0;
-          this.currentTime = 0;
-          this.effect = {
-            getComputedTiming: () => ({ duration: 12000, iterations: Infinity }),
-            updateTiming() {},
-          };
-        }
-      }
-
       for (const phase of ["frame", "timer"]) {
         const config = dualSlotConfig();
         config.rendering = {

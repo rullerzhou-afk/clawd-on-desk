@@ -16,6 +16,8 @@ describe("local Codex process handoff needs current thread progress", () => {
   const raw = "codex:synthetic-handoff";
   const sid = makeSessionKey({ profileId: "local", rawSessionId: raw });
   const transcriptPath = path.join(__dirname, "fixtures", "synthetic-handoff.jsonl");
+  const cmuxTerminalId = "term_1ff0e0b12c4704fb9d5ec1cb4e27dbb7";
+  const cmuxSocket = "/var/folders/5q/T/cmux-tui-501/cmux-app-rc.sock";
   const noop = () => {};
   const official = (value, event, extra = {}) => runtime.updateSessionFromServer(sid, value, event, {
     agentId: "codex", profileId: "local", rawSessionId: raw, hookSource: "codex-official",
@@ -130,7 +132,8 @@ describe("local Codex process handoff needs current thread progress", () => {
 
   it("a held late initialization reattaches its process and focus metadata when real progress restores the row", () => {
     start(); retire(); mock.timers.tick(1000);
-    official("idle", "SessionStart", { turnId: "T1", agentPid: 84, sourcePid: 84, wtHwnd: "777" });
+    official("idle", "SessionStart", { turnId: "T1", agentPid: 84, sourcePid: 84, wtHwnd: "777",
+      cmuxTerminalId, cmuxSocket });
     assert.equal(state.sessions.has(sid), false);
     mock.timers.tick(1000); record();
     const recovered = state.sessions.get(sid);
@@ -138,6 +141,8 @@ describe("local Codex process handoff needs current thread progress", () => {
     assert.equal(recovered.agentPid, 84);
     assert.equal(recovered.sourcePid, 84);
     assert.equal(recovered.wtHwnd, "777");
+    assert.equal(recovered.cmuxTerminalId, cmuxTerminalId);
+    assert.equal(recovered.cmuxSocket, cmuxSocket);
   });
 
   it("a held late initialization whose new process already died is detached on restore", () => {
@@ -301,12 +306,14 @@ describe("local Codex process handoff needs current thread progress", () => {
   it("clears a still-live old source and every inherited focus target after its agent dies", () => {
     start();
     Object.assign(state.sessions.get(sid), { sourcePid: 84, wtHwnd: "123", pidChain: [42, 84],
-      orcaPaneKey: "old", herdrPaneId: "old", herdrSocket: "old", tmuxSocket: "old", tmuxClient: "old",
+      orcaPaneKey: "old", herdrPaneId: "old", herdrSocket: "old", cmuxTerminalId: "old",
+      cmuxSocket: "old", tmuxSocket: "old", tmuxClient: "old",
       ghosttyTerminalId: "old", dshCarrier: "old", editor: "old", sessionAutomationIdentity: { eligible: true } });
     alive.delete(42); mock.timers.tick(1000); record();
     const current = state.sessions.get(sid);
     for (const key of ["agentPid", "sourcePid", "wtHwnd", "pidChain", "orcaPaneKey", "herdrPaneId", "herdrSocket",
-      "tmuxSocket", "tmuxClient", "ghosttyTerminalId", "dshCarrier", "editor", "sessionAutomationIdentity"]) {
+      "cmuxTerminalId", "cmuxSocket", "tmuxSocket", "tmuxClient", "ghosttyTerminalId", "dshCarrier", "editor",
+      "sessionAutomationIdentity"]) {
       assert.equal(current[key], null, key);
     }
   });

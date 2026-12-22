@@ -619,6 +619,8 @@
     subtitle.textContent = t("petSubtitle");
     parent.appendChild(subtitle);
 
+    if (window.settingsAPI?.companions) root.ClawdSettingsCompanions.render(parent, { helpers, ops, readers });
+
     parent.appendChild(helpers.buildSection(t("sectionPetSize"), [
       buildSizeSliderRow(),
       helpers.buildSwitchRow({

@@ -1330,6 +1330,7 @@
     return helpers.buildCollapsibleGroup({
       id: `agents:${agent.id}`,
       headerContent: masterRow,
+      headerAction: isAgentConnected(agent) ? root.ClawdSettingsCompanions?.assignmentControl(agent, { helpers, ops }) : null,
       children: detailRows,
       defaultCollapsed: true,
       className: "agent-subgroup",

@@ -1904,6 +1904,8 @@ describe("server-route-state POST", () => {
         orcaPaneKey: "tab-9:leaf-3",
         herdrPaneId: "w5:p4",
         herdrSocket: "/tmp/herdr.sock",
+        cmuxTerminalId: null,
+        cmuxSocket: null,
         agentPid: 99,
         agentId: "codex",
         profileId: "local",
@@ -1968,6 +1970,64 @@ describe("server-route-state POST", () => {
     }), { ctx: { isAgentEnabled: () => false } });
     assert.strictEqual(res.statusCode, 204);
     assert.deepStrictEqual(res.calls.updateSession, []);
+  });
+
+  it("issue #1506: normalizes cmux terminal metadata and drops malformed values", async () => {
+    const cmuxTerminalId = "term_1ff0e0b12c4704fb9d5ec1cb4e27dbb7";
+    const valid = await callStatePost(JSON.stringify({
+      state: "working",
+      session_id: "sid-cmux",
+      event: "PreToolUse",
+      cmux_terminal_id: `  ${cmuxTerminalId}  `,
+      cmux_socket: "  /tmp/cmux-tui-501/cmux-app-rc.sock  ",
+    }));
+    assert.strictEqual(valid.statusCode, 200);
+    assert.strictEqual(valid.calls.updateSession[0][3].cmuxTerminalId, cmuxTerminalId);
+    assert.strictEqual(valid.calls.updateSession[0][3].cmuxSocket, "/tmp/cmux-tui-501/cmux-app-rc.sock");
+
+    const invalid = await callStatePost(JSON.stringify({
+      state: "working",
+      session_id: "sid-cmux-bad",
+      event: "PreToolUse",
+      cmux_terminal_id: "term_xyz",
+      cmux_socket: "relative.sock",
+    }));
+    assert.strictEqual(invalid.statusCode, 200);
+    assert.strictEqual(invalid.calls.updateSession[0][3].cmuxTerminalId, null);
+    assert.strictEqual(invalid.calls.updateSession[0][3].cmuxSocket, null);
+  });
+
+  it("issue #1506: strips cmux terminal metadata from Remote SSH and WSL sessions", async () => {
+    const cmuxTerminalId = "term_1ff0e0b12c4704fb9d5ec1cb4e27dbb7";
+    const cmuxSocket = "/tmp/cmux-tui-501/cmux-app-rc.sock";
+    const body = JSON.stringify({
+      state: "working",
+      session_id: "sid-cmux-strip",
+      event: "PreToolUse",
+      agent_id: "claude-code",
+      source_pid: 4242,
+      cmux_terminal_id: cmuxTerminalId,
+      cmux_socket: cmuxSocket,
+    });
+
+    const remote = await callStatePost(body, {
+      options: { remoteProfile: { profileId: "ssh-work", displayHost: "workbox" } },
+    });
+    assert.strictEqual(remote.statusCode, 200);
+    assert.strictEqual(remote.calls.updateSession[0][3].cmuxTerminalId, null);
+    assert.strictEqual(remote.calls.updateSession[0][3].cmuxSocket, null);
+
+    for (const marker of [{ wsl_distro: "Ubuntu" }, { host: "wsl:Ubuntu" }]) {
+      const wsl = await callStatePost(JSON.stringify({ ...JSON.parse(body), ...marker }));
+      assert.strictEqual(wsl.statusCode, 200);
+      assert.strictEqual(wsl.calls.updateSession[0][3].cmuxTerminalId, null, Object.values(marker)[0]);
+      assert.strictEqual(wsl.calls.updateSession[0][3].cmuxSocket, null, Object.values(marker)[0]);
+    }
+
+    const local = await callStatePost(body);
+    assert.strictEqual(local.statusCode, 200);
+    assert.strictEqual(local.calls.updateSession[0][3].cmuxTerminalId, cmuxTerminalId);
+    assert.strictEqual(local.calls.updateSession[0][3].cmuxSocket, cmuxSocket);
   });
 
   it("strips remote process metadata from state updates on the profile-bound ingress", async () => {
@@ -3641,6 +3701,62 @@ describe("server-route-state Windows B1a process metadata", () => {
     assert.strictEqual(resolverCalls, 0);
     assert.strictEqual(res.calls.updateSession[0][3].sourcePid, 88);
     assert.strictEqual(res.calls.updateSession[0][3].replaceProcessMetadata, undefined);
+  });
+
+  it("CodeBuddy trust identity uses only the effective authoritative process owner", async () => {
+    const raw = "019f9c87-23a9-7d03-a7ac-c11e3270c3b8";
+    const body = { state: "thinking", event: "UserPromptSubmit", agent_id: "codebuddy", session_id: raw,
+      hook_source: "codebuddy-hook", codebuddy_client: "CodeBuddyIDE",
+      transcript_path: path.join(os.tmpdir(), raw + ".jsonl"), agent_pid: 111 };
+    for (const live of [true, false]) {
+      const res = await callStatePost(JSON.stringify(body), { headers, options: {
+        isWinHost: true, windowsProcessChainRuntime: runtime("codebuddy", "b1a-authoritative"),
+        resolveWindowsProcessMetadata: () => live
+          ? { status: "ok", sourcePid: 202, agentPid: 303, pidChain: [303, 202] }
+          : { status: "unavailable", reason: "access-denied" },
+      } });
+      const metadata = res.calls.updateSession[0][3];
+      assert.equal(metadata.sessionAutomationIdentity.eligible, live);
+      if (live) assert.equal(metadata.sessionAutomationIdentity.agentPid, 303);
+      else assert.equal(metadata.sessionAutomationIdentity.reason, "missing-codebuddy-process-lifecycle");
+    }
+  });
+
+  it("partial CodeBuddy authoritative state requires current valid headers and a successful process result", async () => {
+    const raw = "019f9c87-23a9-7d03-a7ac-c11e3270c3b8";
+    const transcriptPath = path.join(os.tmpdir(), raw + ".jsonl");
+    const assessment = require("../src/session-automation-identity").assessSessionAutomationIdentity({
+      agentId: "codebuddy", channel: "state", rawSessionId: raw, hookSource: "codebuddy-hook",
+      codebuddyClient: "CodeBuddyIDE", transcriptPath, agentPid: process.pid });
+    const current = { agentId: "codebuddy", profileId: "local", rawSessionId: raw, agentPid: process.pid,
+      sourcePid: process.pid, codebuddyClient: "CodeBuddyIDE", transcriptPath, sessionAutomationIdentity: assessment };
+    const body = { state: "working", event: "PreToolUse", agent_id: "codebuddy", session_id: raw, hook_source: "codebuddy-hook" };
+    const cases = [{ headers: {}, expected: false, calls: 0 },
+      { headers: { [CLAWD_HOOK_PID_HEADER.toLowerCase()]: "4321" }, expected: false, calls: 0 },
+      { headers: { ...headers, [CLAWD_PROCESS_INSTANCE_HEADER.toLowerCase()]: "old-instance" }, expected: false, calls: 0 },
+      { headers: { ...headers, [CLAWD_HOOK_PID_HEADER.toLowerCase()]: "invalid" }, expected: false, calls: 0 },
+      { headers, result: { status: "unavailable" }, expected: false, calls: 1 },
+      { headers, result: { status: "ok", agentPid: process.pid, sourcePid: process.pid, pidChain: [process.pid] }, expected: true, calls: 1 }];
+    for (const entry of cases) {
+      let calls = 0;
+      const response = await callStatePost(JSON.stringify({ ...body, ...(entry.patch || {}) }), { headers: entry.headers,
+        ctx: { sessions: new Map([[localSessionKey(raw), current]]) }, options: {
+          isWinHost: true, windowsProcessChainRuntime: runtime("codebuddy", "b1a-authoritative"),
+          resolveWindowsProcessMetadata: () => { calls++; return entry.result; },
+        } });
+      assert.equal(response.calls.updateSession[0][3].sessionAutomationIdentity.eligible, entry.expected, JSON.stringify(entry));
+      assert.equal(calls, entry.calls);
+    }
+    for (const patch of [{ headless: "false" }, { host: 17 }, { wsl_distro: 17 }, { wsl_sourced: true }]) {
+      let calls = 0;
+      const response = await callStatePost(JSON.stringify({ ...body, ...patch }), { headers,
+        ctx: { sessions: new Map([[localSessionKey(raw), current]]) }, options: {
+          isWinHost: true, windowsProcessChainRuntime: runtime("codebuddy", "b1a-authoritative"),
+          resolveWindowsProcessMetadata: () => { calls++; return { status: "ok", agentPid: process.pid, sourcePid: process.pid, pidChain: [process.pid] }; },
+        } });
+      assert.equal(response.calls.updateSession[0][3].sessionAutomationIdentity.eligible, false, JSON.stringify(patch));
+      if (patch.headless || patch.host || patch.wsl_distro) assert.equal(calls, 1);
+    }
   });
 
   it("resolves every interleaved Kiro default event from its own hook PID", async () => {

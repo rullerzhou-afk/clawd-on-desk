@@ -522,10 +522,10 @@ describe("Cursor hook installer", () => {
       `[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${base64}')) | & { $input | ${command} }`,
       `$OutputEncoding = [System.Text.Encoding]::UTF8; Get-Content -LiteralPath '${input.replace(/'/g, "''")}' -Raw | & { $input | ${command} }`,
     ];
-    const launcherFile = path.join(root, "launcher.ps1");
+    // Exercise the two stdin bridges without requiring permission to load a
+    // temporary PowerShell script on systems with a Restricted file policy.
     for (const [index, launcher] of launchers.entries()) {
-      fs.writeFileSync(launcherFile, "\ufeff" + launcher);
-      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-File", launcherFile], {
+      const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", launcher], {
         encoding: "utf8", windowsHide: true, timeout: 10000,
       });
       assert.ifError(result.error);

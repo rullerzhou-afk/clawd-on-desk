@@ -212,7 +212,8 @@ describe("session HUD visual shell", () => {
     assert.match(sessionHudRenderer, /bell\.className = "completion-bell unread-bell"/);
     assert.match(sessionHudRenderer, /RECENT_DONE_UNREAD_MS\s*=\s*60 \* 1000/);
     assert.match(sessionHudRenderer, /prev === undefined[\s\S]{0,180}unreadSessions\.add\(session\.id\)/);
-    assert.doesNotMatch(sessionHudRenderer, /sessionBadgeDone[\s\S]{0,80}chip-done/);
+    assert.match(sessionHudHtml, /\.chip-done\s*\{/);
+    assert.match(sessionHudHtml, /\.chip-idle\s*\{/);
     assert.doesNotMatch(sessionHudRenderer, /sessionCarrying/);
   });
 

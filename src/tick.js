@@ -350,6 +350,9 @@ function runMainTickOnce() {
     // Skip expensive native IPC calls (getCursorScreenPoint, getBounds) when
     // cursor tracking is not needed — saves ~20 calls/sec to the OS layer.
     const needsCursorPoll = idleNow || miniIdleNow || ctx.miniMode || roamNow;
+    if (ctx.dragLocked && typeof ctx.tickDragWatchdog === "function") {
+      ctx.tickDragWatchdog();
+    }
     if (!needsCursorPoll) return nextDelay();
 
     const cursor = screen.getCursorScreenPoint();
@@ -697,6 +700,13 @@ function handleEyeTrackingPreferenceChange(enabled) {
   lastPointerBridgePayload = null;
 }
 
+function resetPointerBridge() {
+  // A reloaded renderer starts with no previous pointer, so the next tick must
+  // resend the live position even when the cursor has not moved.
+  lastPointerBridgeKey = null;
+  lastPointerBridgePayload = null;
+}
+
 function cleanup() {
   mainTickActive = false;
   if (ctx.idleActivity) ctx.idleActivity.cancel();
@@ -738,6 +748,7 @@ return {
   refreshTheme,
   scheduleSoon,
   restoreIdleVisual,
+  resetPointerBridge,
   handleEyeTrackingPreferenceChange,
   get _mouseStillSince() { return mouseStillSince; },
 };

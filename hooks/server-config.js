@@ -5,6 +5,7 @@ const path = require("path");
 
 const CLAWD_SERVER_ID = "clawd-on-desk";
 const CLAWD_SERVER_HEADER = "x-clawd-server";
+const CLAWD_AGENT_ID_HEADER = "X-Clawd-Agent-Id";
 const DEFAULT_SERVER_PORT = 23333;
 const SERVER_PORT_COUNT = 5;
 const SERVER_PORTS = Array.from({ length: SERVER_PORT_COUNT }, (_, i) => DEFAULT_SERVER_PORT + i);
@@ -50,6 +51,12 @@ function normalizeRemotePort(value) {
 function defaultRuntimeConfigPath(options = {}) {
   const homeDir = typeof options.homeDir === "string" ? options.homeDir : os.homedir();
   return path.join(homeDir, ".clawd", "runtime.json");
+}
+
+function windowsUpdateMarkerPath(installDir, options = {}) {
+  const root = path.win32.resolve(installDir).toLowerCase();
+  const key = require("crypto").createHash("sha256").update(root).digest("hex");
+  return path.join(options.homeDir || os.homedir(), ".clawd", "windows-update-" + key);
 }
 
 function defaultCodexAutoStartGatePath(options = {}) {
@@ -347,6 +354,9 @@ const PROCESS_INSTANCE_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const CLAWD_HOOK_PID_HEADER = "X-Clawd-Hook-Pid";
 const CLAWD_PROCESS_INSTANCE_HEADER = "X-Clawd-Process-Instance";
 const CLAWD_LEGACY_PROCESS_CACHE_HEADER = "X-Clawd-Legacy-Process-Cache";
+const CLAWD_CODEBUDDY_HANDOFF_HEADER = "X-Clawd-CodeBuddy-Native-Handoff";
+const CLAWD_CODEBUDDY_ELIGIBLE_HEADER = "X-Clawd-CodeBuddy-Native-Eligible";
+const MAX_CODEBUDDY_HANDOFF_HEADER_BYTES = 8192;
 
 function normalizeOwnerPid(value) {
   return Number.isInteger(value) && value > 0 ? value : null;
@@ -764,6 +774,20 @@ function postStateToPort(port, payload, timeoutMs, callback, options = {}) {
     callback(false, port);
     return;
   }
+  let settled = false;
+  const finish = (ok, confirmedPort, nativeHandoff, nativeEligible = false) => {
+    if (settled) return;
+    settled = true;
+    callback(ok, confirmedPort, nativeHandoff, nativeEligible);
+  };
+  const processHeaders = buildWindowsProcessChainHeaders(port, options);
+  const requestedHandoff = options.codebuddyNativeHandoff;
+  const handoffOptIn = options.windowsProcessChain?.agentId === "codebuddy"
+    && options.windowsProcessChain?.runtimeObservation?.agentMode === "b1a-authoritative"
+    && !!processHeaders[CLAWD_HOOK_PID_HEADER]
+    && typeof requestedHandoff === "string" && requestedHandoff.length > 0
+    && requestedHandoff.length <= MAX_CODEBUDDY_HANDOFF_HEADER_BYTES && requestedHandoff.length % 4 === 0
+    && /^[A-Za-z0-9+/]+={0,2}$/.test(requestedHandoff);
   const httpRequest = options.httpRequest || http.request;
   const req = httpRequest(
     {
@@ -778,14 +802,22 @@ function postStateToPort(port, payload, timeoutMs, callback, options = {}) {
           ...options,
           remoteIdentity: secureTransport.identity || options.remoteIdentity,
         }),
-        ...buildWindowsProcessChainHeaders(port, options),
+        ...processHeaders,
+        ...(handoffOptIn ? { [CLAWD_CODEBUDDY_HANDOFF_HEADER]: requestedHandoff } : {}),
       },
       timeout: timeoutMs,
     },
     (res) => {
       if (readHeader(res, CLAWD_SERVER_HEADER) === CLAWD_SERVER_ID) {
+        const rawHandoff = res.headers && res.headers[CLAWD_CODEBUDDY_HANDOFF_HEADER.toLowerCase()];
+        const nativeHandoff = handoffOptIn && res.statusCode === 200 && typeof rawHandoff === "string"
+          && rawHandoff.length <= MAX_CODEBUDDY_HANDOFF_HEADER_BYTES ? rawHandoff : undefined;
+        // Even a dropped event (204) is delivered. Only an explicit opt-in on
+        // an accepted state response can start a CodeBuddy native worker.
+        const nativeEligible = res.statusCode === 200
+          && res.headers[CLAWD_CODEBUDDY_ELIGIBLE_HEADER.toLowerCase()] === "1";
         res.resume();
-        callback(true, port);
+        finish(true, port, nativeHandoff, nativeEligible);
         return;
       }
 
@@ -794,14 +826,14 @@ function postStateToPort(port, payload, timeoutMs, callback, options = {}) {
       res.on("data", (chunk) => {
         if (responseBody.length < 256) responseBody += chunk;
       });
-      res.on("end", () => callback(isClawdResponse(res, responseBody), port));
+      res.on("end", () => finish(isClawdResponse(res, responseBody), port));
     }
   );
 
-  req.on("error", () => callback(false, port));
+  req.on("error", () => finish(false, port));
   req.on("timeout", () => {
     req.destroy();
-    callback(false, port);
+    finish(false, port);
   });
   req.end(payload);
 }
@@ -855,9 +887,9 @@ function postStateToRunningServer(body, options, callback) {
         tryFallback();
         return;
       }
-      post(port, payload, timeoutMs, (posted, confirmedPort) => {
+      post(port, payload, timeoutMs, (posted, confirmedPort, nativeHandoff, nativeEligible) => {
         if (posted) {
-          callback(true, confirmedPort);
+          callback(true, confirmedPort, nativeHandoff, nativeEligible);
           return;
         }
         tryFallback();
@@ -872,9 +904,9 @@ function postStateToRunningServer(body, options, callback) {
     }
 
     const port = direct[directIndex++];
-    post(port, payload, timeoutMs, (posted, confirmedPort) => {
+    post(port, payload, timeoutMs, (posted, confirmedPort, nativeHandoff, nativeEligible) => {
       if (posted) {
-        callback(true, confirmedPort);
+        callback(true, confirmedPort, nativeHandoff, nativeEligible);
         return;
       }
       tryDirect();
@@ -1421,6 +1453,7 @@ module.exports = {
   resolveInstallServerPort,
   APPIMAGE_HOOK_MARKER_FILE,
   CLAWD_SERVER_HEADER,
+  CLAWD_AGENT_ID_HEADER,
   CLAWD_SERVER_ID,
   CODEX_AUTO_START_GATE_FILENAME,
   CODEX_AUTO_START_GATE_VERSION,
@@ -1444,11 +1477,14 @@ module.exports = {
   CLAWD_HOOK_PID_HEADER,
   CLAWD_PROCESS_INSTANCE_HEADER,
   CLAWD_LEGACY_PROCESS_CACHE_HEADER,
+  CLAWD_CODEBUDDY_HANDOFF_HEADER,
+  CLAWD_CODEBUDDY_ELIGIBLE_HEADER,
   WINDOWS_PROCESS_CHAIN_VERSION,
   buildPermissionUrl,
   buildWindowsProcessChainHeaders,
   clearRuntimeConfig,
   defaultCodexAutoStartGatePath,
+  windowsUpdateMarkerPath,
   defaultRuntimeConfigPath,
   isManagedPermissionUrl,
   isRemoteHookMode,

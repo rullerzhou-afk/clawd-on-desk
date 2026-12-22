@@ -9,6 +9,7 @@ const motionStage = document.getElementById("pet-motion-stage") || container;
 const assetDirectionStage = document.getElementById("pet-asset-direction-stage") || container;
 const mediaLayer = document.getElementById("pet-media-layer") || container;
 const accessoryLayer = document.getElementById("pet-accessory-layer") || container;
+const mouthAccessoryLayer = document.getElementById("pet-mouth-accessory-layer") || container;
 const particleLayer = document.getElementById("pet-particle-layer") || container;
 const accessoryEl = document.getElementById("clawd-accessory");
 const mouthAccessoryEl = document.getElementById("clawd-mouth-accessory");
@@ -41,10 +42,14 @@ const displayScaleZoomByDocument = new WeakMap();
 const DISPLAY_SCALE_RELOAD_DEBOUNCE_MS = 400;
 const WAKE_OBJECT_RELOAD_RETRIES = 1;
 const LOW_POWER_PAUSE_STYLE_ID = "clawd-low-power-pause-svg";
-// Deep sleep can sit on screen all night, so those states always pause: the
-// user's low-power switch is about optional idle states, not about burning CPU
-// on a sleeping pose.
+// Deep sleep can sit on screen all night, so those states pause by default:
+// the user's low-power switch is about optional idle states, not about burning
+// CPU on a sleeping pose. The only exception is the opt-in "deep sleep plays on
+// AC" switch, and only while the pet is visible and on external power.
 const DEEP_SLEEP_PAUSE_STATES = new Set(["collapsing", "sleeping"]);
+// navigator.getBattery() normally answers at once; past this the power source
+// counts as unknown (deep sleep stays paused) and the failure is logged.
+const POWER_SOURCE_READ_TIMEOUT_MS = 5000;
 const LOW_POWER_OPTIONAL_PAUSE_STATES = new Set(["idle", "mini-idle", "dozing"]);
 const LOW_POWER_BOUNDARY_EPSILON_MS = 80;
 const CLOUDLING_POINTER_BRIDGE_STATES = new Set(["idle", "mini-idle", "mini-peek"]);
@@ -62,6 +67,17 @@ const CODEX_PET_VISUAL_BY_FILE = Object.freeze({
   "codex-pet-drag-directional-loop.svg": "drag-directional",
 });
 let lowPowerIdleMode = false;
+let deepSleepAnimationOnAc = false;
+// true = on AC (or no battery / backend default), false = on battery,
+// null = no reading yet or the read failed. Only true lets deep sleep play.
+let powerSourceOnAc = null;
+let powerSourceReadStarted = false;
+let powerSourceManager = null;
+let powerSourceReadTimer = null;
+let powerSourceFailureLogged = false;
+// The last applied verdict from computeDeepSleepPlaybackAllowed(), updated by
+// applyDeepSleepPlaybackPolicy().
+let deepSleepPlaybackAllowed = false;
 let lowPowerIdlePauseTimer = null;
 let displayScaleReloadTimer = null;
 let lowPowerSvgPaused = false;
@@ -74,11 +90,14 @@ let queuedSystemWakeReplayTimer = null;
 let _lowPowerStaticImageOverrides = {};
 let _petTintPayload = { id: "none", filter: "" };
 let _petTintSupported = false;
+let _petOutfit = null;
 const ACCESSORY_SLOT_NAMES = Object.freeze(["head", "mouth"]);
 const ACCESSORY_SMIL_RATE = 12;
-function createAccessorySlotRuntime(element) {
+function createAccessorySlotRuntime(element, layer) {
   return {
     element,
+    layer: layer || null,
+    layerOrder: null,
     supported: false,
     attachments: null,
     payload: { id: "none", assetFile: null, aspect: 1, widthScale: 1, offsetY: 0 },
@@ -90,6 +109,7 @@ function createAccessorySlotRuntime(element) {
     raf: null,
     followTimer: null,
     smilTimer: null,
+    smilTick: null,
     lastLayout: null,
     followKey: null,
     pausedRoot: null,
@@ -98,8 +118,8 @@ function createAccessorySlotRuntime(element) {
   };
 }
 const _accessorySlots = {
-  head: createAccessorySlotRuntime(accessoryEl),
-  mouth: createAccessorySlotRuntime(mouthAccessoryEl),
+  head: createAccessorySlotRuntime(accessoryEl, accessoryLayer),
+  mouth: createAccessorySlotRuntime(mouthAccessoryEl, mouthAccessoryLayer),
 };
 let _accessoryThemeId = null;
 let _lastAccessoryGeneration = 0;
@@ -134,6 +154,7 @@ function initWithConfig(cfg) {
   );
   _lowPowerStaticImageOverrides = (tc.rendering && tc.rendering.lowPowerStaticImageOverrides) || {};
   _petTintSupported = tc.petTintSupported === true;
+  _petOutfit = tc.petOutfitPayload?.standing ? tc.petOutfitPayload : null;
   if (Object.prototype.hasOwnProperty.call(tc, "petTintPayload")) {
     _petTintPayload = normalizePetTintPayload(tc.petTintPayload);
   }
@@ -206,6 +227,7 @@ function initWithConfig(cfg) {
   applyObjectScaleStyle(pendingNext, getObjectSvgName(pendingNext), null);
   for (const slotName of ACCESSORY_SLOT_NAMES) {
     const slot = _accessorySlots[slotName];
+    setAccessoryLayerOrder(slotName, false);
     if (slot.supported && slot.payload.id !== "none") ensureAccessoryAsset(slotName);
   }
 }
@@ -280,9 +302,23 @@ function setSvgRootLowPowerPaused(root, paused) {
 }
 
 function stopAccessorySmilClock(slot) {
-  if (slot.smilTimer == null) return;
-  clearInterval(slot.smilTimer);
+  slot.smilTick = null;
+  if (slot.smilTimer != null) clearInterval(slot.smilTimer);
   slot.smilTimer = null;
+}
+
+// #1461: standalone SMIL updates between follow frames can interrupt
+// JS animation tracking on macOS. Reuse the slot's existing
+// frames when fast enough. Static and slow poses still need their own clock.
+function syncAccessorySmilDriver(slot) {
+  if (!slot.smilTick) return;
+  const rate = _discreteSampling.get(currentDisplayedSvg);
+  if (window.electronAPI?.isMac === true && slot.followKey && (rate == null || rate >= 2 * ACCESSORY_SMIL_RATE)) {
+    if (slot.smilTimer != null) clearInterval(slot.smilTimer);
+    slot.smilTimer = null;
+  } else if (slot.smilTimer == null) {
+    slot.smilTimer = setInterval(slot.smilTick, 1000 / ACCESSORY_SMIL_RATE);
+  }
 }
 
 function startAccessorySmilClock(slot, root) {
@@ -294,13 +330,25 @@ function startAccessorySmilClock(slot, root) {
     // the document ages. A fresh anchor also excludes time spent hidden.
     const anchorTime = root.getCurrentTime();
     const anchorNow = performance.now();
-    slot.smilTimer = setInterval(() => {
+    let lastStep = 0;
+    const tick = (now) => {
+      if (slot.smilTick !== tick) return;
+      const elapsed = (now ?? performance.now()) - anchorNow;
+      const step = Math.floor(elapsed * ACCESSORY_SMIL_RATE / 1000);
+      if (slot.smilTimer == null && step <= lastStep) return;
+      // Both drivers record lastStep so switching between them never rewinds.
+      lastStep = step;
       try {
-        root.setCurrentTime(anchorTime + (performance.now() - anchorNow) / 1000);
+        // Follow frames advance to grid points so each smoke step is a full 1/12s.
+        root.setCurrentTime(slot.smilTimer == null
+          ? anchorTime + step / ACCESSORY_SMIL_RATE
+          : anchorTime + elapsed / 1000);
       } catch {
         stopAccessorySmilClock(slot);
       }
-    }, 1000 / ACCESSORY_SMIL_RATE);
+    };
+    slot.smilTick = tick;
+    syncAccessorySmilDriver(slot);
   } catch {
     stopAccessorySmilClock(slot);
   }
@@ -341,9 +389,13 @@ function setCurrentScriptedSvgLowPowerPaused(paused) {
   } catch {}
 }
 
+function computeDeepSleepPlaybackAllowed() {
+  return deepSleepAnimationOnAc && powerSourceOnAc === true && !petHidden;
+}
+
 function shouldPauseAnimationsForState(state) {
-  return DEEP_SLEEP_PAUSE_STATES.has(state)
-    || (lowPowerIdleMode && LOW_POWER_OPTIONAL_PAUSE_STATES.has(state));
+  if (DEEP_SLEEP_PAUSE_STATES.has(state)) return !deepSleepPlaybackAllowed;
+  return lowPowerIdleMode && LOW_POWER_OPTIONAL_PAUSE_STATES.has(state);
 }
 
 function shouldPauseForLowPower() {
@@ -509,6 +561,126 @@ function setLowPowerIdleMode(enabled) {
   // Re-evaluate either way: turning the switch off must still keep deep sleep
   // paused, while optional idle states resume.
   scheduleLowPowerIdlePause();
+}
+
+// A theme's static deep-sleep substitute (Cloudling) is chosen when main's
+// state request is rendered, so a policy flip while the pose is on screen has
+// to ask main to re-send it. Only ask when the shown asset is the wrong one:
+// re-rendering cancels any reaction, and a reaction gets the right asset from
+// the state main re-sends when it ends.
+function requestLowPowerVisualRefreshIfStale() {
+  if (isReacting || isDragReacting) return false;
+  const state = currentState;
+  if (!DEEP_SLEEP_PAUSE_STATES.has(state)) return false;
+  const override = _lowPowerStaticImageOverrides && _lowPowerStaticImageOverrides[state];
+  if (!override || !override.from || !override.to) return false;
+  const shown = pendingNext ? pendingSvgFile : currentDisplayedSvg;
+  const wanted = shouldPauseAnimationsForState(state) ? override.to : override.from;
+  // Anything else on screen (a reaction, another pose) is left alone.
+  const showsThisPose = shown === override.from || shown === override.to;
+  if (!showsThisPose || shown === wanted) return false;
+  if (!window.electronAPI || typeof window.electronAPI.requestLowPowerVisualRefresh !== "function") return false;
+  window.electronAPI.requestLowPowerVisualRefresh({ state, file: override.from });
+  return true;
+}
+
+function applyDeepSleepPlaybackPolicy() {
+  const next = computeDeepSleepPlaybackAllowed();
+  if (next === deepSleepPlaybackAllowed) return;
+  deepSleepPlaybackAllowed = next;
+  if (!DEEP_SLEEP_PAUSE_STATES.has(currentState)) return;
+  // Allowed: resume now and drop any pending pause timer. Disallowed: the
+  // current pose starts the normal pause path (grace period, then the next
+  // loop boundary) instead of freezing on an arbitrary frame.
+  scheduleLowPowerIdlePause();
+  requestLowPowerVisualRefreshIfStale();
+}
+
+function logPowerSourceFailureOnce(reason, err) {
+  if (powerSourceFailureLogged) return;
+  powerSourceFailureLogged = true;
+  try {
+    console.warn(`Clawd: power source unavailable (${reason}); deep sleep stays paused.`, err ? String(err) : "");
+  } catch {}
+}
+
+function readPowerSourceFromManager(manager) {
+  // Chromium reports charging=true for "on AC", "no battery" and "the
+  // platform query failed" alike, so all of them count as on AC.
+  return manager && typeof manager.charging === "boolean" ? manager.charging : null;
+}
+
+function setPowerSourceOnAc(value) {
+  powerSourceOnAc = value === true ? true : (value === false ? false : null);
+  applyDeepSleepPlaybackPolicy();
+}
+
+function handleChargingChange() {
+  setPowerSourceOnAc(readPowerSourceFromManager(powerSourceManager));
+}
+
+function startPowerSourceWatch() {
+  if (!deepSleepAnimationOnAc || powerSourceReadStarted) return;
+  powerSourceReadStarted = true;
+  // A definite failure below releases this, so the next time the switch is
+  // turned on reads again. A timeout does not: that read is still pending and
+  // its late answer still counts.
+  const nav = typeof navigator !== "undefined" ? navigator : null;
+  if (!nav || typeof nav.getBattery !== "function") {
+    powerSourceReadStarted = false;
+    logPowerSourceFailureOnce("getBattery-missing");
+    return;
+  }
+  powerSourceReadTimer = setTimeout(() => {
+    powerSourceReadTimer = null;
+    // Still null, so deep sleep is already paused; a late answer still counts.
+    if (!powerSourceManager) logPowerSourceFailureOnce("getBattery-timeout");
+  }, POWER_SOURCE_READ_TIMEOUT_MS);
+  let pending;
+  try {
+    pending = Promise.resolve(nav.getBattery());
+  } catch (err) {
+    pending = Promise.reject(err);
+  }
+  pending.then((manager) => {
+    if (powerSourceReadTimer) {
+      clearTimeout(powerSourceReadTimer);
+      powerSourceReadTimer = null;
+    }
+    if (!manager || typeof manager.addEventListener !== "function") {
+      powerSourceReadStarted = false;
+      logPowerSourceFailureOnce("getBattery-invalid");
+      return;
+    }
+    powerSourceManager = manager;
+    manager.addEventListener("chargingchange", handleChargingChange);
+    handleChargingChange();
+  }, (err) => {
+    if (powerSourceReadTimer) {
+      clearTimeout(powerSourceReadTimer);
+      powerSourceReadTimer = null;
+    }
+    powerSourceReadStarted = false;
+    logPowerSourceFailureOnce("getBattery-rejected", err);
+  });
+}
+
+// Blink hands back one BatteryManager whose `charging` is the last value it
+// received, so right after a wake (or un-hide) this may still be stale. It is
+// only a cheap re-check that never waits; the chargingchange event that
+// follows is what actually corrects a stale value.
+function recheckPowerSource() {
+  if (!deepSleepAnimationOnAc || !powerSourceManager) return;
+  handleChargingChange();
+}
+
+function setDeepSleepAnimationOnAc(enabled) {
+  deepSleepAnimationOnAc = !!enabled;
+  if (deepSleepAnimationOnAc) {
+    startPowerSourceWatch();
+    recheckPowerSource();
+  }
+  applyDeepSleepPlaybackPolicy();
 }
 
 function isSvgFile(file) {
@@ -736,10 +908,22 @@ initWithConfig(tc);
 window.electronAPI.onThemeConfig((newConfig) => {
   // Clean up layered tracking before reinitializing
   _cleanupLayeredTracking();
+  cancelReleaseCheck();
   cancelPendingSwap("theme-config");
   clearAllAccessoryRuntimes({ clearAsset: true });
+  const previousOutfit = _petOutfit;
   initWithConfig(newConfig);
+  if (previousOutfit || _petOutfit) {
+    const sameAsset = currentDisplayedAssetUrl === getAssetUrl(currentDisplayedSvg);
+    applyOutfitToObject(clawdEl, currentDisplayedSvg, sameAsset ? _petOutfit : null);
+    if (eyeTarget) applyEyeMove(lastEyeDx, lastEyeDy);
+  }
   applyPetTintToAllMedia();
+  if (!currentDisplayedSvg) {
+    currentIdleSvg = _initialIdleSvg;
+    firstFrameAttempts = 0;
+    scheduleFirstFrameRecovery();
+  }
 });
 
 window.electronAPI.onViewportOffset((offsetY) => {
@@ -748,6 +932,36 @@ window.electronAPI.onViewportOffset((offsetY) => {
 
 window.electronAPI.onViewportOffsetX((offsetX) => {
   setViewportOffsetX(offsetX);
+});
+
+function applyOutfitToObject(element, file, outfit, attempt = 0) {
+  if (element?.tagName !== "OBJECT" || !globalThis.petOutfit) return;
+  try {
+    const doc = element.contentDocument;
+    if (doc?.documentElement?.localName === "svg") {
+      globalThis.petOutfit.apply(doc, file, outfit, _eyeIds.eyes);
+    } else if (outfit && attempt < EYE_ATTACH_MAX_ATTEMPTS) {
+      // As with eye tracking, load may precede contentDocument availability.
+      setTimeout(() => {
+        if (element !== clawdEl || outfit !== _petOutfit) return;
+        applyOutfitToObject(element, file, outfit, attempt + 1);
+        if (eyeTarget) applyEyeMove(lastEyeDx, lastEyeDy);
+      }, EYE_ATTACH_RETRY_MS);
+    }
+  } catch (error) {
+    console.warn("Clawd: cannot apply outfit to", file, error.message);
+  }
+}
+
+window.electronAPI.onPetOutfitChange?.((payload) => {
+  if (!payload || payload.themeId !== _accessoryThemeId) return;
+  const next = payload.standing ? payload : null;
+  if (next?.id === _petOutfit?.id) return;
+  _petOutfit = next;
+  applyOutfitToObject(clawdEl, currentDisplayedSvg, next);
+  if (eyeTarget) applyEyeMove(lastEyeDx, lastEyeDy);
+  applyPetTintToAllMedia();
+  refreshPetMediaChannel();
 });
 
 // ── Pet color tint ──
@@ -781,7 +995,7 @@ function applyPetTintToElement(element) {
     && element.classList
     && element.classList.contains("clawd-img");
   if (!isPetObject && !isPetImg) return;
-  element.style.filter = _petTintSupported ? _petTintPayload.filter : "";
+  element.style.filter = _petTintSupported && !_petOutfit ? _petTintPayload.filter : "";
 }
 
 function applyPetTintToAllMedia() {
@@ -829,9 +1043,9 @@ function getAccessorySlot(slotName) {
   return _accessorySlots[slotName] || null;
 }
 
-function cancelAccessoryFollow(slotName) {
-  const slot = getAccessorySlot(slotName);
-  if (!slot) return;
+// Stops the follow frames without choosing a SMIL driver. Callers sync the
+// driver themselves, after deciding whether follow frames will resume.
+function clearAccessoryFollow(slot) {
   if (slot.raf != null) {
     cancelAnimationFrame(slot.raf);
     slot.raf = null;
@@ -841,6 +1055,29 @@ function cancelAccessoryFollow(slotName) {
     slot.followTimer = null;
   }
   slot.followKey = null;
+}
+
+function cancelAccessoryFollow(slotName) {
+  const slot = getAccessorySlot(slotName);
+  if (!slot) return;
+  clearAccessoryFollow(slot);
+  syncAccessorySmilDriver(slot);
+}
+
+// Per-file layer order: a descriptor may ask for its slot layer to paint
+// behind the pet media. Wide-brim headwear would otherwise cover sprite-drawn
+// effects that rise above the head (e.g. the idle-reading thought bits).
+// Negative z-index keeps the element in the same stacking context while
+// stacking it below the (auto z-index) pet media layer.
+function setAccessoryLayerOrder(slotName, behind) {
+  const slot = getAccessorySlot(slotName);
+  // The container is only a fallback host when the real slot layer is absent;
+  // never restack the whole pet container.
+  if (!slot || !slot.layer || slot.layer === container || !slot.layer.style) return;
+  const wanted = behind ? "-1" : "";
+  if (slot.layerOrder === wanted) return;
+  slot.layerOrder = wanted;
+  slot.layer.style.zIndex = wanted;
 }
 
 function hideAccessory(slotName, { syncFront = true } = {}) {
@@ -885,6 +1122,7 @@ function flushAccessoryAssetWaiters(slotName) {
 function clearAccessoryRuntime(slotName, options = {}) {
   const slot = getAccessorySlot(slotName);
   if (!slot) return;
+  setAccessoryLayerOrder(slotName, false);
   hideAccessory(slotName);
   slot.diagnostics.clear();
   if (!options.clearAsset) return;
@@ -1164,6 +1402,12 @@ function getSampledMediaDelayMs(media) {
   }
 }
 
+function canIgnoreUntargetedEyeMove() {
+  return _accessorySlots.mouth.smilTick != null && _accessorySlots.mouth.smilTimer == null
+    && !tracksEyesForFile(currentDisplayedState, currentDisplayedSvg)
+    && !_useLayeredTracking && !getJugglingFrontMedia();
+}
+
 function accessoryFollowTick(slotName, expectedKey) {
   const slot = getAccessorySlot(slotName);
   if (!slot) return;
@@ -1190,6 +1434,7 @@ function accessoryFollowTick(slotName, expectedKey) {
     return;
   }
   applyAccessoryLayout(context, layout);
+  if (slot.smilTimer == null && slot.smilTick) slot.smilTick(document.timeline?.currentTime);
   const delayMs = getSampledMediaDelayMs(context.media);
   if (delayMs != null) {
     slot.followTimer = setTimeout(() => {
@@ -1206,8 +1451,9 @@ function startAccessoryFollow(context) {
   const follow = context.descriptor.followTarget;
   if (!follow || petHidden || shouldSuppressPassiveTrackingForLowPower()) return;
   const key = `${context.file}|${slot.payload.id}|${follow.id}`;
-  cancelAccessoryFollow(slotName);
+  clearAccessoryFollow(slot);
   slot.followKey = key;
+  syncAccessorySmilDriver(slot);
   slot.raf = requestAnimationFrame(() => accessoryFollowTick(slotName, key));
 }
 
@@ -1263,7 +1509,7 @@ function shouldPauseJugglingFront() {
 }
 
 function applyPetTintToJugglingFront(front = getJugglingFrontObject()) {
-  if (front) front.style.filter = _petTintSupported ? _petTintPayload.filter : "";
+  if (front) front.style.filter = _petTintSupported && !_petOutfit ? _petTintPayload.filter : "";
 }
 
 function alignJugglingFrontObject(media, front) {
@@ -1476,17 +1722,27 @@ function refreshAccessoryLayout(slotName = null) {
 }
 
 function refreshAccessorySlotLayout(slotName) {
-  cancelAccessoryFollow(slotName);
+  const slot = getAccessorySlot(slotName);
+  if (slot) clearAccessoryFollow(slot);
   const context = getCurrentAccessoryContext(slotName);
   if (!context || context.descriptor.visibility === "hidden") {
+    setAccessoryLayerOrder(slotName, false);
     hideAccessory(slotName, { syncFront: false });
     return;
   }
+  // behindPet is a head-slot contract (the mouth layer stays above the pet).
+  setAccessoryLayerOrder(slotName, slotName === "head" && context.descriptor.behindPet === true);
   if (!ensureAccessoryAsset(slotName)) {
     // A pending <object> must remain mounted for Chromium to load its nested
     // document. It is already visibility:hidden, so there is no pre-layout
     // flash. Failed/timed-out assets are settled and stay fully hidden.
-    if (context.slot.assetSettled) hideAccessory(slotName, { syncFront: false });
+    if (context.slot.assetSettled) {
+      hideAccessory(slotName, { syncFront: false });
+    } else {
+      // The follow driver was cleared above; keep a still-running clock driven
+      // while the replacement asset loads.
+      syncAccessorySmilDriver(context.slot);
+    }
     return;
   }
 
@@ -1494,8 +1750,8 @@ function refreshAccessorySlotLayout(slotName) {
   if (follow && context.media.tagName === "OBJECT") {
     const dynamicLayout = computeFollowAccessoryLayout(context);
     if (dynamicLayout) {
-      applyAccessoryLayout(context, dynamicLayout);
       startAccessoryFollow(context);
+      applyAccessoryLayout(context, dynamicLayout);
       return;
     }
     noteAccessoryDiagnostic(slotName, context.file, `follow-target-unavailable:${follow.id}`);
@@ -1505,6 +1761,7 @@ function refreshAccessorySlotLayout(slotName) {
     hideAccessory(slotName, { syncFront: false });
     noteAccessoryDiagnostic(slotName, context.file, "static-layout-unavailable");
   }
+  syncAccessorySmilDriver(context.slot);
 }
 
 function applyAccessorySlotPayload(slotName, payload) {
@@ -1531,14 +1788,14 @@ function setAccessorySlotsSnapshot(snapshot) {
   for (const slotName of ACCESSORY_SLOT_NAMES) {
     applyAccessorySlotPayload(slotName, snapshot.payloads[slotName]);
   }
-  refreshAccessoryMediaChannel();
+  refreshPetMediaChannel();
   return true;
 }
 
 if (window.electronAPI && typeof window.electronAPI.onPetAccessoryChange === "function") {
   window.electronAPI.onPetAccessoryChange((payload) => {
     applyAccessorySlotPayload("head", payload);
-    refreshAccessoryMediaChannel();
+    refreshPetMediaChannel();
   });
 }
 if (window.electronAPI && typeof window.electronAPI.onPetAccessorySlotsChange === "function") {
@@ -1665,12 +1922,16 @@ let miniLeftFlip = false;
 if (window.electronAPI && typeof window.electronAPI.onLowPowerIdleModeChange === "function") {
   window.electronAPI.onLowPowerIdleModeChange(setLowPowerIdleMode);
 }
+if (window.electronAPI && typeof window.electronAPI.onDeepSleepAnimationOnAcChange === "function") {
+  window.electronAPI.onDeepSleepAnimationOnAcChange(setDeepSleepAnimationOnAc);
+}
 if (window.electronAPI && typeof window.electronAPI.onPetHiddenChange === "function") {
   window.electronAPI.onPetHiddenChange((hidden) => {
     const next = !!hidden;
     document.documentElement.classList.toggle("pet-hidden", next);
     if (petHidden === next) return;
     petHidden = next;
+    if (!next) scheduleFirstFrameRecovery();
     if (next) {
       for (const slotName of ACCESSORY_SLOT_NAMES) cancelAccessoryFollow(slotName);
       cancelJugglingFrontLoop();
@@ -1678,6 +1939,10 @@ if (window.electronAPI && typeof window.electronAPI.onPetHiddenChange === "funct
       refreshAccessoryLayout();
     }
     syncAccessorySvgLowPowerPaused(lowPowerSvgPaused);
+    // Deep sleep only plays while the pet can be seen: hiding sends the pose
+    // down the pause path, showing it again resumes from the latest reading.
+    if (!next) recheckPowerSource();
+    applyDeepSleepPlaybackPolicy();
   });
 }
 
@@ -1815,14 +2080,15 @@ function needsObjectChannel(state, file) {
     const descriptor = getAccessoryDescriptor(slotName, file, state);
     return !!(slot && slot.payload.id !== "none" && descriptor && descriptor.followTarget);
   });
-  return _forceSvgObjectChannel
+  return !!_petOutfit
+    || _forceSvgObjectChannel
     || _objectChannelFiles.has(file)
     || needsEyeTracking(state)
     || _trustedScriptedSvgFiles.has(file)
     || needsAccessoryFollow;
 }
 
-function refreshAccessoryMediaChannel() {
+function refreshPetMediaChannel() {
   if (pendingNext && pendingSvgFile) {
     const pendingState = getPendingSwapState(pendingNext, currentState);
     const wantsObject = needsObjectChannel(pendingState, pendingSvgFile);
@@ -2021,6 +2287,7 @@ window.electronAPI.onCancelClickReaction(() => {
 });
 
 function playReaction(requestOrFile, durationMs, options) {
+  cancelReleaseCheck();
   // A reaction preview now runs as long as the clip, so the next one can start
   // while this timer is still pending. Clearing it first keeps the old timer
   // from firing mid-clip and ending the new reaction early.
@@ -2162,13 +2429,18 @@ function applyCodexPetVisualToObject(objectEl, file, options = {}) {
       if (warn) warnCodexPetVisualBridgeOnce("v1 marker missing");
       return false;
     }
-    const unchanged = root.getAttribute("data-clawd-codex-pet-visual") === visual;
+    const previousVisual = root.getAttribute("data-clawd-codex-pet-visual");
+    const unchanged = previousVisual === visual;
     if (!unchanged) root.setAttribute("data-clawd-codex-pet-visual", visual);
     if (visual === "drag-directional") {
       const direction = normalizeDragDirection(options.direction);
       if (direction && root.getAttribute("data-clawd-drag-direction") !== direction) {
         root.setAttribute("data-clawd-drag-direction", direction);
       }
+    } else if (previousVisual === "drag-directional") {
+      // Release can precede the next visual. Clearing left while the drag is
+      // still visible would briefly show the wrapper's default right row.
+      root.removeAttribute("data-clawd-drag-direction");
     }
     if (unchanged && options.restart === true) restartCodexPetVisualAnimation(root);
     return true;
@@ -2194,6 +2466,7 @@ function startDragReaction(requestOrDirection, legacyDirection) {
     ? visualRequest.file
     : ((normalizedDirection && _dragSvgs[normalizedDirection]) || _dragSvg);
   if (!dragSvg) return;
+  cancelReleaseCheck();
   currentDragDirection = normalizedDirection;
   if (isDragReacting && currentDragSvg === dragSvg) {
     if (usesDirectionalDragBridge(dragSvg) && currentDisplayedSvg === dragSvg) {
@@ -2231,15 +2504,72 @@ function startDragReaction(requestOrDirection, legacyDirection) {
   swapToFile(dragSvg, null, undefined, { visualRequest });
 }
 
+// The normal state reply owns the next pose. Only recover if the released
+// drag is still on screen after the reply was lost or its media failed.
+const RELEASE_CHECK_MS = 250;
+// One object load and its image fallback, with room to spare.
+const RELEASE_CHECK_WAITS = Math.ceil(3 * SWAP_LOAD_FALLBACK_MS / RELEASE_CHECK_MS);
+let releaseCheck = null;
+
+function cancelReleaseCheck() {
+  if (releaseCheck !== null) clearTimeout(releaseCheck);
+  releaseCheck = null;
+}
+
+function watchReleasedPose() {
+  const file = currentDisplayedSvg;
+  let retried = false;
+  // Never replace an in-flight request, even when the wait budget expires.
+  let waits = RELEASE_CHECK_WAITS;
+  function check() {
+    releaseCheck = null;
+    // Judged by what is drawn, not by element: an accessory change or a
+    // display-scale reload can re-render the same drag file as a new element.
+    if (isReacting || isDragReacting || file !== currentDisplayedSvg
+        || currentDisplayedState !== null) return;
+    if (pendingNext) {
+      if (waits-- > 0) releaseCheck = setTimeout(check, RELEASE_CHECK_MS);
+      return;
+    }
+    const target = retried ? _initialIdleSvg : (currentIdleSvg || _initialIdleSvg);
+    if (!target) return;
+    if (target !== _initialIdleSvg) {
+      retried = true;
+      // The second stage waits for its own load.
+      waits = RELEASE_CHECK_WAITS;
+      releaseCheck = setTimeout(check, RELEASE_CHECK_MS);
+    }
+    swapToFile(target, target === _initialIdleSvg ? "idle" : currentState);
+    // This swap carries no visual request. Ask main to request the file this
+    // swap is loading (it commits only once its media is verified), so main's
+    // projection and hit box leave the drag pose too.
+    window.electronAPI.requestReleasedPoseFallback(target);
+  }
+  releaseCheck = setTimeout(check, RELEASE_CHECK_MS);
+}
+
 function endDragReaction() {
   const wasDragReacting = isDragReacting;
+  const endedFile = currentDragSvg;
   isDragReacting = false;
   currentDragSvg = null;
   currentDragDirection = null;
   // A click reaction that started during the drag holds the same cursor-polling
   // pause and is still running; endReaction() releases it when that one ends.
   if (!wasDragReacting || isReacting) return;
-  window.electronAPI.resumeFromReaction();
+  if (pendingNext && pendingSvgFile === endedFile && pendingNext.__clawdPendingState === null) {
+    clearSwapVisibilityRescueTimer();
+    cancelPendingSwap("drag-ended");
+  }
+  // A direction change can still be loading when the gesture ends. The
+  // committed pose may therefore be the previous direction's file.
+  if (currentDisplayedState === null && currentDisplayedSvg
+      && [endedFile, _dragSvg, _dragSvgs.left, _dragSvgs.right].includes(currentDisplayedSvg)) {
+    watchReleasedPose();
+  }
+  // Mark it as a drag's resume: main may drop a previous drag's late one, but
+  // never a click reaction's.
+  window.electronAPI.resumeFromReaction(true);
 }
 
 // --- Generic swap function: handles both <object> and <img> channels ---
@@ -2252,6 +2582,38 @@ let activeSwapToken = 0;
 let swapVisibilityRescueTimer = null;
 let petVisualReadyNotified = false;
 currentIdleSvg = currentDisplayedSvg;
+
+// The initial <object> is connected and opaque but has no data. A cancelled
+// first load or a failed image fallback can leave it there indefinitely.
+// Only retry before the first commit and never compete with a newer swap.
+function isEmptyInitialSvg(object) {
+  try {
+    const root = object.contentDocument?.documentElement;
+    return root?.localName === "svg" && root.childElementCount === 0;
+  } catch {
+    // A load event may precede DOM access in Chromium.
+    return false;
+  }
+}
+
+let firstFrameTimer = null;
+let firstFrameAttempts = 0;
+function scheduleFirstFrameRecovery() {
+  if (currentDisplayedSvg || petHidden || pendingNext || firstFrameAttempts >= 3 || firstFrameTimer !== null) return;
+  const token = activeSwapToken;
+  const timer = setTimeout(() => {
+    if (firstFrameTimer !== timer) return;
+    firstFrameTimer = null;
+    if (currentDisplayedSvg || petHidden || pendingNext || token !== activeSwapToken
+        || isReacting || isDragReacting) return;
+    const attempt = firstFrameAttempts++;
+    const requested = currentIdleSvg || _initialIdleSvg;
+    const fallback = tc.idleFallbackSvg || _idleFollowSvg;
+    const file = attempt === 0 ? requested : attempt === 1 ? _idleFollowSvg : fallback;
+    if (file) swapToFile(file, file === requested && currentState ? currentState : "idle");
+  }, 350);
+  firstFrameTimer = timer;
+}
 
 function notifyPetVisualReadyOnce() {
   if (petVisualReadyNotified) return;
@@ -2676,6 +3038,7 @@ function scheduleSwapVisibilityRescue(token, file, state) {
       return;
     }
 
+    if (!currentDisplayedSvg) return;
     if (forceVisiblePetElement(clawdEl)) return;
     forceImageChannelReload(file, state);
   }, getSwapVisibilityRescueDelay(file));
@@ -2776,6 +3139,10 @@ function swapToFile(file, state, useObjectChannel, options = {}) {
     return;
   }
 
+  if (firstFrameTimer !== null) {
+    clearTimeout(firstFrameTimer);
+    firstFrameTimer = null;
+  }
   const swapToken = ++activeSwapToken;
   cancelPendingSwap("superseded", { retainedRequest: visualRequest });
 
@@ -2823,9 +3190,16 @@ function swapToFile(file, state, useObjectChannel, options = {}) {
       } else {
         next.style.transition = "none";
       }
+      if (!currentDisplayedSvg && isEmptyInitialSvg(next)) {
+        // The image channel may also report load for the same empty SVG.
+        cancelPendingSwap("empty-initial-svg");
+        scheduleFirstFrameRecovery();
+        return;
+      }
       if (isDragReacting && currentDragSvg === file && usesDirectionalDragBridge(file)) {
         applyDirectionalDragToObject(next, currentDragDirection, { warn: true });
       }
+      if (_petOutfit) applyOutfitToObject(next, file, _petOutfit);
       next.style.opacity = "1";
 
       for (const child of [...mediaLayer.querySelectorAll("object.clawd-object, img.clawd-img")]) {
@@ -2991,6 +3365,7 @@ function swapToFile(file, state, useObjectChannel, options = {}) {
         verified: false,
       });
       if (typeof options.onError === "function") options.onError(reason);
+      scheduleFirstFrameRecovery();
     };
     next.addEventListener("error", () => failImageSwap("image-load-error"), { once: true });
     // Cache-bust query param: Chromium reuses the SVG document (and its CSS
@@ -3173,7 +3548,10 @@ let eyeAttachToken = 0;
 
 function applyEyeMove(dx, dy) {
   if (eyeTarget) {
-    eyeTarget.setAttribute("transform", `translate(${dx}, ${dy})`);
+    const [eyeX, eyeY] = _petOutfit
+      ? globalThis.petOutfit.eyeOffset(eyeTarget.ownerDocument, dx, dy)
+      : [dx, dy];
+    eyeTarget.setAttribute("transform", `translate(${eyeX}, ${eyeY})`);
   }
   if (bodyTarget || shadowTarget) {
     const bdx = Math.round(dx * _bodyScale * 2) / 2;
@@ -3186,6 +3564,7 @@ function applyEyeMove(dx, dy) {
       shadowTarget.setAttribute("transform", `translate(${shiftX}, 0) scale(${scaleX}, 1)`);
     }
   }
+  if (!eyeTarget && !bodyTarget && !shadowTarget && canIgnoreUntargetedEyeMove()) return;
   for (const slotName of ACCESSORY_SLOT_NAMES) {
     const slot = getAccessorySlot(slotName);
     if (slot.followTimer == null) continue;
@@ -3512,6 +3891,10 @@ function recoverFromSystemWake(payload) {
   const lowPowerWasPaused = lowPowerSvgPaused || hasLowPowerPauseStyle(rootBefore);
   const eyeTargetWasCurrentDocument = isEyeTrackingReady();
 
+  // The power source may have changed while the system slept. Read the cached
+  // value without waiting so the policy below starts from it; a stale cache is
+  // corrected by the chargingchange event that follows.
+  recheckPowerSource();
   // Do this even when the local mirror says false: the injected pause style or
   // the embedded SVG timeline can outlive that boolean across a system sleep.
   resumeCurrentSvgForLowPower();

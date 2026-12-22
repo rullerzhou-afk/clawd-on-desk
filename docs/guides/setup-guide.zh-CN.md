@@ -76,6 +76,10 @@ Clawd 可以在 Node 的 SQLite 模块可用时读取 Cursor 标准桌面配置�
 
 **CodeBuddy** — 使用与 Claude Code 兼容的 hooks，配置写入 `~/.codebuddy/settings.json`。需要本机 CodeBuddy 追踪时，先到 **Settings → AI 编程工具** 安装；安装且启用后，Clawd 才会在启动时继续同步 hooks。PermissionRequest 条目使用版本化 marker `clawd-on-desk.permission.v1`；注册和卸载不会碰其他 HTTP hook，包括仅仅叫 `clawd` 的第三方条目。裸跑 `node hooks/codebuddy-install.js` 会保留已有、由该 marker 管理的自定义权限 URL；用 `--permission-url local` 可明确恢复本机 Clawd 地址，用 `--permission-url https://example/permission` 可明确设置自定义 HTTP(S) 地址。
 
+在已审阅的本机 hook runtime 中，CodeBuddy 原生问题支持单选、多选和自定义答案；计划卡支持正文预览、原生批准与修改反馈，IDE 按钮保留原生权限模式文案。普通工具卡可通过现有二次确认开启本会话信任，问题和计划继续等待人工选择。提交后卡片等待 CodeBuddy 确认送达；未知版本、Remote SSH/WSL 的原生交互以及送达不确定的情况回到 CodeBuddy 处理。支持的 runtime 版本、平台实测范围和生命周期细节见 [CodeBuddy 原生交互](codebuddy-native-interactions.md)。
+
+macOS CLI/IDE、Windows CLI/IDE 与 Linux CLI 已完成原生交互实测。已审阅的合约接受仅限 IDE 的精确 runtime 2.185.0、2.190.0，以及仅限 CLI 的 2.191.3；Windows UserCN 新包 5.0.0.45672353 实测 hook runtime 2.188.1，已完成指定的冻结源码回归。本次官方 Linux IDE 缺少已审阅的桥接，Linux 会话跳转也尚未验收；CLI 的通过结果不能证明 IDE 支持。[Linux 验证记录](../investigations/codebuddy-native-linux-evidence.md) 列出了实际发行版本与剩余覆盖。
+
 **Grok Build** — 使用与 Claude Code 兼容的 hooks，写入 `~/.grok/hooks/clawd-on-desk.json`（或 `$GROK_HOME/hooks/clawd-on-desk.json`）。需要本机 Grok 追踪时，先到 **Settings → AI 编程工具** 安装；安装且启用后，Clawd 才会在启动时继续同步 hooks。也可以手动执行 `node hooks/grok-install.js`。集成为**仅状态 + 通知**：Grok 没有阻塞式 `PermissionRequest`，因此 Clawd 不会注册 `/permission`。允许/拒绝始终留在 Grok 终端里。权限询问仍可通过 Notification 让桌宠响铃。
 
 **WorkBuddy** — 使用与 Claude Code 兼容的 hooks，当前 WorkBuddy AI 的配置写入 `~/.workbuddy-ai/settings.json`，旧版使用 `~/.workbuddy/settings.json`。需要本机 WorkBuddy 追踪时，先到 **Settings → AI 编程工具** 安装；安装且启用后，Clawd 才会在启动时继续同步 hooks。也可以手动执行 `node hooks/workbuddy-install.js`。WorkBuddy 是 macOS/Windows 的 Electron 桌面应用，没有独立的 Linux/WSL CLI；状态类动效已在 macOS 上验证可用。集成为**仅状态 + 通知**：桌面版审批始终由 WorkBuddy 原生沙箱与 GUI 确认卡片处理，因此 Clawd 不会注册 `/permission` HTTP hook。权限请求只会以「等待确认」的 Notification 形式（带 `session_id`）传给 Clawd——铃铛/提醒提示可用（已在 Windows 实测），但同意/拒绝的决定始终留在 WorkBuddy 内。
@@ -101,6 +105,10 @@ Clawd 可以在 Node 的 SQLite 模块可用时读取 Cursor 标准桌面配置�
 **opencode** — 使用 `~/.config/opencode/` 下当前生效的 plugin 配置：`config.json` → `opencode.json` → `opencode.jsonc`，后者优先。需要本机 opencode 追踪时，先到 **Settings → AI 编程工具** 安装；安装且启用后，Clawd 才会在启动时继续同步 plugin。也可以手动执行 `node hooks/opencode-install.js`。确认是 opencode 2.x（`@opencode/cli`）宿主时，Clawd 只把入口写进 `plugins` 键，并移除 `plugin` 键里 Clawd 自己留下的条目。v1 宿主继续使用原有的 v1 注册路径，只清理 Clawd 自有的 v2 残留；探测不到版本时不改 v2 键，以免旧版（1.18.15 及之前）因未知键拒绝整个配置。若自动探测找不到已知宿主，确认实际会读取配置的主版本后，可在 Clawd 进程环境中设置 `CLAWD_OPENCODE_HOST=v1` 或 `v2`，再执行安装 / 修复。v2 插件运行在共享后台 service 中；安装或修复后运行 `opencode service restart` 加载新版本，其会话的“跳转终端”会降级。
 
 **MiMo Code** — 使用 `~/.config/mimocode/` 下当前生效的 plugin 配置：`config.json` → `mimocode.json` → 默认 `mimocode.jsonc`，后者优先。需要本机 MiMo Code 追踪时，先到 **Settings → AI 编程工具** 安装；安装且启用后，Clawd 才会在启动时继续同步生效的 plugin entry。也可以手动执行 `npm run install:mimocode-plugin`。MiMo Code 与 opencode 使用同一套 plugin SDK 和 Allow / Always / Deny 权限行为；`task` 创建的子会话不参与可见的多会话动画聚合。
+
+**MiMo Desktop** 与 CLI 共用 **MiMo Code** 开关。先打开一次桌面端，再在 Clawd 中安装 MiMo Code 集成。若已安装并启用，重启 Clawd 即可同步。随后请完全退出并重新打开 MiMo Desktop，Windows 上可从系统托盘退出。无需另外安装 CLI。
+
+桌面端只加载在自己的 `engine-config` 目录注册的插件。Clawd 同时支持国内版（`Xiaomi MiMo`）和国际版（`Xiaomi MiMo AI`）桌面端；Windows 上的文件夹分别是 `%APPDATA%\Xiaomi MiMo\engine-config` 和 `%APPDATA%\Xiaomi MiMo AI\engine-config`。检测到桌面端生成的 `mimocode.json` 后，Clawd 会在同目录的 `mimocode.jsonc` 中单独注册插件，保留桌面端每次启动时重建的工具列表。如果多个配置都在使用，诊断会分别检查每份注册，卸载会清理各处的 Clawd 条目。
 
 **MiniMax Code** — 实验性的 state-only 集成，覆盖 `mcode` CLI 和 MiniMax Code 桌面端。Clawd 将本地插件安装到 `<MINIMAX_DATA_DIR 或 MAVIS_DATA_DIR 或 ~/.minimax>/plugins/clawd-state/`；可在 **Settings → AI 编程工具** 安装 / 卸载，也可手动运行 `npm run install:minimax-hooks` / `npm run uninstall:minimax-hooks`。macOS 和 Windows 桌面端通常会自动发现插件；如果 hook 未运行，可执行 `mcode plugin enable clawd-state@local` 或在应用的插件面板启用。Doctor 只能检查插件文件，不能读取应用内的启用状态。插件上报 10 个状态事件（含 `SessionEnd`），不注册 `PermissionRequest`；MiniMax 的 hook 执行上限为 1–10 秒，人工审批仍由 MiniMax 原生处理。已有非空目录需先验证 `.clawd-managed.json` 所有权；空目录可替换，卸载仅移除经验证属于 Clawd 的目录。若中断后留下 `.clawd-minimax-staging-*` / `.clawd-minimax-removing-*`，请手动删除；`plugins/` 与数据目录必须在同一文件系统。会话标题取首次 prompt 的第一行，并在同一会话中保持不变。
 
@@ -130,7 +138,7 @@ Clawd 可以在 Node 的 SQLite 模块可用时读取 Cursor 标准桌面配置�
 
 - **每次询问**：不自动作出任何决定。
 - **仅提问弹窗**：自动批准显式支持 agent 的工具型请求，但问题与计划审阅仍等待你处理。Claude/Qwen 使用已审阅的 built-in 列表，但并非每个受支持 adapter 都有逐工具 allowlist。
-- **自动放行**：处理 adapter 判定为 automation-eligible 的请求。对 Claude/Qwen，这包括名称非空但尚未识别的请求；缺失名称、不受支持的 decision shape，以及 CodeBuddy 的问题/计划仍回到原生流程。只有愿意交出这组更广的决定时才应开启。应用重启后会降级到 **仅提问弹窗**。
+- **自动放行**：处理 adapter 判定为 automation-eligible 的请求。对 Claude/Qwen，这包括名称非空但尚未识别的请求；缺失名称、不受支持的 decision shape 回到原生流程。受支持的 CodeBuddy 原生问题/计划在 Clawd 中等待人工选择，会话信任和这些模式都不会自动回答。只有愿意交出这组更广的决定时才应开启。应用重启后会降级到 **仅提问弹窗**。
 
 两种自动化模式都会先要求确认。Dashboard 还可以为每个符合条件的 live session 独立选择 **每次询问** 或仅工具模式。新 agent 不会因为声明了权限能力就自动获得自动化资格，但工具名的处理取决于 adapter 和模式。仅状态集成和由 agent 原生接管权限的流程不会被改变。
 

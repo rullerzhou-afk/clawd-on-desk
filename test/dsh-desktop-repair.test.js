@@ -18,6 +18,8 @@ const { __test: dshInstallTest } = require("../hooks/dsh-install");
 const { desktopFound: platformDesktopFound, symlinkDir } = require("./dsh-desktop-fixtures");
 
 const SOURCE_DIR = path.join(__dirname, "..", "hooks", "dsh-clawd-bridge");
+// A version Clawd wrote as an exact "=<version>" marker before families existed.
+const HISTORICAL_EXACT_VERSION = "0.2.0-rc.2";
 const FAMILY = DSH_VERSION_FAMILIES[0];
 const FAMILY_VERSION = FAMILY.minVersion;
 const FAMILY_RANGE = FAMILY.range;
@@ -642,7 +644,7 @@ function writeContractGeneration(harness, version) {
 test("a repair target whose contract is not the current family's is not used", async (t) => {
   const harness = makeHarness(t);
   writeIncompleteProfile(harness, "web");
-  const historical = writeContractGeneration(harness, FAMILY_VERSION);
+  const historical = writeContractGeneration(harness, HISTORICAL_EXACT_VERSION);
   assert.notStrictEqual(historical.contract.supportedDshRange, FAMILY_RANGE);
   writeRecord(harness, "web", recordFor(harness, "web", "remove-pending", {
     targetBundleHash: historical.hash,

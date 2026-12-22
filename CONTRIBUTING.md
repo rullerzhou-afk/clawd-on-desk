@@ -42,7 +42,7 @@ npm run create-theme     # scaffolds a new theme folder
 bash test-demo.sh        # plays the animation states for a quick visual check
 ```
 
-`AGENTS.md` is the operational entry point for this codebase, written for coding agents but just as useful for people: it lists the commands, the architecture docs under `docs/project/`, and the rules for agent integrations.
+`AGENTS.md` is the operational entry point for this codebase, written for coding agents but just as useful for people: it lists the commands, the architecture docs under `docs/project/`, and the rules every agent integration must follow (per-agent details live in `docs/project/agents/`).
 
 ## Translations
 
@@ -72,7 +72,7 @@ Before adding a tool:
 
 - Check `docs/guides/custom-agent-http.md`. If the tool can send HTTP state events, registering it as a custom HTTP agent may be enough and needs no code in this repository.
 - Open an integration issue describing how the tool exposes its state (hooks, logs, a plugin API). Link to the tool's docs.
-- Read `docs/project/agent-runtime-architecture.md` for the module boundaries, and `AGENTS.md` for the install, enable, and uninstall rules every integration must follow. In short: a new install must not touch configuration the user did not ask Clawd to manage, and uninstall must remove only what Clawd added.
+- Read `docs/project/agent-runtime-architecture.md` for the module boundaries, and `AGENTS.md` for the install, enable, and uninstall rules every integration must follow (per-agent details in the docs under `docs/project/agents/`). In short: a new install must not touch configuration the user did not ask Clawd to manage, and uninstall must remove only what Clawd added.
 
 A new integration PR normally includes the adapter, the installer and uninstaller, tests under `test/`, a setup guide under `docs/guides/`, and the tool added to the lists in `AGENTS.md`, the README "Supported Agents" line, and `docs/guides/supported-agents.md`.
 

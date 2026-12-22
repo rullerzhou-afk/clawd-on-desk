@@ -215,12 +215,15 @@ Direct Send 保持原生手动粘贴边界。未知的旧会话和持久化会�
 - 完成偏好只收起 idle、badge=Done 且最新事件为完成的行，取消/失败行不适用。
   同会话 pending permission / 原生问题 / 通知卡始终可见。该规则也会收起已完成的普通侧边聊天，
   但不屏蔽完成动画；单独开启它时，后续真实工作会恢复该行。
+  两个偏好都开时有一个例外：本机、无名的临时会话若只有 UserPromptSubmit 和 Interrupt
+  两条事件，且上一帧已被收起，则在 Interrupt 后最多再收起 2.2 秒，等紧随其后的 SessionEnd；
+  没等到就照常显示。到期由独立定时器决定，不受系统时间调整影响。
 - 活动偏好只收起 thinking/working 行，也可能包含真正运行的普通侧边聊天。
   pending 权限/问题、最新请求或错误/中断提示、完成确认及已识别子代理活动不按此规则收起。
   活动偏好不依赖完成偏好：只开活动偏好时，临时会话工作期间收起，完成后重新显示；
   两者都开时，符合各自门槛的活动行与完成行都收起。清扫及其他强提示不属于活动过滤范围。
 
-HUD 原生几何、renderer、HUD 快捷导航和 HUD 统计统一消费独立 snapshot 字段
+HUD 原生几何、renderer、HUD 快捷导航和会话提醒标记统一消费独立 snapshot 字段
 `hudHiddenByPreference`，不复用 `hiddenFromHud`。活动偏好还复用同一 active-only 判定，
 为宠物状态和 SVG 层级生成只读会话投影；已收起的临时活动不再驱动思考/工作动画，
 也不能仅凭该活动唤醒被动 sleep/Mini 状态。已有子代理/待输入呈现投影须先应用再过滤，
@@ -229,6 +232,10 @@ HUD 原生几何、renderer、HUD 快捷导航和 HUD 统计统一消费独立 s
 额度、审批决定、完成确认、小结或活动时间。开关变化经 controller/effect router 重发 snapshot，
 活动开关还在 mirror 更新后重新选择宠物呈现；pending 卡增删经合并微任务重算。
 关闭相应选项立即恢复仍存活且不被另一个选项收起的行。老 hook 没有 typed 临时标记时维持原显示。
+
+会话提醒标记由默认关闭的 `sessionStatusBadgeEnabled` 独立控制。主进程按 HUD 可见会话和事件跟踪已查看状态，
+只发送等待输入或未查看完成的提醒类型，不向标记窗口发送会话数据。固定或展开 HUD 只覆盖可见行，普通
+Dashboard 打开时清除当前提醒。两者都不代替会话完成确认，也不影响权限请求。
 
 本机 Codex 会话标题：现有 JSONL monitor 每轮为已观察到生命周期的会话合并读取一次
 `session_index.jsonl`（沿用 512 KiB tail 上限）。新标题/改名以 `session_index:title`
@@ -382,7 +389,18 @@ CodeBuddy 状态同步（Claude Code 兼容 hook，command）：
     → hooks/codebuddy-hook.js（PascalCase 事件 → agents/codebuddy.js 映射 → HTTP POST）
     → 同上状态机（agent_id: codebuddy）
   Hook 注册到 ~/.codebuddy/settings.json，格式与 Claude Code 完全兼容。
-  command hook 对所有事件都输出 `{}`，不做工具或权限决定；阻塞式审批只走 PermissionRequest HTTP hook。
+  command hook 对所有事件都输出 `{}`，只上报状态和启动有界原生 worker；普通阻塞式审批沿用 PermissionRequest HTTP hook。
+  HTTP body 可能缺 agent_id，managed local hook 通过 X-Clawd-Agent-Id: codebuddy 路由，foreign/custom URL 不被接管。
+  原生问题/计划/IDE 工具走独立本机 /codebuddy/interaction，复用 permission owner 与 canonical Dashboard session。
+  CLI 使用 exact transcript/generation + live SID + 短 ACP resolveInterruption；IDE 使用 private socket、核实共同 App 祖先与 exact conversation subscription。
+  worker 在 Windows/macOS/Linux 均 detached，允许 command hook 完成后继续等待；worker 本身保留有界 deadline 与精确 native/session/PID 清理。
+  IDE SessionStart 的 fresh PID 链可启动 worker；UserPromptSubmit 仍只读 cache。同 client/SID/transcript/generation 在实际 runtime owner 的 PID/start/port namespace 内只保留一个 claim；role handoff 与 ready ACK 防止 Start/prompt 双启动。死/损坏/半发布或孤立 ready 的同回合 claim 不自动回收重试。
+  request-bound commit check、native receipt 与专用 lifecycle fence 防止旧 turn 或 generic sweep 撤掉等待送达卡片。
+  普通工具的 session trust 复用现有两步确认/coordinator；问题/计划不自动回答，身份/进程/会话/gate 变化撤权。
+  协议、版本/平台支持、反馈顺序和真实验收见 docs/guides/codebuddy-native-interactions.md。
+  精确同 SID/client/transcript/generation/活 PID 的重复 IDE SessionStart 保留卡片、receipt 和退役历史；新回合/身份变化/SessionEnd 撤权。
+  macOS CLI/IDE、Windows CLI/IDE 与 Linux CLI 已有真实原生交互验收；仅 IDE client 的 2.185.0、2.190.0 和仅 CLI 的 2.191.3 按精确版本支持，新 Windows UserCN 包实测 hook 2.188.1 属原已审阅族，冻结源码的答题/反馈/信任与 App 退出回归通过。
+  Linux 官方旧 IDE 缺 reviewed conversation bridge，私有 auth/导航未验收；不能把 CLI 或 protocol 测试扩写成该 IDE 支持。
   Windows 点击时从深层 agent-harness.exe 路径向上定位安装目录；harness 退出而 sourcePid 仍活时，
   会话按普通会话超时退场，不立即删除。
 
@@ -600,9 +618,11 @@ opencode 托管 generation 注册（#1026）：
   modified/corrupt/unknown/owner-conflict needs-review 无 Fix，masked ambiguous 作为 supplementary warning
   只影响 modal attention，不改变 aggregate。
 
+MiMo Code CLI 与 Xiaomi MiMo Desktop 共用 `mimocode` 安装和启用状态。Desktop 有国内版（`Xiaomi MiMo`）和国际版（`Xiaomi MiMo AI`）两个独立数据目录，可同时安装。Desktop 的 Node 引擎按插件注册来源过滤，只保留 `MIMOCODE_CONFIG_DIR`（`Xiaomi MiMo/engine-config` 或 `Xiaomi MiMo AI/engine-config`）内的注册。Desktop 启动时重建 `mimocode.json`，再合并 `mimocode.jsonc` 的插件来源。安装器、Doctor 和清理流程将每个已初始化的桌面版作为独立目标，禁止对桌面端套用 CLI 的多文件候选和清理规则。国内版在 Windows 26.1209 上验证过；国际版在 macOS 26.1120 和 26.1218 上验证过登记和加载，状态事件在 26.1120 上验证过，工具调用和权限气泡未验证。其他组合仅按相同目录结构探测。
+
 MiMo Code 状态同步（in-process plugin，~0ms 延迟）：
   MiMo Code 触发事件（session.created / session.status / message.part.updated 等）
-    → hooks/mimocode-plugin/index.mjs（插件跑在 mimo.exe 进程内，共享 @mimo-ai/plugin SDK）
+    → hooks/mimocode-plugin/index.mjs（插件跑在 CLI 的 Bun 进程或桌面端的 Node 引擎内，共享 @mimo-ai/plugin SDK）
     → translateEvent 映射（与 opencode 同源的事件名 → PascalCase Clawd event 名）
     → session.created 的 event.properties.info.parentID 会被记录为 child → parent 映射，child 状态上报带 headless: true
     → fire-and-forget HTTP POST 127.0.0.1:23333/state
@@ -846,6 +866,10 @@ Codex、Cursor Agent、Kiro CLI、CodeBuddy 和 Reasonix 的本地 Windows hook 
 
 CodeBuddy direct HTTP `PermissionRequest` 不经过 Clawd command hook，因此没有可信 hook PID。B1a 当前只覆盖其 command state；permission-first 仍需真实协议/session identity 证据，不得伪造或从别的 session 猜测 PID。
 
+本机 CodeBuddy IDE 的受支持 Start/Prompt 可对同次 state 请求显式申请有界 `X-Clawd-CodeBuddy-Native-Handoff` 响应。仅已通过 b1a-authoritative assessment、成功 FFI 解析、实际 canonical update 接受且精确会话/回合/transcript/client/PID 与当前 gates 一致时返回；不反射 body PID。header 绑定一次随机 nonce、hook PID、server 自身 runtime owner/端口/instance。shared transport 只在 opt-in、200 和正确 server marker 时透传第三个 callback 值，旧调用保持原快路径；hook 重新核 runtime/tuple/liveness 后仅给 worker，不写回 canonical/cache。
+
+FFI 祖先链不含 hook PID，handoff 只在响应链 prepend 当前 hook，canonical 保持原链。已有 FILETIME 创建时间用 BigInt 加 .NET epoch 偏移转换；claims 在既有一次批查询核 hook/agent/source 出生并 pin 原 runtime，activate/runtime guard 保留此可选 authority。legacy/shadow、CLI、其它 event、Remote SSH/WSL、坏包或拒绝状态不获取此路径。prompt 在 hook 中仍零新快照，server 复用原单次 FFI，不新增服务或全机扫描。
+
 ## Multi-Agent Registry
 
 每个 agent 定义为一个配置模块，导出事件映射、进程名、能力声明（`capabilities` 含 `httpHook` / `permissionApproval` / `mobilePermissionObservation` / `sessionEnd` / `subagent`）：
@@ -926,7 +950,7 @@ Claude Code 用 `CLAUDE_CONFIG_DIR` 选择配置目录（settings、会话、登
 
 ## Permission Bubble
 
-- Claude Code / CodeBuddy 的 PermissionRequest 用 HTTP hook（阻塞式），其他事件用 command hook（非阻塞式）
+- Claude Code / CodeBuddy 的普通 PermissionRequest 用 HTTP hook（阻塞式），其他事件用 command hook；CodeBuddy 原生交互另走本机 /codebuddy/interaction + bounded worker，不在 command stdout 返回决定
 - `agents/registry.js` 的 capability 声明是 agent 是否进入权限、interactive bubble、subagent 等路径的权威来源；文档里的 agent 名单只是说明，不可替代 capability gate。automation 的 agent/family eligibility 另有显式白名单，故意不能从 `permissionApproval` 自动推导；工具 eligibility 是 mode/adapter-specific，不是单一逐工具 allowlist
 - 动态 custom HTTP Agent v1 是 state-only：`/permission` 恒不返回 Allow/Deny，也不创建权限 bubble
 - WorkBuddy 不进入 `/permission`：权限请求只以 Notification 驱动提醒，Allow / Deny 决策留在 WorkBuddy 原生 GUI
@@ -976,7 +1000,7 @@ opencode、MiMo Code、OpenClaw、Hermes 和 DeepSeek Harness 是 plugin 形式�
 - Hermes plugin 使用同步 POST，避免短命 `hermes -z` 进程退出前丢事件；Clawd 未启动时有短 cooldown，避免反复扫端口
 - Hermes 的 `agent_pid` 当前是 plugin worker 进程 PID；`source_pid` 来自异步进程树解析，给终端聚焦使用
 - Hermes config.yaml 是用户 YAML，不做 line-oriented 编辑；安装只复制托管 plugin 文件并调用 `hermes plugins enable clawd-on-desk`
-- DeepSeek Harness 首发在 web profile 与桌面版（macOS / Windows；Linux 只支持 web）两个承载方上集成，并按小版本族（major.minor）放行：维护一张唯一写出具体版本/npm artifact/integrity 的已验证 artifact 清单（`0.2.0-rc.2` 优先，已做静态接口核对，并在 2026-10-04 用 Clawd 安装器装出的 generation 上完成 macOS 源码运行版真机验证：启动同步换代、会话状态、HUD 标题/上下文、Allow/Deny 与消息上的失败标记，其 `tool/result` 把失败标记放在 `message.isError` 而非内容项，bridge 新旧两种都认；`0.1.5-rc.3`、`0.1.5-rc.1`、`0.1.1-rc.2` 与 `0.1.0-rc.6` 保留，rc.3 已于 2026-09-27 在 macOS 源码运行版 Clawd + 真实 `dsh web` 与真实模型上验证启动同步安装、会话状态、HUD 标题/上下文与 Allow/Deny），以及一张族表（`0.2` 下限 `0.2.0-rc.2`、`0.1` 下限 `0.1.0-rc.6`）。host 版本经严格解析（拒绝前导零、空预发布标识与 build 元数据）通过、major.minor 命中族且不低于下限即放行；同族 host 共用一个 generation，新增小版本必须重新验证并加族。旧精确 `=<version>` marker 按原 range 核对哈希，新 generation 写族 range；Install/Repair 按 host 所在的族选择目标，Uninstall 与手动 npx 命令在 marker 版本已列入清单时钉它自己的 artifact，否则钉同族最高的已验证 artifact。未命中任何族或低于下限的版本一律禁止 mutation。安装器按 canonical `DSH_HOME` 哈希命名空间把 bridge 复制成 immutable hash generation，再用官方 `dsh plugin --profile web|desktop add/remove` mutation（桌面版走 app 自带启动器，永不用 npx 或 manual reference）；dependency、bundle row、installation-first/profile-second resolution 与 Clawd marker 必须同时验证，foreign 同名 package 永不覆盖或删除；不同 DSH_HOME 不共享可删除 generation、mutation lock 或 inspection latch。一次排队操作先 web 后 desktop、一边失败不影响另一边；安装只要一边核实健康即成功（另一边变 warning + 常驻提示），卸载要所有 Clawd 注册都确认没了才成功；启动同步会把插件加进已初始化的桌面版 profile，被 DSH 关掉的插件只报 `plugin-disabled-in-dsh`、显式修复走 per-profile 的两步 remove+add（`repair-operation-<profile>.json`，中断后续做）；`generations/` 两边共享，任一边有未处理状态（检查记录、清理残留、坏修复记录或 manual reference、读不了的 profile、符号链接 profile 目录）时清理暂停但不挡安装，卸载残留进 warnings；检查记录按 profile（web `inspection-required.json`、桌面版 `inspection-required-desktop.json`）
+- DeepSeek Harness 首发在 web profile 与桌面版（macOS / Windows；Linux 只支持 web）两个承载方上集成，并按小版本族（major.minor）放行：维护一张唯一写出具体版本/npm artifact/integrity 的已验证 artifact 清单（`0.3.0-rc.2` 优先（integrity `sha512-BJ0uIr5IzKTt3ngON6wwzl1SNTTmU4PMFmPO3lpaxOGgfk7Mrk765Xie+Wptmm7lK9wWVs004+iVaTmuPkAM/A==`，2026-12-15 对照 DSH 仓库 `dsh-v0.2.0-rc.2` 与 `dsh-v0.3.0-rc.2` 两个标签的源码做了静态接口核对并经独立复核，bridge 用到的公开接口都在、bridge 不用改；同日在 macOS 源码运行版 Clawd + DSH 桌面版 0.3.0-rc.2 上真机验证了启动同步换代、会话状态、HUD 标题/上下文、Allow/Deny 与点击切回对话，0.3 web 未验证；该 artifact 的 `engines.node` 要求 `^24.22.3 || >=26.13.1`），`0.2.0-rc.2` 保留，已做静态接口核对，并在 2026-10-04 用 Clawd 安装器装出的 generation 上完成 macOS 源码运行版真机验证：启动同步换代、会话状态、HUD 标题/上下文、Allow/Deny 与消息上的失败标记，其 `tool/result` 把失败标记放在 `message.isError` 而非内容项，bridge 新旧两种都认；`0.1.5-rc.3`、`0.1.5-rc.1`、`0.1.1-rc.2` 与 `0.1.0-rc.6` 保留，rc.3 已于 2026-09-27 在 macOS 源码运行版 Clawd + 真实 `dsh web` 与真实模型上验证启动同步安装、会话状态、HUD 标题/上下文与 Allow/Deny），以及一张族表（`0.3` 下限 `0.3.0-rc.2`、`0.2` 下限 `0.2.0-rc.2`、`0.1` 下限 `0.1.0-rc.6`）。host 版本经严格解析（拒绝前导零、空预发布标识与 build 元数据）通过、major.minor 命中族且不低于下限即放行；同族 host 共用一个 generation，新增小版本必须重新验证并加族。旧精确 `=<version>` marker 按原 range 核对哈希，新 generation 写族 range；Install/Repair 按 host 所在的族选择目标，Uninstall 与手动 npx 命令在 marker 版本已列入清单时钉它自己的 artifact，否则钉同族最高的已验证 artifact。未命中任何族或低于下限的版本一律禁止 mutation。安装器按 canonical `DSH_HOME` 哈希命名空间把 bridge 复制成 immutable hash generation，再用官方 `dsh plugin --profile web|desktop add/remove` mutation（桌面版走 app 自带启动器，永不用 npx 或 manual reference）；dependency、bundle row、installation-first/profile-second resolution 与 Clawd marker 必须同时验证，foreign 同名 package 永不覆盖或删除；不同 DSH_HOME 不共享可删除 generation、mutation lock 或 inspection latch。一次排队操作先 web 后 desktop、一边失败不影响另一边；安装只要一边核实健康即成功（另一边变 warning + 常驻提示），卸载要所有 Clawd 注册都确认没了才成功；启动同步会把插件加进已初始化的桌面版 profile，被 DSH 关掉的插件只报 `plugin-disabled-in-dsh`、显式修复走 per-profile 的两步 remove+add（`repair-operation-<profile>.json`，中断后续做）；`generations/` 两边共享，任一边有未处理状态（检查记录、清理残留、坏修复记录或 manual reference、读不了的 profile、符号链接 profile 目录）时清理暂停但不挡安装，卸载残留进 warnings；检查记录按 profile（web `inspection-required.json`、桌面版 `inspection-required-desktop.json`）
 - DSH mutation lock 只在 owner/schema/token/PID/timestamp/owner-recorded operation timeout 全合法、年龄超过该 owner timeout 的两倍、且 PID probe 明确返回 `ESRCH` 时通过 sibling atomic rename 接管；live PID、`EPERM`、unknown、corrupt/foreign owner 均 fail closed，错误必须暴露精确 lock path。owner write/release 只允许隔离并删除 exact owner file 与空 lock dir，禁止 recursive canonical cleanup。无全局 CLI 的手动 npx generation 通过同 namespace 的 owned reference 持久保活，直到验证或显式卸载；命令显式 pin shell-quoted canonical `DSH_HOME`，malformed/foreign/concurrent anchor 一律保留 generation 并要求人工检查
 - DSH state listener 是 fire-and-forget FIFO；approval listener 是唯一例外，必须阻塞等待决定或 `next()`。`session/created` observer 顶层 non-throwing，避免同步异常 veto DSH session 创建
 - DSH projection storage 不是稳定协议：首发不读取 workspace/projcache，也不运行 fallback monitor
@@ -1028,6 +1052,7 @@ opencode、MiMo Code、OpenClaw、Hermes 和 DeepSeek Harness 是 plugin 形式�
 - Windows shared resolver 改为从 `startPid` 出发的有界原生 Win32/NT 祖先链遍历（`OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `NtQueryInformationProcess(ProcessBasicInformation=0 / ProcessCommandLineInformation=60)` + `QueryFullProcessImageNameW` + `GetProcessTimes`，默认深度 8），不再经 WMI `Get-CimInstance Win32_Process` 全机扫描；前台根窗口 owner（`fgPid`）单独查一次进程名并放在 `foreground.processName`（绝不写回 `processes`，防止重接被拒父边）。父边校验使用全精度 100ns 创建时间并拒绝环路，仅输出给 `session-recovery-lease.js` 的 `StartIdentity` 截断到微秒；class 60 读取失败时降级为空串（会导致 `node.exe` 的 `agentCmdlineCheck` 无法匹配或 `claude -p` 判不出 headless，但保留 `Name` / `ParentProcessId` / `StartIdentity`）。noarg、CLI、其他 adapter 的 PID walk / shape / gates 不变。
 - Codex adapter 的 Windows 全量进程快照对普通事件使用共享 resolver 已有的 `windowsSnapshotTimeoutMs:5000`（上限 5 秒），`Interrupt` 保持 3000ms 以遵守其 upstream 3 秒外层 timeout；其他调用者的默认值仍为 3 秒。timeout 后保持无进程元数据，不重试、不伪造 PID。Windows `UserPromptSubmit` / `SessionEnd` 仍只读 cache，不增加快照。生命周期 source 误判和 fresh query 超时是独立故障：正确识别 `fork` 不能修复一次超时的预热，有界 timeout 也不保证查询必能完成。真实 HUD 首轮聚焦仍需 native hook 和 GUI 验证。
 - Windows shared resolver 的跨进程快照失败退避（#1432）按超时预算档位（`3000` / `5000` ms，落盘为 `clawd-win-snapshot-backoff-<timeoutMs>.json`，默认 TTL 5s、只读不续期、从失败完成时起算）在 `event` fresh miss 上抑制连续重查，返回 `skipReason: "snapshot-backoff"`、`attempted: false` 与空 PID/HWND。正缓存（v2 命中与 v1→v2 promotion）永远优先，`start` 仍允许重试。`prompt` / `end` / 无参 `resolve()` 与非 Windows 不触碰退避。仅在真正尝试且 `snapshot-failed` 时写入，`clawd-offline` / `clawd-remote` / `snapshot-self-not-found` 与 v2 写盘失败均不写入。写入和清除使用同档锁，抢锁有 200 ms 的单调时钟重试预算。仍有效的失败记录只有在采集完成时间早于本次成功时才清除，同一毫秒和更新的失败记录继续生效。
+- Windows 的 Pi、OMP、OpenCode v1 / MiMo 和 Hermes 插件从宿主 PID 做有界原生祖先链查询。插件独立部署，各自携带同一份 PowerShell 脚本，由 `test/plugin-win-ancestry-walk.test.js` 校验生成字节。Pi / OMP 在需要构建 payload 时查询，完整链从查询结束起 10 分钟后可复查，不完整或失败时从 30 秒起逐次翻倍、封顶 10 分钟。查询失败沿用上次读到的链，cwd 与 tmux 等元数据仍按 2 秒 TTL 刷新。Hermes 在后台最多尝试 3 次，两次重试分别等待 5 秒、15 秒，每次尝试结束即发布当前元数据，已移除按 PID 回退。Windows 上 Hermes 仍按进程名识别编辑器，依赖安装路径的识别需要可读的命令行包含该路径。
 - macOS / Linux 的 shared resolver 在读取 `preferAgentPid` 之前走 `!isWin` early return；每个 lifecycle 仍沿用 terminal-first 的内存快照，不访问 Windows v2 disk cache。已有显式 Desktop originator 的 hook 回包可继续选 `agentPid` 作为 outgoing `source_pid`，这不等于 POSIX resolver/cache anchor 被提升。
 - Desktop provenance 会保留不同 SID 的独立 HUD 会话，不能据 app-server PID 将它们合并。两个固定 ambient prompt 若变化，未识别工作线程可能各自留下一个按 SID 更新的可见会话；这比已识别 ambient 的隐藏保证弱。未知会话仅受现有全局 20-session capacity eviction 与普通 stale/SessionEnd 规则约束；已识别 ambient suppression set 的 200 项边界不控制这些未知会话。可回复的本地 Codex completion mapping 仍可能令 SessionEnd 成为 no-op，不能承诺每行必在 SessionEnd 消失。
 - 普通无 transcript 的 Desktop sidechat 不具备自动 queue 投递资格：main 只从权威 rollout transcript 推导该会话的 `codexHome`，缺失时保持 null；选择 Desktop queue adapter 仍须经过真实 `canDeliver` admission，环境中的 Codex home 不补为会话存储来源。被拒绝的 Direct Send 仅复制供手动粘贴，不执行 `codex queue` 或注入 Enter。此边界不判断临时线程被外部提供有效存储来源后的 CLI 能力，也不把 OS 接受 thread URL 等同于实际选择了正确侧边聊天。
@@ -1079,9 +1104,27 @@ Remote SSH 有两条明确分开的 transport 路径：
 - ready 提示按下载记录与呈现代次隔离，旧 Promise 不能隐藏后来的进度/错误气泡或将新状态改回 idle；只有用户明确选择安装才调用 `quitAndInstall`。下载中、ready 或安装中，后台发现及迟到结果不能覆盖当前阶段。`quitAndInstall` 同步抛错时保留同进程的下载记录，可用同一暂存包重试；`electron-updater` 报 error（包括 macOS 上 Squirrel 在 `update-downloaded` 之后暂存失败）时一律清掉记录，重试重新走检查和下载：同一版本的缓存还在时 `electron-updater` 直接复用、不重新下载，否则正常重下；之后 Squirrel 重新开始暂存。这不是跨重启安装器缓存。
 - 旧版 DMG 没有 ZIP 更新载荷，不能自举到首个支持应用内更新的桥接版；现有用户仍需手动安装桥接版一次。单元/metadata/包结构验证不等于同一 Developer ID 的 A→B 真机升级证据
 - 托盘菜单里的 “Check for Updates” 可以手动触发
+- 打包更新点下载后先显示“准备中”，收到 electron-updater 的 `download-progress` 后，在气泡、菜单、About 显示同一个整数百分比。被采纳的进度至少间隔约 1 秒（900 ms，100% 例外）；缓存命中时没有进度；整包下载的响应没有 `content-length` 时也整个下载都没有进度，这些情况直接从“准备中”变成“更新就绪”。百分比只在 `downloading` 状态内生效，迟到事件不覆盖 ready/error。气泡进度原地刷新，不重置自动关闭计时，也不重新打开已关闭的气泡；菜单是新打开时读当前进度。git 模式不显示进度
 
 ## i18n
 
 - 支持 en / zh / zh-TW / ko / ja / pt-BR / es
 - 文案集中在 `src/i18n.js`
 - 语言偏好持久化到 `clawd-prefs.json`，启动时通过 `hydrate()` 灌入 controller
+
+## General Constraints And Gotchas Moved From AGENTS.md
+
+以下通用条目原在根 `AGENTS.md`，因篇幅较大挪到这里，内容逐字保留。
+
+### Constraints
+
+- `agentCmdlineCheck` 只对进程名在 `agentCmdlineNames` 里的祖先进程运行，默认是 `DEFAULT_AGENT_CMDLINE_NAMES`：`node` / `node.exe`，加上 Linux 上没设过 `process.title` 的 Node 在 `ps -o comm=` 里的名字——Node 23.8–25.4（含全部 24.x）把主线程命名为 `MainThread`、≥ 25.5 为 `node-MainThread`，Linux 报的进程名就是主线程名。传入 `agentCmdlineNames` 会整体替换默认值：只想加名字的 adapter 必须在选项里直接写成 `agentCmdlineNames: new Set([..., ...DEFAULT_AGENT_CMDLINE_NAMES])`（如 ZCode；可以跨行，方括号里只能有普通字符串字面量和 `...DEFAULT_AGENT_CMDLINE_NAMES` 本身，不能有注释或其他表达式；简写属性、先存进变量，或任何不是这个形状的提及（包括注释里的）都会被判不合格，因为文本检查无法核对），只有刻意只探测非 Node 宿主的（WorkBuddy 的 `electron`）例外，`test/shared-process.test.js` 会扫描 `hooks/*.js` 检查
+- 官方可下载主题（`official-theme-*`）是受管分发层，不是 built-in、也不提升信任：catalog 是固定远端小目录（renderer 只能传 themeId），下载走 Electron main `net.request` 的 manual redirect + 精确 CDN host allowlist + 固定 bytes/SHA-256（未支持 host 返回稳定 `DOWNLOAD_HOST_UNSUPPORTED`，不允许 catalog 扩展 allowlist），ZIP 只在 manager 专属 staging 内流式解压并以 marker-before-rename 同卷提交，最终以 `isBuiltin=false` 加载（`trustedRuntime` 无效）。`setThemeSelection` / `removeTheme` / `officialTheme.commitInstall` / `officialTheme.uninstall` / `theme` update 共用 `lockKey="theme"`；卸载 active 主题必须等 `waitForThemeReloadSettled()`。主仓库附带一份目录快照 `src/official-theme-catalog-snapshot.json`：网络拉取失败时列表先用上一次成功加载的目录（内存 LKG 或磁盘缓存；磁盘缓存存的是发布格式的目录，读回时重新校验），都没有才用快照；第一次拉取有结果之前（`uninitialized`）不用快照；快照**不作安装依据**，安装仍只认经校验的网络/磁盘目录。快照只作列表回落（仍显示 `offline` 和重试），不含素材与预览图，不写磁盘缓存，且参与版本不能回退的比较；发布前用 `npm run update:official-theme-snapshot` 刷新。不要把 Hash Sage / Whale-chan 的动画素材（APNG / WebP），或把它们写成内置主题的文案带回主仓库
+- Dashboard 数字快选是**完整 Dashboard 同一页面的临时键盘模式，仅 macOS/Windows**；Linux 明确 NOT SUPPORTED（不是待验证）。平台 gate 的唯一真相是 `shortcut-actions.js` 的 `supportedPlatforms` + `isShortcutActionSupported()`，Settings 展示、globalShortcut 注册/录制、设置命令和冲突占用都必须服从它；遗留的不支持绑定只忽略执行，不删用户 prefs、不占其他快捷键。darwin/win32 的 Dashboard 页面活在 `WebContentsView` 里，`BrowserWindow.fromWebContents()` 对它返回 null、BaseWindow 不触发 `ready-to-show`；页面 WC 一律从 owner 取。禁止用 `hide()`+`showInactive()` 归还已显示的普通宿主（实测会遮挡来源窗口），只能 opacity/input parking 并幂等恢复捕获值。详见 `docs/project/theme-state-ui.md`
+
+### High-Risk Gotchas
+
+- 会议模式（#1382，`src/meeting-mode.js`）不是新的隐藏层：它按时长（30/60/120 分钟）同时打开手动 petHidden 和 DND，记住进入前两者的状态，结束时只撤销自己打开的那一半。用户手动显示桌宠（快捷键 / 菜单 / Dock 点击 / 再次启动 / 移到主显示器）或唤醒会先结束会议模式；会议中退出迷你模式保留 DND，到点恢复不清全屏自动隐藏；计时器睡眠期间可能不走，`powerMonitor` resume / unlock-screen 时重查结束时间；不持久化。不要改用 `setContentProtection`：macOS 15 起 ScreenCaptureKit 截屏忽略它（electron/electron#48258）
+- Session HUD 默认显示所有非 headless、非 sleeping 的 live session，包括 badge=Done 的 idle session；不要按 `state !== "idle"` 过滤。两个独立、默认关闭的显示偏好为 `sessionHudHideCompletedCodexEphemeral` 与 `sessionHudHideActiveCodexEphemeral`：用 snapshot 字段 `hudHiddenByPreference` 分别收起明确的本机 Codex 临时完成行，或 thinking/working 行，均可能包含普通侧边聊天。活动偏好还通过只读投影排除该活动对宠物状态/SVG 的驱动；保留已识别子代理、pending 权限/原生问题、错误和完成确认提示。完成偏好不屏蔽完成动画；仅开活动偏好时，完成行会重新显示。两者都不是后台来源识别，不删除 canonical 会话、不结束任务、不改变 Dashboard、系统 keep-awake、审批或小结；见运行时架构。
+- 会话提醒标记由默认关闭的 `sessionStatusBadgeEnabled` 单独控制。只提示等待输入或未查看的完成事件，不显示计数。HUD 只消除实际显示的行，普通 Dashboard 可消除全部当前提醒。查看提醒不执行审批或完成确认，不清除 HUD 铃铛。
+- 外部审查命令（#995，`permissionReviewCommand`，默认空数组 = 关闭）只能是 argv 数组、不经 shell，只在自动化即将自行 allow 的普通工具请求上运行；stdin 是 `{tool, toolInput, agent, sessionId, cwd}`，退出码 0 表示不反对，其余（含超时、找不到/不可执行、并发超限、payload 超限、设置读取失败）一律降级到人工卡片。它本质是 downgrade-only：不得升级 ask/deny、不得改写输入或授予 session trust；问题/计划审查不运行，`destructiveActionReminder` 已 hold 的请求也不运行。判定必须在路由接受请求时用 `src/permission-review.js` 一次性冻结成 `permissionReview`（异步 `spawn`，绝不 `execFileSync`），因为 `showPermissionBubble`/`canAutoResolvePendingPermission`/`sweep`/remote-only 都是同步调用；没有冻结戳的条目按“未审查”hold。进程有并发上限、超时与退出清理（`stopActivePermissionReviews`），输出与 stdin 都有界。该设置是 commandOnly，首个版本只允许手改 prefs，见 `docs/guides/permission-external-review.md`。
