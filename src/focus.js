@@ -8,7 +8,7 @@ const crypto = require("crypto");
 const path = require("path");
 const { execFile, spawn } = require("child_process");
 const { quotePowerShellSingleArg } = require("../hooks/json-utils");
-const { isKdeWaylandSession, normalizeCmuxTerminalId, extractCmuxTuiAppBundlePath } = require("./session-focus");
+const { isKdeWaylandSession } = require("./session-focus");
 const { createKwinScripting, parseGdbusInteger, parseGdbusString } = require("./kwin-scripting");
 
 const isMac = process.platform === "darwin";
@@ -744,6 +744,14 @@ function normalizeHerdrSocket(value) {
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > 4096 || !trimmed.startsWith("/")) return null;
   return /[\0\r\n]/.test(trimmed) ? null : trimmed;
+}
+
+// "term_<32 lowercase hex>" from $CMUX_TUI_TERMINAL_ID (#1506). It becomes a
+// CLI argument, so the shape is pinned to exactly what cmux emits.
+function normalizeCmuxTerminalId(value) {
+  if (typeof value !== "string") return null;
+  const terminalId = value.trim();
+  return /^term_[0-9a-f]{32}$/.test(terminalId) ? terminalId : null;
 }
 
 // Same rules as the herdr socket: an absolute, single-line path.
@@ -1873,7 +1881,7 @@ function scheduleTmuxPaneFocus(pidChain, tmuxSocket, tmuxClient) {
   const tmuxClientTarget = normalizeTmuxClient(tmuxClient);
   const clientArgs = tmuxClientTarget ? ["-c", tmuxClientTarget] : [];
 
-  const pidsArg = candidates.slice(0, 32).join(",");
+  const pidsArg = candidates.slice(0, 8).join(",");
   execFile("ps", ["-o", "pid=,comm=", "-p", pidsArg], { encoding: "utf8", timeout: 500 }, (err, stdout) => {
     if (err || !stdout) return;
     const tmuxPids = new Set();
@@ -1910,10 +1918,8 @@ function scheduleTmuxPaneFocus(pidChain, tmuxSocket, tmuxClient) {
           const paneId = parts[2];
           const session = parts.slice(3).join(" ");
           setTimeout(() => {
-            execFile(tmuxBin, [...socketArgs, "switch-client", ...clientArgs, "-t", session], { timeout: 500 }, (switchError) => {
-              if (switchError) return;
-              execFile(tmuxBin, [...socketArgs, "select-window", "-t", windowId], { timeout: 500 }, (windowError) => {
-                if (windowError) return;
+            execFile(tmuxBin, [...socketArgs, "switch-client", ...clientArgs, "-t", session], { timeout: 500 }, () => {
+              execFile(tmuxBin, [...socketArgs, "select-window", "-t", windowId], { timeout: 500 }, () => {
                 execFile(tmuxBin, [...socketArgs, "select-pane", "-t", paneId], { timeout: 500 }, () => {});
               });
             });
@@ -2478,6 +2484,15 @@ function extractMacAppBundlePath(commPath) {
   return idx > 0 ? text.slice(0, idx + 4) : null;
 }
 
+const CMUX_TUI_COMM_SUFFIX = "/Contents/Resources/bin/cmux-tui";
+
+function extractCmuxTuiAppBundlePath(commPath) {
+  const text = typeof commPath === "string" ? commPath.trim() : "";
+  if (!text.startsWith("/") || !text.endsWith(CMUX_TUI_COMM_SUFFIX)) return null;
+  const bundlePath = text.slice(0, -CMUX_TUI_COMM_SUFFIX.length);
+  return bundlePath.endsWith(".app") ? bundlePath : null;
+}
+
 function readMacProcessComms(pidCandidates, callback) {
   execFile("ps", ["-o", "pid=,comm=", "-p", pidCandidates.join(",")], { encoding: "utf8", timeout: 1000 }, (_err, stdout) => {
     // ps exits non-zero when any pid in the list is already gone but still
@@ -2807,17 +2822,8 @@ return {
   openCodeBuddyMacApp: bundlePath => require("./process-app-focus").openCodeBuddyMacApp(bundlePath, {
     execFile,
   }),
-  findRunningCodeBuddyMacApp: (options) => require("./process-app-focus").findRunningCodeBuddyMacApp({ ...options, execFile, fs }),
-  findRunningCodeBuddyWindowsApp: (options) => {
-    const processAppFocus = require("./process-app-focus");
-    return processAppFocus.findRunningCodeBuddyWindowsApp({ ...options, execFile, fs,
-      readProcessIds: processAppFocus.getWindowsProcessIdReader(),
-      readImagePath: processAppFocus.getWindowsImagePathReader(), requireNative: true,
-    });
-  },
-  inspectTerminalFocusAvailability: (entries, options) => require("./terminal-focus-availability").inspectTerminalFocusAvailability(entries, {
-    ...options, execFile, platform: process.platform, resolveTmuxBin, buildTmuxSocketArgs,
-  }),
+  findRunningCodeBuddyMacApp: options => require("./process-app-focus").findRunningCodeBuddyMacApp({ ...options, execFile, fs }),
+  findRunningCodeBuddyWindowsApp: options => require("./process-app-focus").findRunningCodeBuddyWindowsApp({ ...options, fs }),
   captureGhosttyTerminalId,
   clearMacFocusCooldownTimer,
   cleanup,

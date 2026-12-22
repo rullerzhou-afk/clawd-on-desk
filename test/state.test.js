@@ -89,7 +89,6 @@ describe("PR #1386 follow-up: CodeBuddy IDE session metadata", () => {
       broadcastSessionSnapshot: snapshot => broadcasts.push(snapshot) }));
     runtime = createSessionFocusRuntime({ getSessions: () => localApi.sessions, osPlatform: "darwin",
       findRunningCodeBuddyApp: async () => app,
-      inspectTerminals: async entries => new Map(entries.map(entry => [entry.id, { canFocus: true }])),
       onChange: () => localApi.emitSessionSnapshot() });
     try {
       localApi.updateSession("cb-remote", "working", "PostToolUse", { agentId: "codebuddy",

@@ -16,7 +16,7 @@ const {
 } = require("../src/session-focus-handoff");
 const { discoverDshDesktopSync } = require("../hooks/dsh-install");
 const { makeSessionKey } = require("../src/session-key");
-const { buildSessionFocusEntry, getSessionFocusTarget, getSessionFocusWtHwnd, mergeSessionFocusEntry } = require("../src/session-focus");
+const { getSessionFocusTarget, getSessionFocusWtHwnd, mergeSessionFocusEntry } = require("../src/session-focus");
 const { buildPermissionFocusEntry } = require("../src/permission").__test;
 
 const DSH_PLIST = [
@@ -270,11 +270,9 @@ describe("session focus handoff", () => {
     const context = {
       sessions: new Map(),
       process: { platform: "darwin" },
-      _sessionFocusRuntime: { getAvailability: () => null },
       shell: { openExternal: async (url) => calls.push(["open", url]) },
       mergeSessionFocusEntry,
       getSessionFocusTarget,
-      getSessionFocusCandidate: require("../src/session-focus").getSessionFocusCandidate,
       focusLog: () => {},
       publishDshFocus,
       focusDshDesktopTarget(request) {
@@ -304,10 +302,7 @@ describe("session focus handoff", () => {
     const focused = [];
     const context = vm.createContext({
       sessions: new Map(), pendingPermissions, process: { platform: "darwin" },
-      _sessionFocusRuntime: { getAvailability: () => ({ canFocus: true }) },
       mergeSessionFocusEntry, getSessionFocusTarget,
-      buildSessionFocusEntry,
-      getSessionFocusCandidate: require("../src/session-focus").getSessionFocusCandidate,
       focusLog: () => {},
       focusTerminalSession: (_entry, id) => { focused.push(id); return true; },
     });
@@ -331,7 +326,6 @@ describe("session focus handoff", () => {
     const calls = [];
     const context = {
       focusTerminalWindow: (request) => { calls.push(request); return true; },
-      _sessionFocusRuntime: { managed: () => false },
       getSessionFocusWtHwnd,
     };
     vm.createContext(context);

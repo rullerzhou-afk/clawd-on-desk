@@ -17,6 +17,27 @@ const {
 const { makeSessionKey } = require("../src/session-key");
 
 describe("session focus helpers", () => {
+  it("keeps a permission's terminal PID and tab ancestry when the live row has neither", () => {
+    const session = { agentId: "claude-code", state: "working", sourcePid: null, pidChain: null };
+    const card = { sourcePid: 101, pidChain: [303, 202, 101] };
+    const entry = mergeSessionFocusEntry(session, card, "pending");
+    assert.strictEqual(entry.sourcePid, card.sourcePid);
+    assert.deepStrictEqual(entry.pidChain, card.pidChain);
+    for (const osPlatform of ["win32", "darwin", "linux"]) {
+      assert.strictEqual(getSessionFocusTarget(entry, { osPlatform, env: {} }).type, "terminal");
+    }
+  });
+
+  it("does not consult IDE availability for ordinary terminals or cmux without a terminal id", () => {
+    const getSessionFocusAvailability = () => assert.fail("unexpected app lookup");
+    for (const osPlatform of ["darwin", "linux", "win32"]) {
+      for (const editor of ["JetBrains", "Zed", "Windsurf", "cmux", null]) {
+        const entry = { id: "opencode", agentId: "opencode", sourcePid: 20, editor, pidChain: [41, 20] };
+        assert.strictEqual(getSessionFocusTarget(entry, { osPlatform, env: {}, getSessionFocusAvailability }).type, "terminal");
+      }
+    }
+  });
+
   it("selects local HUD-visible terminal and Codex Desktop thread sessions", () => {
     const snapshot = {
       sessions: [

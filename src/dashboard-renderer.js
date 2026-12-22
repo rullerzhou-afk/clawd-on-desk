@@ -1507,7 +1507,9 @@ function createCard(session, now) {
 
   const actions = document.createElement("div");
   actions.className = "actions";
-  if (session.canFocus === true) {
+  const hideRemoteFocusButton = session.canFocus !== true
+    && focusUnavailableReasonKey(session) === "sessionFocusUnavailableRemote";
+  if (!hideRemoteFocusButton) {
     const button = document.createElement("button");
     button.type = "button";
     const focusTargetType = session.focusTarget && session.focusTarget.type;
@@ -1520,6 +1522,10 @@ function createCard(session, now) {
       : focusTargetType === "dsh-desktop"
         ? t("dashboardOpenDshDesktop")
         : t("dashboardJumpTerminal");
+    button.disabled = session.canFocus !== true;
+    if (button.disabled) {
+      button.title = focusUnavailableText(session);
+    }
     button.addEventListener("click", async () => {
       window.dashboardAPI.focusSession(session.id);
       // Best-effort ack alongside focus. Most remote-Codex sessions have

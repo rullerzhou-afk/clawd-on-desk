@@ -6,7 +6,7 @@
 // only a verified desktop GUI ancestor of its live app-server, never an
 // arbitrary GUI.
 //
-// CodeBuddy IDE: the session's own process chain must still contain a running
+// Local CodeBuddy IDE: the session's own process chain must still contain a running
 // CodeBuddy app (a macOS bundle or a Windows install directory), and that app's
 // product.json must name CodeBuddy. We never guess a distribution by name or
 // path. The app must be running when the click looks it up; macOS activation is
@@ -238,8 +238,7 @@ async function inspectCodeBuddyApp(appPath, appRoot, pathApi, fsApi) {
   const splitPath = pathApi.join(appRoot, "out", "vs", "code", "electron-main", "main.js");
   // Stat before reading so an update between the two cannot pair a stale
   // protocol with fresh mtimes.
-  const mtimes = await Promise.all([productPath, mainPath, launcherPath, splitPath]
-    .map(async filePath => (await statOrNull(fsApi, filePath))?.mtimeMs ?? null));
+  const productStat = await statOrNull(fsApi, productPath);
   let product;
   try {
     product = JSON.parse(await fsApi.promises.readFile(productPath, "utf8"));
@@ -247,6 +246,9 @@ async function inspectCodeBuddyApp(appPath, appRoot, pathApi, fsApi) {
     return null;
   }
   if (!isCodeBuddyProduct(product)) return null;
+  const mtimes = await Promise.all([mainPath, launcherPath, splitPath]
+    .map(async filePath => (await statOrNull(fsApi, filePath))?.mtimeMs ?? null));
+  mtimes.push(productStat?.mtimeMs ?? null);
 
   const urlProtocol = typeof product.urlProtocol === "string" ? product.urlProtocol.trim() : "";
   const cached = codeBuddyRouteCache.get(appPath);
@@ -506,55 +508,37 @@ function findRunningCodeBuddyMacApp({ execFile, fs: fsApi = fs, signal } = {}) {
       const match = line.match(/^\s*\d+\s+(.+)$/);
       const image = match && match[1];
       const bundle = codeBuddyBundlePathFromImage(image);
-      if (bundle && /codebuddy/i.test(bundle) && image.startsWith(bundle + "/Contents/MacOS/")) bundles.add(bundle);
+      // WorkBuddy Code.app is the renamed IDE. Use product.json for identity,
+      // and only consider direct bundle executables, never nested helpers.
+      if (bundle && posix.dirname(image) === bundle + "/Contents/MacOS") bundles.add(bundle);
     }
     const apps = await Promise.all([...bundles].map(bundle => inspectCodeBuddyBundle(bundle, fsApi)));
     return uniqueCodeBuddyConversationApp(apps);
   });
 }
 
-function findRunningCodeBuddyWindowsApp({ execFile, fs: fsApi = fs, signal,
-  readProcessIds = null, readImagePath = null, requireNative = false } = {}) {
-  const hasNativeReader = typeof readProcessIds === "function" && typeof readImagePath === "function";
-  if (requireNative && !hasNativeReader) return Promise.resolve(null);
-  const script = [
-    "$ErrorActionPreference = 'SilentlyContinue'",
-    "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false",
-    "foreach ($p in Get-Process | Where-Object { $_.ProcessName -like 'CodeBuddy*' }) {",
-    "  if ($p.Path) { [Console]::Out.WriteLine(([string]$p.Id) + [char]9 + $p.Path) }",
-    "}",
-  ].join("\n");
-  const output = hasNativeReader ? Promise.resolve().then(() => {
-    const images = [];
-    let processIds;
-    try { processIds = readProcessIds(); } catch { return ""; }
-    if (!Array.isArray(processIds) || processIds.length > 16384 || signal?.aborted) return "";
-    for (const value of processIds) {
-      const processId = pid(value);
-      if (!processId) continue;
-      let image;
-      try { image = readImagePath(processId); } catch { continue; }
-      if (typeof image === "string" && /^codebuddy.*\.exe$/i.test(win32.basename(image))) images.push(processId + "\t" + image);
-    }
-    return images.join("\n");
-  }) : new Promise(resolve => {
-    try {
-      execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script],
-        { timeout: 3000, windowsHide: true, encoding: "utf8", maxBuffer: 128 * 1024, signal },
-        (error, stdout) => resolve(error ? "" : stdout));
-    } catch { resolve(""); }
-  });
-  return output.then(async stdout => {
-    const directories = new Map();
-    for (const line of String(stdout || "").split(/\r?\n/)) {
-      const match = line.match(/^\s*\d+\t(.+)$/);
-      const directory = codeBuddyWindowsAppDirFromImage(match && match[1]);
-      if (directory) directories.set(directory.toLowerCase(), directory);
-    }
-    const apps = await Promise.all([...directories.values()].map(directory =>
-      inspectCodeBuddyApp(directory, win32.join(directory, "resources", "app"), win32, fsApi)));
-    return uniqueCodeBuddyConversationApp(apps);
-  });
+async function findRunningCodeBuddyWindowsApp({ fs: fsApi = fs, signal,
+  readProcessIds = getWindowsProcessIdReader(), readImagePath = getWindowsImagePathReader() } = {}) {
+  // Poll in-process only. Spawning PowerShell can flash a console on Windows.
+  if (!readProcessIds || !readImagePath || signal?.aborted) return null;
+  let processIds;
+  try { processIds = readProcessIds(); } catch { return null; }
+  if (!Array.isArray(processIds) || processIds.length > 16384) return null;
+  const directories = new Map();
+  for (const value of processIds) {
+    const processId = pid(value);
+    if (!processId) continue;
+    let image;
+    try { image = readImagePath(processId); } catch { continue; }
+    // The IDE and its launcher may report the same image. WorkBuddy.exe is
+    // a separate application, not another name for WorkBuddy Code.exe.
+    if (typeof image !== "string" || !/^(codebuddy.*|workbuddy code)\.exe$/i.test(win32.basename(image))) continue;
+    const directory = codeBuddyWindowsAppDirFromImage(image);
+    if (directory) directories.set(directory.toLowerCase(), directory);
+  }
+  const apps = await Promise.all([...directories.values()].map(directory =>
+    inspectCodeBuddyApp(directory, win32.join(directory, "resources", "app"), win32, fsApi)));
+  return uniqueCodeBuddyConversationApp(apps);
 }
 
 // Activate the verified bundle with one argv value, no shell. A successful

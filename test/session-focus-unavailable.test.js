@@ -28,18 +28,13 @@ test("focusUnavailableReasonKey distinguishes webui, remote, and missing termina
   );
 });
 
-test("a live local window check explains blocked jumps, even for a remote CodeBuddy IDE", () => {
+test("remote CodeBuddy IDE jumps explain local app availability in every language", () => {
   const remote = { sourceType: "ssh", host: "server", agentId: "codebuddy", codebuddyClient: "CodeBuddyIDE" };
-  const local = { sourceType: "local", agentId: "codebuddy", codebuddyClient: "CLI" };
   for (const [entry, reason, expected] of [
     [remote, "codebuddy-ambiguous", "sessionFocusCodeBuddyAmbiguous"],
     [remote, "codebuddy-not-found", "sessionFocusCodeBuddyNotFound"],
     [remote, "unconfirmed", "sessionFocusCheckingWindow"],
     [remote, "query-failed", "sessionFocusWindowCheckFailed"],
-    [local, "unconfirmed", "sessionFocusCheckingWindow"],
-    [local, "query-failed", "sessionFocusWindowCheckFailed"],
-    [local, "not-found", "sessionFocusTerminalNotFound"],
-    [local, "tmux-client-not-found", "sessionFocusTmuxNotAttached"],
   ]) {
     const key = focusUnavailableReasonKey({ ...entry, focusUnavailableReason: "local-frontend-" + reason });
     assert.strictEqual(key, expected);

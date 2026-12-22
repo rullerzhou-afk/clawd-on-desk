@@ -329,7 +329,7 @@ async function loadHud(sessions, openResult = { status: "ok" }) {
   };
 }
 
-test("Dashboard explains unavailable local/remote/webui targets without showing jump actions", async () => {
+test("Dashboard renders local/remote/webui reasons and only local folder action", async () => {
   const { root } = await loadDashboard([
     session("local"),
     session("remote", { sourceType: "ssh", host: "host" }),
@@ -345,9 +345,9 @@ test("Dashboard explains unavailable local/remote/webui targets without showing 
   const cards = byClass(root, "card");
   const jumpButtons = (card) => descendants(card)
     .filter((el) => el.tagName === "BUTTON" && el.textContent === "Jump");
-  assert.deepStrictEqual(jumpButtons(cards[0]), []);
+  assert.deepStrictEqual(jumpButtons(cards[0]).map((button) => button.disabled), [true]);
   assert.deepStrictEqual(jumpButtons(cards[1]), []);
-  assert.deepStrictEqual(jumpButtons(cards[2]), []);
+  assert.deepStrictEqual(jumpButtons(cards[2]).map((button) => button.disabled), [true]);
   assert.strictEqual(byClass(root, "open-folder-button").length, 1);
 });
 

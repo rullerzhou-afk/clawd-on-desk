@@ -17,8 +17,6 @@
       case "local-frontend-codebuddy-not-found": return "sessionFocusCodeBuddyNotFound";
       case "local-frontend-unconfirmed": return "sessionFocusCheckingWindow";
       case "local-frontend-query-failed": return "sessionFocusWindowCheckFailed";
-      case "local-frontend-not-found": return "sessionFocusTerminalNotFound";
-      case "local-frontend-tmux-client-not-found": return "sessionFocusTmuxNotAttached";
     }
     if (session && (
       (session.sourceType && session.sourceType !== "local")
