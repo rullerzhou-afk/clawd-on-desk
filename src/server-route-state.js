@@ -667,6 +667,7 @@ function handleStatePost(req, res, options) {
             agentPid,
             dshCarrier,
             host,
+            rawSessionId: sessionIdentity.rawSessionId,
           });
         }
         res.writeHead(200, { [CLAWD_SERVER_HEADER]: CLAWD_SERVER_ID });

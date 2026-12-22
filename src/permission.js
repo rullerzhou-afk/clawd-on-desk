@@ -789,7 +789,9 @@ function validateAndRemapIndexedElicitationAnswers(toolInput, indexedAnswers) {
 }
 
 function canFocusNativeQuestion(perm) {
-  return !perm.host && !(perm.isCodexUserInputNotify && perm.codexProfileId
+  if (perm.host) return false;
+  if (perm.isDshUserInputNotify) return perm.dshCarrier === "desktop";
+  return !(perm.isCodexUserInputNotify && perm.codexProfileId
     && perm.codexProfileId !== DEFAULT_CODEX_PROFILE_ID);
 }
 
@@ -5942,7 +5944,7 @@ function showClaudeTurnAskBubble({
 // DSH's ask_user_question is answered inside DSH's native provider, so this is
 // a read-only reminder, never a decision channel: the agent is blocked on the
 // user and Clawd surfaces "go answer it" instead of pretending it can answer.
-function showDshUserInputBubble({ sessionId, sourcePid, agentPid, dshCarrier, host } = {}) {
+function showDshUserInputBubble({ sessionId, sourcePid, agentPid, dshCarrier, host, rawSessionId } = {}) {
   if (!sessionId) return false;
   if (shouldSuppressCodexUserInputBubble(ctx)) {
     const policy = getPolicy(ctx, "notification");
@@ -5955,6 +5957,7 @@ function showDshUserInputBubble({ sessionId, sourcePid, agentPid, dshCarrier, ho
   const existing = pendingPermissions.find((entry) =>
     entry && entry.isDshUserInputNotify && entry.sessionId === sessionId);
   if (existing) {
+    if (rawSessionId) existing.rawSessionId = rawSessionId;
     existing.createdAt = Date.now();
     syncPermissionBubbleContent(existing);
     return true;
@@ -5985,6 +5988,7 @@ function showDshUserInputBubble({ sessionId, sourcePid, agentPid, dshCarrier, ho
     cwd: (session && session.cwd) || "",
     host: typeof host === "string" && host ? host : null,
     dshCarrier: dshCarrier || (session && session.dshCarrier) || null,
+    rawSessionId: rawSessionId || (session && session.rawSessionId) || null,
   };
   addPendingPermission(permEntry, "passive-added");
   showPermissionBubble(permEntry);

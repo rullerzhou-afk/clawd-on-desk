@@ -2,6 +2,8 @@
 
 const { describe, it } = require("node:test");
 const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
 
 const createSettingsEffectRouter = require("../src/settings-effect-router");
 const {
@@ -944,6 +946,19 @@ for (const changes of [
     harness.router.dispose();
   });
 }
+
+it("main.js passes clearDshUserInputBubbles to the settings effect router", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
+  function between(startMarker, endMarker) {
+    const start = source.indexOf(startMarker);
+    const end = source.indexOf(endMarker, start + startMarker.length);
+    assert.ok(start >= 0 && end > start, `missing bounded wiring block: ${startMarker}`);
+    return source.slice(start, end);
+  }
+  const block = between("const settingsEffectRouter = createSettingsEffectRouter({", "\n});");
+  assert.match(block, /(?:^|\n)\s*clearDshUserInputBubbles\s*,/,
+    "main.js must pass clearDshUserInputBubbles to createSettingsEffectRouter");
+});
 
 describe("issue #1323: theme appearance routing", () => {
   it("issue #1323: commits route themeAppearance to the appearance sync", () => {

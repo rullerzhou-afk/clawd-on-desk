@@ -822,6 +822,7 @@ function getCompactPreview(data) {
   if (data.isKiroDesktopNotify) {
     return [data.toolInput?.question, bubbleText(data.lang, "kiroReminderReadOnly")].filter(Boolean).join("\n\n");
   }
+  if (data.isDshUserInputNotify) return bubbleText(data.lang, "answerInDsh");
   if (elicitationMode || isNativeQuestionData(data)) {
     const questions = data.toolInput && Array.isArray(data.toolInput.questions)
       ? data.toolInput.questions

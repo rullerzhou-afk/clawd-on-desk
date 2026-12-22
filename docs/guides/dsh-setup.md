@@ -153,7 +153,8 @@ before DSH's own UI receives the question; Clawd shows a read-only reminder
 card for that session ("DeepSeek Harness needs input") so an agent blocked on
 a question in a background window does not go unnoticed. The card closes when
 the question is answered or cancelled, and also when the session reports a
-later lifecycle event; its only action is to bring the DSH session forward.
+later lifecycle event. With the desktop app the card brings the DSH session to
+the front; on `dsh web` it only dismisses the reminder.
 DSH approvals also remain manual when Clawd auto-tools or unattended mode is
 enabled; per-session grants are not offered in this experimental release.
 

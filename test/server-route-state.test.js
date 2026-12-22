@@ -1092,7 +1092,7 @@ describe("server-route-state POST", () => {
 
     assert.strictEqual(asked.statusCode, 200);
     assert.deepStrictEqual(asked.calls.dshInputShown, [
-      { sessionId: sid, sourcePid: null, agentPid: null, dshCarrier: null, host: null },
+      { sessionId: sid, sourcePid: null, agentPid: null, dshCarrier: null, host: null, rawSessionId: "deepseek-harness:ask" },
     ]);
     assert.deepStrictEqual(asked.calls.updateSession, [],
       "a pending question is not a session lifecycle event");

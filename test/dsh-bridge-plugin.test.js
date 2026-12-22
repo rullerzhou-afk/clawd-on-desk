@@ -74,6 +74,7 @@ test("DSH bridge observes a user question without changing the answer", async ()
     { phase: "request" },
     { phase: "resolved" },
   ]);
+  assert.deepStrictEqual(posted.map((entry) => entry.dsh_carrier), ["desktop", "desktop"]);
   assert.strictEqual(posted.some((entry) => JSON.stringify(entry).includes("never copied")), false);
 });
 
@@ -163,6 +164,58 @@ test("DSH bridge reports resolved only after every open question in a session se
     "request",
     "resolved",
   ]);
+});
+
+test("DSH bridge reports resolved for each question asked in turn in the same session", async () => {
+  const { createSessionObservers } = await bridge();
+  const posted = [];
+  const observers = createSessionObservers({
+    enqueue: (entry) => { posted.push(entry); return true; },
+    clear() {},
+  });
+  const request = { agent: { session: { id: "s-again" } } };
+
+  assert.strictEqual(observers.handleUserQuestion(request, () => "first"), "first");
+  await Promise.resolve();
+  assert.strictEqual(observers.handleUserQuestion(request, () => "second"), "second");
+  await Promise.resolve();
+
+  assert.deepStrictEqual(posted.map((entry) => entry.dsh_question), [
+    { phase: "request" },
+    { phase: "resolved" },
+    { phase: "request" },
+    { phase: "resolved" },
+  ]);
+});
+
+test("DSH bridge resolves each session independently when two sessions ask at once", async () => {
+  const { createSessionObservers } = await bridge();
+  const posted = [];
+  const observers = createSessionObservers({
+    enqueue: (entry) => { posted.push(entry); return true; },
+    clear() {},
+  });
+  let settleFirst;
+  let settleSecond;
+  const first = observers.handleUserQuestion(
+    { agent: { session: { id: "s-one" } } },
+    () => new Promise((resolve) => { settleFirst = resolve; }),
+  );
+  const second = observers.handleUserQuestion(
+    { agent: { session: { id: "s-two" } } },
+    () => new Promise((resolve) => { settleSecond = resolve; }),
+  );
+  const resolvedFor = (id) => posted.filter((entry) =>
+    entry.session_id === `deepseek-harness:${id}` && entry.dsh_question.phase === "resolved");
+
+  settleFirst("one");
+  await first;
+  assert.strictEqual(resolvedFor("s-one").length, 1, "the first session resolves immediately");
+  assert.strictEqual(resolvedFor("s-two").length, 0);
+
+  settleSecond("two");
+  await second;
+  assert.strictEqual(resolvedFor("s-two").length, 1);
 });
 
 test("DSH bridge sends no resolved signal after plugin disposal", async () => {

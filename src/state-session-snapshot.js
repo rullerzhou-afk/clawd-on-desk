@@ -498,13 +498,12 @@ function buildSessionSnapshotEntry(id, session, sessionAliases = {}, options = {
   let presentation = (localPresentation || isTerminalWaitSession(session))
     && typeof options.getSessionPresentation === "function"
     ? options.getSessionPresentation(id) : null;
-  if (agentId === "claude-code" && canPresent) {
-    // #1326: a Claude session only takes the pending-attention part (Claude
-    // Desktop's wrap_up question card), so its row shows the same "needs input"
+  if ((agentId === "claude-code" || agentId === "deepseek-harness") && canPresent) {
+    // #1326: a local Claude/DSH session only takes the pending-attention part
+    // (its read-only question card), so its row shows the same "needs input"
     // state as a Codex question. Without a card the snapshot shape is unchanged.
-    // Note that pendingAttention overrides hiddenByExistingReason below, so a
-    // detached Claude row with a card becomes visible again while the
-    // "clean up detached sessions" option is on (same as a Codex question card).
+    // pendingAttention overrides hiddenByExistingReason below, so a detached
+    // row with a card becomes visible again while cleanup detached is on.
     const candidate = options.getSessionPresentation(id);
     if (candidate && candidate.pendingAttention === true) presentation = { pendingAttention: true };
   }

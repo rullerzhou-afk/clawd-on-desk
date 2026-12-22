@@ -1515,8 +1515,8 @@ function getSessionAliases() {
 
 function buildSessionSnapshot() {
   const pendingAttentionIds = getPendingAttentionIds();
-  // HUD rows include the HUD-only Claude card; the pet projection stays on the
-  // Codex/Kiro/Copilot set.
+  // HUD rows also include the HUD-only question cards; the pet projection
+  // stays on the Codex/Kiro/Copilot set.
   const hudPendingAttentionIds = getHudPendingAttentionIds();
   const projected = projectPendingAttention(pendingAttentionIds);
   const waitingForInputBySession = getWaitingForInputBySession();
@@ -4793,13 +4793,17 @@ function getWaitingForInputBySession() {
   return bySession;
 }
 
-// HUD-only view of the same set plus Claude Desktop's wrap_up question card
-// (#1326). The Claude card has no decision channel and must not drive the pet
-// projection or notification sound, so it stays out of getPendingAttentionIds().
+// HUD-only view of the same set plus the read-only Claude turn-ask (#1326) and
+// DSH question cards. Those cards have no decision channel and must not drive
+// the pet projection or notification sound, so they stay out of
+// getPendingAttentionIds().
 function getHudPendingAttentionIds() {
   const ids = getPendingAttentionIds();
   for (const entry of ctx.pendingPermissions || []) {
-    if (!entry || entry.agentId !== "claude-code" || entry.isClaudeTurnAskNotify !== true) continue;
+    if (!entry) continue;
+    const claudeCard = entry.agentId === "claude-code" && entry.isClaudeTurnAskNotify === true;
+    const dshCard = entry.agentId === "deepseek-harness" && entry.isDshUserInputNotify === true;
+    if (!claudeCard && !dshCard) continue;
     if (!entry.sessionId || entry.headless || entry.host || entry.wslDistro
       || entry.platform === "wsl" || (entry.profileId && entry.profileId !== "local")
       || !isPendingPermissionConnectionLive(entry)) continue;
