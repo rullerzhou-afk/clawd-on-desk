@@ -10,7 +10,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { createSpawnedHookHarness } = require("./helpers/spawned-hook");
 const pc = require("../hooks/pid-cache");
-const { CODEBUDDY_AGENT_NAMES } = require("../hooks/codebuddy-hook");
+const { CODEBUDDY_AGENT_NAMES, CODEBUDDY_PLATFORM_OPTIONS } = require("../hooks/codebuddy-hook");
+const { getPlatformConfig } = require("../hooks/shared-process");
 const { getB1aAgentConfig } = require("../src/server-windows-process-metadata");
 
 describe("CodeBuddy IDE Windows PID cache", () => {
@@ -85,13 +86,19 @@ describe("CodeBuddy IDE Windows PID cache", () => {
     assert.equal(prompt.body.source_pid, null);
   });
 
-  it("keeps the hook and the server-side Windows walk on the same agent names", () => {
+  it("keeps the hook and the server-side Windows walk on the same process names", () => {
     assert.ok(CODEBUDDY_AGENT_NAMES.win.has("agent-harness.exe"));
     assert.ok(CODEBUDDY_AGENT_NAMES.win.has("codebuddy.exe"));
     assert.deepEqual(
       [...getB1aAgentConfig("codebuddy").agentNames].sort(),
       [...CODEBUDDY_AGENT_NAMES.win].sort(),
     );
+    const hook = getPlatformConfig({ ...CODEBUDDY_PLATFORM_OPTIONS, platform: "win32" });
+    const server = getB1aAgentConfig("codebuddy");
+    assert.deepEqual([...server.terminalNames].sort(), [...hook.terminalNames].sort());
+    assert.deepEqual(server.editorMap, hook.editorMap);
+    assert.ok(hook.terminalNames.has("workbuddy code.exe"));
+    assert.ok(!hook.terminalNames.has("workbuddy.exe"), "WorkBuddy is another product");
     assert.equal(CODEBUDDY_AGENT_NAMES.mac.has("agent-harness"), true, "the IDE's POSIX harness is a lifecycle owner");
   });
 });

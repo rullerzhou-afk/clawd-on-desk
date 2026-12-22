@@ -648,6 +648,21 @@ describe("CodeBuddy Windows app lookup", () => {
     }
   });
 
+  it("matches the renamed 5.1.0 main process and harness, but not WorkBuddy", async () => {
+    const dir = "C:\\Users\\u\\AppData\\Local\\Programs\\WorkBuddy Code";
+    const files = winCodeBuddyFiles(dir, { protocol: "codebuddy", nameShort: "CodeBuddy", applicationName: "buddy" });
+    const find = image => findCodeBuddyWindowsApp([17], { readImagePath: () => image, fs: makeFs(files, winCodeBuddyStats(dir)) });
+    for (const image of [`${dir}\\WorkBuddy Code.exe`, `${dir}\\resources\\app\\extensions\\genie\\harness\\node_modules`
+      + "\\@tencent-ai\\agent-harness-win32-x64\\bin\\agent-harness.exe"]) {
+      assert.deepEqual(await find(image), { bundlePath: dir, urlScheme: "codebuddy" }, image);
+    }
+    const other = "C:\\Program Files\\WorkBuddy";
+    const otherFiles = winCodeBuddyFiles(other, { protocol: "workbuddy", nameShort: "WorkBuddy", applicationName: "workbuddy" });
+    assert.equal(await findCodeBuddyWindowsApp([17], {
+      readImagePath: () => `${other}\\WorkBuddy.exe`, fs: makeFs(otherFiles, winCodeBuddyStats(other)),
+    }), null);
+  });
+
   it("reports no scheme for a build without the conversation route", async () => {
     const legacyDir = "C:\\Program Files\\CodeBuddy CN";
     const result = await findCodeBuddyWindowsApp([7], {

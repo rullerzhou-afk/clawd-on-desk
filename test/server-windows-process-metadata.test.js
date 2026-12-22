@@ -147,6 +147,21 @@ describe("server-windows-process-metadata", () => {
     assert.strictEqual(processMetadataForState(result).editor, null);
   });
 
+  it("anchors a CodeBuddy session on the renamed 5.1.0 IDE, but not on WorkBuddy", () => {
+    const walk = main => createServerWindowsProcessMetadataResolver({ now: () => 10, queryProcess: queryFrom(new Map([
+      [100, { parentPid: 90, name: "node.exe", creationTime: time(100) }],
+      [90, { parentPid: 80, name: "agent-harness.exe", creationTime: time(90) }],
+      [80, { parentPid: 70, name: main, creationTime: time(80) }],
+      [70, { parentPid: 1, name: "launcher.exe", creationTime: time(70) }],
+    ])) })({ agentId: "codebuddy", hookPid: 100 });
+    for (const main of ["codebuddy.exe", "workbuddy code.exe"]) {
+      const result = walk(main);
+      assert.deepStrictEqual([result.agentPid, result.sourcePid, result.editor], [90, 80, "codebuddy"], main);
+    }
+    const other = walk("workbuddy.exe");
+    assert.deepStrictEqual([other.sourcePid, other.editor], [70, null]);
+  });
+
   it("validates hook PID, generation, and per-agent modes", () => {
     assert.strictEqual(normalizeHookPidHeader("1"), 1);
     assert.strictEqual(normalizeHookPidHeader("4294967295"), 0xffffffff);

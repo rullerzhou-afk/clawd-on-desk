@@ -23,8 +23,9 @@ const BASE_CONFIG = getPlatformConfig({ platform: "win32" });
 const CURSOR_CONFIG = getPlatformConfig({ platform: "win32", extraTerminals: { win: ["cursor.exe"] } });
 const CODEBUDDY_CONFIG = getPlatformConfig({
   platform: "win32",
-  extraTerminals: { win: ["codebuddy.exe"] },
-  extraEditors: { win: { "codebuddy.exe": "codebuddy" } },
+  // Both IDE names, in sync with the config in hooks/codebuddy-hook.js.
+  extraTerminals: { win: ["codebuddy.exe", "workbuddy code.exe"] },
+  extraEditors: { win: { "codebuddy.exe": "codebuddy", "workbuddy code.exe": "codebuddy" } },
 });
 
 const AGENT_CONFIGS = Object.freeze({

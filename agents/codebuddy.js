@@ -7,10 +7,11 @@ module.exports = {
   id: "codebuddy",
   name: "CodeBuddy",
   processNames: {
-    win: ["CodeBuddy.exe", "codebuddy.exe"],
+    win: ["CodeBuddy.exe", "codebuddy.exe", "WorkBuddy Code.exe"],
     mac: ["CodeBuddy"],
     linux: ["codebuddy", "CodeBuddy"],
   },
+  // "WorkBuddy Code.exe" is only ever the IDE, which stays open without working.
   startupRecoveryProcessNames: {
     win: ["CodeBuddy.exe", "codebuddy.exe"],
     mac: ["CodeBuddy"],

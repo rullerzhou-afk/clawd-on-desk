@@ -150,6 +150,47 @@ test("a Windows IDE registry file needs exact file IDs even when lstat omits the
   assert.equal(read(fileId, fileId, 12n), null, "different known volume");
 });
 
+test("a Windows IDE is found by its own executable name and product identity", () => {
+  const socket = "\\\\.\\pipe\\codebuddy-cli-bridge-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const intl = { nameShort: "CodeBuddy", nameLong: "WorkBuddy Code", applicationName: "buddy", urlProtocol: "codebuddy" };
+  for (const [image, product, expected] of [
+    ["CodeBuddy.exe", { nameShort: "CodeBuddy", applicationName: "buddy", urlProtocol: "codebuddy" }, [11]],
+    ["CodeBuddy CN.exe", { nameShort: "CodeBuddy CN", applicationName: "buddycn", urlProtocol: "codebuddycn" }, [11]],
+    ["CodeBuddy CN Insiders.exe", { nameShort: "CodeBuddy CN Insiders", applicationName: "buddycn-insiders" }, [11]],
+    ["WorkBuddy Code.exe", intl, [11]],
+    ["workbuddy code.exe", intl, [11]],
+    ["WorkBuddy.exe", intl, []],
+    ["WorkBuddy AI.exe", intl, []],
+    ["WorkBuddy Code Helper.exe", intl, []],
+    ["WorkBuddy Code.exe", { nameShort: "Other", nameLong: "WorkBuddy Code", applicationName: "buddy" }, []],
+    ["WorkBuddy Code.exe", null, []],
+  ]) {
+    let reading;
+    const stat = { isFile: () => true, isSymbolicLink: () => false, size: 200n, mode: 0o600n, ino: 1n, dev: 1n };
+    const fsApi = {
+      readdirSync: () => ["11.json", "33.json"], realpathSync: file => file, closeSync() {}, fstatSync: () => stat,
+      lstatSync(file) {
+        if (!/[\\/](11|33)\.json$/.test(file)) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+        return stat;
+      },
+      openSync(file) { reading = Number(path.basename(file, ".json")); return 1; },
+      readFileSync(file) {
+        if (typeof file === "string" && file.endsWith("product.json")) {
+          assert.equal(file, "C:\\Programs\\App\\resources\\app\\product.json");
+          if (!product) throw new Error("ENOENT");
+          return JSON.stringify(product);
+        }
+        return JSON.stringify({ pid: reading, socket, token: "a".repeat(36) });
+      },
+    };
+    // 33 belongs to an unrelated app, so its harness must never be picked.
+    const found = findIdeEndpoints({ pid_chain: [10, 5], agent_pid: 10 }, { platform: "win32", fsApi,
+      alive: pid => [5, 11, 33].includes(pid), readImage: () => "C:\\Programs\\App\\" + image,
+      readChain: pid => [pid, pid === 33 ? 99 : 5] });
+    assert.deepEqual(found.map(endpoint => endpoint.pid), expected, image + " " + product?.nameShort);
+  }
+});
+
 test("IDE socket framing preserves Unicode and bounds pending RPC ownership", async t => {
   if (process.platform === "win32") t.skip("Unix fixture; named-pipe validation is covered separately");
   if (process.platform === "win32") return;

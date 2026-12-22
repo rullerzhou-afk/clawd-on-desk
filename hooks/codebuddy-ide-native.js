@@ -69,14 +69,14 @@ function findIdeEndpoints(metadata, options = {}) {
       : execFileSync("ps", ["-o", "comm=", "-p", String(pid)],
         { encoding: "utf8", timeout: 500, maxBuffer: 16384 })))(anchor).trim();
     options.trace?.({ stage: "anchor", pid: anchor, image });
+    // 5.1.0 is named "WorkBuddy Code" on both platforms, but its product.json
+    // still says CodeBuddy, and that decides below. WorkBuddy is another product.
     let productFile;
     if (platform === "win32") {
       if (!/^[A-Za-z]:\\/.test(image) || path.win32.normalize(image) !== image
-        || !/^codebuddy[^\\]*\.exe$/i.test(path.win32.basename(image))) return endpoints;
+        || !/^(codebuddy[^\\]*|workbuddy code)\.exe$/i.test(path.win32.basename(image))) return endpoints;
       productFile = path.win32.join(path.win32.dirname(image), "resources", "app", "product.json");
     } else {
-      // The bundle can be renamed: 5.1.0 ships as "WorkBuddy Code.app". Its
-      // product.json below still says CodeBuddy, and that is what decides.
       const match = /^(\/.*\.app)\/Contents\/MacOS\/[^/]+$/.exec(image);
       if (!match || path.normalize(image) !== image) return endpoints;
       productFile = path.join(match[1], "Contents/Resources/app/product.json");

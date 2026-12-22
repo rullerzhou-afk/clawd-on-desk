@@ -150,15 +150,18 @@ function isCodebuddyAgentCommandLine(command) {
   return false;
 }
 
-const config = getPlatformConfig({
-  extraTerminals: { win: ["codebuddy.exe"] },
+const CODEBUDDY_PLATFORM_OPTIONS = Object.freeze({
+  // The Windows IDE executable is "WorkBuddy Code.exe" since 5.1.0. Keep in sync
+  // with src/server-windows-process-metadata.js.
+  extraTerminals: { win: ["codebuddy.exe", "workbuddy code.exe"] },
   extraEditors: {
-    win: { "codebuddy.exe": "codebuddy" },
+    win: { "codebuddy.exe": "codebuddy", "workbuddy code.exe": "codebuddy" },
     mac: { "codebuddy": "codebuddy" },
     linux: { "codebuddy": "codebuddy" },
   },
   extraEditorPathChecks: [["codebuddy", "codebuddy"]],
 });
+const config = getPlatformConfig(CODEBUDDY_PLATFORM_OPTIONS);
 // The CodeBuddy 5.x IDE runs its hooks under the bundled agent runtime
 // (`agent-harness.exe`, parent of the hook's shell) on Windows, never under a
 // process called codebuddy.exe; the stand-alone CLI keeps codebuddy.exe. Without
@@ -348,6 +351,7 @@ if (require.main === module) {
 
 module.exports = {
   CODEBUDDY_AGENT_NAMES,
+  CODEBUDDY_PLATFORM_OPTIONS,
   isCodebuddyAgentCommandLine,
   normalizeTitle,
   extractPromptTitle,
