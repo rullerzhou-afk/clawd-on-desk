@@ -9983,6 +9983,7 @@
     "zero-or-one", "integrasoft-c", "yunho09", "tianxingjian2406", "Aminorsh", "daijx-ai", "XYZliang",
     "sunfleeting-debug", "du-xinyi", "AllanOliveiraM", "RyanChenJJH", "alwinecor",
     "rexxless", "commiyou", "richard-kramer",
+    "RomanticTinkerer", "guiFrcs", "Seraph310", "ricxJr", "YuLaiZ", "PGTea", "wbluke", "HugeFanOfElon",
   ];
 
   root.ClawdSettingsI18n = {
