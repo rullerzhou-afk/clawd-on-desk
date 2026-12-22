@@ -150,8 +150,30 @@ test("a Windows IDE registry file needs exact file IDs even when lstat omits the
   assert.equal(read(fileId, fileId, 12n), null, "different known volume");
 });
 
-test("a Windows IDE is found by its own executable name and product identity", () => {
+// A Windows registry with endpoints for PIDs 11 and 33, below one readable product.json.
+function windowsRegistry(product) {
+  let reading;
   const socket = "\\\\.\\pipe\\codebuddy-cli-bridge-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const stat = { isFile: () => true, isSymbolicLink: () => false, size: 200n, mode: 0o600n, ino: 1n, dev: 1n };
+  return {
+    readdirSync: () => ["11.json", "33.json"], realpathSync: file => file, closeSync() {}, fstatSync: () => stat,
+    lstatSync(file) {
+      if (!/[\\/](11|33)\.json$/.test(file)) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      return stat;
+    },
+    openSync(file) { reading = Number(path.basename(file, ".json")); return 1; },
+    readFileSync(file) {
+      if (typeof file === "string" && file.endsWith("product.json")) {
+        assert.equal(file, "C:\\Programs\\App\\resources\\app\\product.json");
+        if (!product) throw new Error("ENOENT");
+        return JSON.stringify(product);
+      }
+      return JSON.stringify({ pid: reading, socket, token: "a".repeat(36) });
+    },
+  };
+}
+
+test("a Windows IDE is found by its own executable name and product identity", () => {
   const intl = { nameShort: "CodeBuddy", nameLong: "WorkBuddy Code", applicationName: "buddy", urlProtocol: "codebuddy" };
   for (const [image, product, expected] of [
     ["CodeBuddy.exe", { nameShort: "CodeBuddy", applicationName: "buddy", urlProtocol: "codebuddy" }, [11]],
@@ -165,30 +187,28 @@ test("a Windows IDE is found by its own executable name and product identity", (
     ["WorkBuddy Code.exe", { nameShort: "Other", nameLong: "WorkBuddy Code", applicationName: "buddy" }, []],
     ["WorkBuddy Code.exe", null, []],
   ]) {
-    let reading;
-    const stat = { isFile: () => true, isSymbolicLink: () => false, size: 200n, mode: 0o600n, ino: 1n, dev: 1n };
-    const fsApi = {
-      readdirSync: () => ["11.json", "33.json"], realpathSync: file => file, closeSync() {}, fstatSync: () => stat,
-      lstatSync(file) {
-        if (!/[\\/](11|33)\.json$/.test(file)) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-        return stat;
-      },
-      openSync(file) { reading = Number(path.basename(file, ".json")); return 1; },
-      readFileSync(file) {
-        if (typeof file === "string" && file.endsWith("product.json")) {
-          assert.equal(file, "C:\\Programs\\App\\resources\\app\\product.json");
-          if (!product) throw new Error("ENOENT");
-          return JSON.stringify(product);
-        }
-        return JSON.stringify({ pid: reading, socket, token: "a".repeat(36) });
-      },
-    };
     // 33 belongs to an unrelated app, so its harness must never be picked.
-    const found = findIdeEndpoints({ pid_chain: [10, 5], agent_pid: 10 }, { platform: "win32", fsApi,
+    const found = findIdeEndpoints({ pid_chain: [10, 5], agent_pid: 10 }, { platform: "win32", fsApi: windowsRegistry(product),
       alive: pid => [5, 11, 33].includes(pid), readImage: () => "C:\\Programs\\App\\" + image,
       readChain: pid => [pid, pid === 33 ? 99 : 5] });
     assert.deepEqual(found.map(endpoint => endpoint.pid), expected, image + " " + product?.nameShort);
   }
+});
+
+test("the Windows 5.1.0 harness launcher is not mistaken for the main app", () => {
+  const product = { nameShort: "CodeBuddy", applicationName: "buddy", urlProtocol: "codebuddy" };
+  const app = "C:\\Programs\\App\\WorkBuddy Code.exe";
+  // hook 10 <- harness 9 <- launcher 7 <- main app 5 <- 3; chat worker 11 is a child of 5.
+  const find = (images, dead = []) => findIdeEndpoints({ pid_chain: [10, 9, 7, 5, 3], agent_pid: 9 }, {
+    platform: "win32", fsApi: windowsRegistry(product), alive: pid => !dead.includes(pid),
+    readImage: pid => { if (!images[pid]) throw new Error("no such process"); return images[pid] + "\r\n"; },
+    readChain: pid => pid === 11 ? [11, 5, 3] : [33, 3],
+  }).map(endpoint => endpoint.pid);
+  assert.deepEqual(find({ 7: app, 5: app, 3: app }), [11], "only one launcher is stepped over");
+  assert.deepEqual(find({ 7: app, 5: app.replace("C:", "c:"), 3: "C:\\Windows\\explorer.exe" }), [11]);
+  assert.deepEqual(find({ 7: app, 5: "C:\\Other\\WorkBuddy Code.exe" }), [], "another install is another app");
+  assert.deepEqual(find({ 7: app }), [], "an unreadable parent is not trusted");
+  assert.deepEqual(find({ 7: app, 5: app }, [5]), []);
 });
 
 test("IDE socket framing preserves Unicode and bounds pending RPC ownership", async t => {

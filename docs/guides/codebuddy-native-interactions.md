@@ -80,6 +80,7 @@ Real-consumer validation is recorded by carrier and platform:
 | Linux CLI | `2.189.0` | Five visible core cases, DND/opt-out/handoff and lifecycle cleanup, plus remote state/ordinary HTTP approval regression. Old CLI `2.146.0` retains its native question. |
 | Windows IDE, earlier runtime | Exact `2.185.0` IDE client | Reviewed client-specific exception: private first/follow-up questions, plan approval/feedback, native Allow/Deny, trust and app-exit checks passed. |
 | Windows IDE, UserCN app `5.0.0.45672353` | Hook `2.188.1` | The installed build's private profile passed frozen-source concurrent-hook question, plan feedback and trust/app-exit checks. Answers/feedback reached subsequent model requests; normal owned-app close left zero cards, grants and claims. |
+| Windows IDE, international app `5.1.0` (`WorkBuddy Code.exe`) | `2.190.0` | Signed-in app in the interactive desktop session with a private profile and a loopback model: questions, native Allow/Deny, plan approval, plan feedback and session trust. |
 | Linux IDE | Official app `4.12.0.37847260` | This package lacks the reviewed conversation bridge. Private startup did not complete authentication/webview readiness, and no hook runtime was measured; native interactions remain unverified. |
 
 Linux terminal navigation was not verified: a bounded owned-window probe did

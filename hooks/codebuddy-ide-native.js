@@ -62,12 +62,13 @@ function findIdeEndpoints(metadata, options = {}) {
   if (!Number.isSafeInteger(anchor) || anchor <= 0 || !alive(anchor)) return endpoints;
   const fsApi = options.fsApi || fs;
   try {
-    const image = (options.readImage || (pid => platform === "win32"
+    const readImage = options.readImage || (pid => platform === "win32"
       ? execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
         "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; (Get-Process -Id " + pid + " -ErrorAction Stop).Path"],
       { encoding: "utf8", windowsHide: true, timeout: 1500, maxBuffer: 16384 })
       : execFileSync("ps", ["-o", "comm=", "-p", String(pid)],
-        { encoding: "utf8", timeout: 500, maxBuffer: 16384 })))(anchor).trim();
+        { encoding: "utf8", timeout: 500, maxBuffer: 16384 }));
+    const image = readImage(anchor).trim();
     options.trace?.({ stage: "anchor", pid: anchor, image });
     // 5.1.0 is named "WorkBuddy Code" on both platforms, but its product.json
     // still says CodeBuddy, and that decides below. WorkBuddy is another product.
@@ -84,6 +85,15 @@ function findIdeEndpoints(metadata, options = {}) {
     const product = JSON.parse(fsApi.readFileSync(productFile, "utf8"));
     if (![product.nameShort, product.applicationName, product.urlProtocol]
       .some(value => /codebuddy/i.test(value || ""))) return endpoints;
+    // On Windows, 5.1.0 starts agent-harness.exe through a launcher that runs the
+    // main app's own executable. The chat worker is below the main app, not below
+    // the launcher, so step over it.
+    const parent = chain[index + 2];
+    let mainApp = anchor;
+    if (platform === "win32" && Number.isSafeInteger(parent) && parent > 0 && alive(parent)) {
+      try { if (readImage(parent).trim().toLowerCase() === image.toLowerCase()) mainApp = parent; } catch {}
+      options.trace?.({ stage: "main-app", pid: mainApp });
+    }
     const directory = options.directory || path.join(os.homedir(), ".codebuddy", "ide-acp");
     const candidates = fsApi.readdirSync(directory).filter(name => /^[1-9]\d*\.json$/.test(name)).slice(0, 512);
     options.trace?.({ stage: "registry", candidates: candidates.length });
@@ -95,7 +105,7 @@ function findIdeEndpoints(metadata, options = {}) {
       const candidateChain = options.readChain ? options.readChain(pid)
         : createPidResolver({ startPid: pid, maxDepth: 12, platformConfig: getPlatformConfig() })().pidChain;
       options.trace?.({ stage: "candidate", pid, chain: candidateChain });
-      if (Array.isArray(candidateChain) && candidateChain.includes(anchor)) endpoints.push(endpoint);
+      if (Array.isArray(candidateChain) && candidateChain.includes(mainApp)) endpoints.push(endpoint);
       if (endpoints.length >= 16) break;
     }
   } catch {}
