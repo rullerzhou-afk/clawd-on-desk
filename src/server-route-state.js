@@ -648,14 +648,19 @@ function handleStatePost(req, res, options) {
         res.end();
         return;
       }
-      // The DSH bridge reports a pending user question on its own channel. DSH
-      // keeps the answer, so Clawd only raises a read-only reminder. This is
-      // deliberately outside the lifecycle sequence fence: a question is not a
-      // session event and must never consume an upstream sequence.
+      // The DSH bridge reports pending user questions and their resolution on
+      // its own channel. DSH keeps the answer, so Clawd only raises a read-only
+      // reminder. This is deliberately outside the lifecycle sequence fence: a
+      // question is not a session event and must never consume an upstream
+      // sequence.
       if (agentId === "deepseek-harness" && data.hook_source === "dsh-plugin"
         && data.dsh_question && typeof data.dsh_question === "object"
-        && data.dsh_question.phase === "request") {
-        if (typeof ctx.showDshUserInputBubble === "function" && !headless) {
+        && (data.dsh_question.phase === "request" || data.dsh_question.phase === "resolved")) {
+        if (data.dsh_question.phase === "resolved") {
+          if (typeof ctx.clearDshUserInputBubbles === "function") {
+            ctx.clearDshUserInputBubbles(sessionIdentity.sessionId, "dsh-question-resolved");
+          }
+        } else if (typeof ctx.showDshUserInputBubble === "function" && !headless) {
           ctx.showDshUserInputBubble({
             sessionId: sessionIdentity.sessionId,
             sourcePid: source_pid,

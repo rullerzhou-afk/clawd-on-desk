@@ -1099,6 +1099,23 @@ describe("server-route-state POST", () => {
     assert.deepStrictEqual(asked.calls.userInputShown, []);
   });
 
+  it("closes the DSH reminder for the session when the bridge reports resolved", async () => {
+    const sid = localSessionKey("deepseek-harness:ask-resolved");
+    const resolved = await callStatePost(JSON.stringify({
+      agent_id: "deepseek-harness",
+      hook_source: "dsh-plugin",
+      session_id: "deepseek-harness:ask-resolved",
+      dsh_question: { phase: "resolved" },
+    }));
+
+    assert.strictEqual(resolved.statusCode, 200);
+    assert.strictEqual(resolved.body, "ok");
+    assert.deepStrictEqual(resolved.calls.dshInputCleared, [[sid, "dsh-question-resolved"]]);
+    assert.deepStrictEqual(resolved.calls.dshInputShown, []);
+    assert.deepStrictEqual(resolved.calls.updateSession, [],
+      "a question resolution is not a session lifecycle event");
+  });
+
   it("closes the DSH reminder as soon as DSH moves on", async () => {
     const sid = localSessionKey("deepseek-harness:ask-close");
     const fence = createDshStateSequenceFence();
@@ -1133,6 +1150,12 @@ describe("server-route-state POST", () => {
     const foreign = await callStatePost(body({ hook_source: "external" }));
     assert.deepStrictEqual(foreign.calls.dshInputShown, []);
     assert.deepStrictEqual(foreign.calls.dshInputCleared, []);
+
+    const foreignResolved = await callStatePost(body({
+      hook_source: "external",
+      dsh_question: { phase: "resolved" },
+    }));
+    assert.deepStrictEqual(foreignResolved.calls.dshInputCleared, []);
   });
 
   it("enforces DSH upstream sequence order across created, event, and disposed callbacks", async () => {

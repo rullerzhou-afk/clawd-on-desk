@@ -113,13 +113,10 @@ export function contextUsageFromPressure(pressure) {
   }
 }
 
-// Metadata (title / context occupancy) only annotates an existing session and
-// deliberately never carries the carrier: a metadata-only request must not be
-// able to change where a session came from.
 // A pending question is a side channel: DSH keeps the answer and the option
 // list, Clawd only needs to know the agent is blocked on the user. No request
 // body (prompt text, labels, answers) is copied here on purpose.
-export function questionPayload(session, carrier = null) {
+export function questionPayload(session, carrier = null, phase = 'request') {
   const rawId = session?.id
   if (!rawId) return null
   return {
@@ -127,10 +124,13 @@ export function questionPayload(session, carrier = null) {
     hook_source: HOOK_SOURCE,
     ...sessionFields(session),
     ...(carrier === DESKTOP_CARRIER ? { dsh_carrier: DESKTOP_CARRIER } : {}),
-    dsh_question: { phase: 'request' },
+    dsh_question: { phase },
   }
 }
 
+// Metadata (title / context occupancy) only annotates an existing session and
+// deliberately never carries the carrier: a metadata-only request must not be
+// able to change where a session came from.
 export function metadataPayload(session, metadata = {}) {
   const title = boundedText(metadata.title, TITLE_MAX)
   const hasContextPressure = Object.hasOwn(metadata, 'contextPressure')
@@ -423,17 +423,50 @@ export function createSessionObservers(sender, options = {}) {
 
   // Waterfall observer: the return value is DSH's answer, so this must stay
   // synchronous, swallow every failure, and hand the request straight back.
-  // Clawd can never change what the user sees or answers here.
+  // Clawd can never change what the user sees or answers here. Open questions
+  // are counted per session so resolved fires only after the last one settles;
+  // in code mode the next lifecycle event waits for the whole program to finish,
+  // so answering closes the reminder card itself.
+  const openQuestions = new Map()
+
+  const reportQuestion = safely((session, phase) => {
+    const payload = questionPayload(session, carrier, phase)
+    if (payload) sender.enqueue(payload)
+  })
+
   const handleUserQuestion = (request, next) => {
     const release = typeof next === 'function' ? next : () => undefined
-    if (lifetimeSignal?.aborted) return release()
+    let session
+    let sessionId
     try {
-      const payload = questionPayload(request?.agent?.session, carrier)
-      if (payload) sender.enqueue(payload)
+      session = request?.agent?.session
+      sessionId = session?.id
     } catch {
-      // A broken observer must never veto DSH's own question flow.
+      return release()
     }
-    return release()
+    if (!sessionId) return release()
+    openQuestions.set(sessionId, (openQuestions.get(sessionId) || 0) + 1)
+    reportQuestion(session, 'request')
+    const settled = () => {
+      const remaining = (openQuestions.get(sessionId) || 1) - 1
+      if (remaining > 0) {
+        openQuestions.set(sessionId, remaining)
+        return
+      }
+      openQuestions.delete(sessionId)
+      reportQuestion(session, 'resolved')
+    }
+    let answer
+    try {
+      answer = release()
+    } catch (error) {
+      settled()
+      throw error
+    }
+    // Promise.resolve takes both plain values and promises, so either kind of
+    // settlement counts as answered.
+    Promise.resolve(answer).then(settled, settled)
+    return answer
   }
 
   const handleSessionDisposed = safely((session) => {
@@ -500,8 +533,11 @@ export function apply(ctx, config = {}) {
   ctx.on('session/created', observers.handleSessionCreated)
   ctx.on('session/event', observers.handleSessionEvent)
   ctx.on('session/disposed', observers.handleSessionDisposed)
-  // Observe only: no prepend, no answer, no service replacement.
-  ctx.on('user-questions/request', observers.handleUserQuestion)
+  // Prepend so DSH's own UI (api-remotes), which never calls next(), cannot
+  // consume the question before Clawd sees it. The observer still always calls
+  // next() immediately and returns its answer unchanged, so answering stays
+  // with DSH's native provider.
+  ctx.on('user-questions/request', observers.handleUserQuestion, { prepend: true })
 
   ctx.inject(['sessionProjections'], observers.attachProjections)
   ctx.inject(['approval'], observers.attachApproval)
