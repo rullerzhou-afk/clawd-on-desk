@@ -35,11 +35,11 @@ function sameNativeInteraction(left, right) {
 }
 
 function supportedVersion(version, client) {
-  // Independently reviewed runtimes only authorize their own carrier, not
-  // the other client or adjacent patches.
+  // Match the hook's version, never the app label. CN Insiders 5.2.0 has
+  // emitted both 2.191.3 and 5.2.0; the latter is IDE-only.
   return typeof version === "string" && (/^2\.(188\.[1-9]\d*|189\.(0|[1-9]\d*))$/.test(version)
     || (version === "2.191.3" && (client === "CLI" || client === "CodeBuddyIDE"))
-    || (client === "CodeBuddyIDE" && (version === "2.185.0" || version === "2.190.0")));
+    || (client === "CodeBuddyIDE" && ["2.185.0", "2.190.0", "5.2.0"].includes(version)));
 }
 
 function prepareNativeRequest(data) {

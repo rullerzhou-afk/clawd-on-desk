@@ -47,12 +47,12 @@ switches changes.
 
 ## Support and verification
 
-Native compatibility is checked using the **hook runtime version**, which is
-different from the IDE's displayed application version. The current reviewed
+Native compatibility is checked using the **version reported by the hook**,
+which can differ from the IDE's displayed application version. The reviewed
 contracts accept runtime `2.188.x` from `2.188.1` and `2.189.x` from `2.189.0`.
 Both the CLI and IDE also support exactly `2.191.3`. The IDE alone supports
-`2.185.0` and `2.190.0`. Other combinations keep native controls in CodeBuddy
-while session tracking continues.
+`2.185.0`, `2.190.0`, and `5.2.0`. Other combinations keep native controls in
+CodeBuddy while session tracking continues.
 
 | Feature | Local CLI | Local IDE | Remote SSH / WSL |
 | --- | --- | --- | --- |
@@ -81,6 +81,7 @@ Real-consumer validation is recorded by carrier and platform:
 | Windows IDE, earlier runtime | Exact `2.185.0` IDE client | Reviewed client-specific exception: private first/follow-up questions, plan approval/feedback, native Allow/Deny, trust and app-exit checks passed. |
 | Windows IDE, UserCN app `5.0.0.45672353` | Hook `2.188.1` | The installed build's private profile passed frozen-source concurrent-hook question, plan feedback and trust/app-exit checks. Answers/feedback reached subsequent model requests; normal owned-app close left zero cards, grants and claims. |
 | Windows IDE, international app `5.1.0` (`WorkBuddy Code.exe`) | `2.190.0` | Signed-in app in the interactive desktop session with a private profile and a loopback model: questions, native Allow/Deny, plan approval, plan feedback and session trust. |
+| Windows IDE, WorkBuddy Code CN Insiders `5.2.0` | `5.2.0` | Signed-in private profile and loopback model: questions, native Allow/Deny, plan approval, plan feedback and session trust. Quitting with a pending question cleared the card, trust and worker claim. |
 | Linux IDE | Official app `4.12.0.37847260` | This package lacks the reviewed conversation bridge. Private startup did not complete authentication/webview readiness, and no hook runtime was measured; native interactions remain unverified. |
 
 Linux terminal navigation was not verified: a bounded owned-window probe did

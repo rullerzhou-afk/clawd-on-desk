@@ -34,6 +34,7 @@ test("native requests require the reviewed runtime and carrier together", () => 
     ["2.185.0", ["CodeBuddyIDE"]],
     ["2.190.0", ["CodeBuddyIDE"]],
     ["2.191.3", ["CLI", "CodeBuddyIDE"]],
+    ["5.2.0", ["CodeBuddyIDE"]],
   ]) {
     for (const client of ["CLI", "CodeBuddyIDE", undefined, "Other"]) {
       assert.equal(supportedVersion(version, client), clients.includes(client));
@@ -41,7 +42,8 @@ test("native requests require the reviewed runtime and carrier together", () => 
     }
   }
   for (const client of ["CLI", "CodeBuddyIDE"]) {
-    for (const version of ["2.185.1", "2.185.00", "2.185.0-dev", "2.188.0", "2.190.1", "2.191.2", "2.191.3-dev", "2.191.4", "3.0.0"]) {
+    for (const version of ["2.185.1", "2.185.00", "2.185.0-dev", "2.188.0", "2.190.1",
+      "2.191.2", "2.191.3-dev", "2.191.4", "3.0.0", "5.1.0", "5.2.0-insiders", "5.2.1"]) {
       assert.equal(prepareNativeRequest({ ...data, version, codebuddy_client: client }), null);
     }
     for (const version of ["2.188.1", "2.188.99", "2.189.0", "2.189.12"]) {
