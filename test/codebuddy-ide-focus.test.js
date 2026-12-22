@@ -193,6 +193,7 @@ describe("PR #1386 follow-up: CodeBuddy hook metadata", () => {
       client: "CodeBuddyIDE",
     }, {});
     assert.deepEqual(body, {
+      hook_source: "codebuddy-hook",
       codebuddy_client: "CodeBuddyIDE",
       session_title: "分辨率分别是？",
       session_title_from_prompt: true,
@@ -204,11 +205,13 @@ describe("PR #1386 follow-up: CodeBuddy hook metadata", () => {
     assert.deepEqual(attachSessionMetadata("UserPromptSubmit", {
       session_title: "正式标题", prompt: "ignored", client: "CLI",
     }, {}), {
+      hook_source: "codebuddy-hook",
       codebuddy_client: "CLI",
       session_title: "正式标题",
       session_title_from_prompt: false,
     });
     assert.deepEqual(attachSessionMetadata("Stop", { client: "CLI" }, {}), {
+      hook_source: "codebuddy-hook",
       codebuddy_client: "CLI",
     });
   });
@@ -646,6 +649,21 @@ describe("CodeBuddy Windows app lookup", () => {
       });
       assert.deepEqual(result, { bundlePath: intlDir, urlScheme: "codebuddy" }, image);
     }
+  });
+
+  it("matches the renamed 5.1.0 main process and harness, but not WorkBuddy", async () => {
+    const dir = "C:\\Users\\u\\AppData\\Local\\Programs\\WorkBuddy Code";
+    const files = winCodeBuddyFiles(dir, { protocol: "codebuddy", nameShort: "CodeBuddy", applicationName: "buddy" });
+    const find = image => findCodeBuddyWindowsApp([17], { readImagePath: () => image, fs: makeFs(files, winCodeBuddyStats(dir)) });
+    for (const image of [`${dir}\\WorkBuddy Code.exe`, `${dir}\\resources\\app\\extensions\\genie\\harness\\node_modules`
+      + "\\@tencent-ai\\agent-harness-win32-x64\\bin\\agent-harness.exe"]) {
+      assert.deepEqual(await find(image), { bundlePath: dir, urlScheme: "codebuddy" }, image);
+    }
+    const other = "C:\\Program Files\\WorkBuddy";
+    const otherFiles = winCodeBuddyFiles(other, { protocol: "workbuddy", nameShort: "WorkBuddy", applicationName: "workbuddy" });
+    assert.equal(await findCodeBuddyWindowsApp([17], {
+      readImagePath: () => `${other}\\WorkBuddy.exe`, fs: makeFs(otherFiles, winCodeBuddyStats(other)),
+    }), null);
   });
 
   it("reports no scheme for a build without the conversation route", async () => {

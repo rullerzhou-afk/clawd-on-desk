@@ -93,6 +93,7 @@ describe("detectRunningAgentProcesses() agent coverage", () => {
     assert.doesNotMatch(seenScript, /'cursor\.exe'/);
     assert.doesNotMatch(seenScript, /'qoderwork\.exe'/);
     assert.doesNotMatch(seenScript, /'workbuddy\.exe'/);
+    assert.doesNotMatch(seenScript, /'workbuddy code\.exe'/);
     assert.match(seenScript, /Get-CimInstance Win32_Process/);
     assert.match(seenScript, /-Filter/);
     assert.doesNotMatch(seenScript, /Win32_Process \| Where-Object/);

@@ -40,6 +40,9 @@ const {
   normalizeExternalFamilyPermissionIdentity,
   opencodeFamilyBridgeTokensEqual,
 } = require("./opencode-family-permission-identity");
+const { nativeAnswersFromIndexed } = require("../hooks/codebuddy-native-wire");
+const { matchesCodebuddySessionIdentity } = require("./session-automation-identity");
+const { processAlive } = require("../hooks/shared-process");
 const {
   PERMISSION_AUTOMATION_MODE,
   INTERACTION_INTENT,
@@ -976,6 +979,8 @@ function isHotkeyActionablePermission(permission) {
     && !isPassiveNotifyEntry(permission)
     && isValidInteraction(permission.interaction)
     && permission.interaction.capabilities.allowDeny === true
+    // Already answered and waiting for the agent's receipt.
+    && permission.questionAwaitingDelivery !== true
     && permission.textInputActive !== true
     && (
       permission.interaction.intent !== INTERACTION_INTENT.PLAN_REVIEW
@@ -1032,6 +1037,8 @@ function isCurrentMobilePresentation(entry, marker = presentationByEntry.get(ent
   if (!entry || !marker || !pendingPermissions.includes(entry)) return false;
   if (!isActionablePermissionEntry(entry)) return false;
   if (entry.remoteOnly === true || entry._delayedResolve === true) return false;
+  // Already answered; only CodeBuddy's receipt is still open.
+  if (entry.questionAwaitingDelivery === true) return false;
   if (isPermissionEntryHeadless(entry)) return false;
   const agent = getAgent(typeof entry.agentId === "string" ? entry.agentId : "");
   if (!agent || agent.capabilities.mobilePermissionObservation !== true) return false;
@@ -1160,6 +1167,10 @@ function retractMobilePermissionEntry(entry, disposition) {
 function detachPendingPermission(entry, disposition) {
   const idx = pendingPermissions.indexOf(entry);
   if (idx === -1) return false;
+  if (entry.isCodebuddyNative && entry.nativeReceiptTimer) {
+    clearTimeout(entry.nativeReceiptTimer);
+    entry.nativeReceiptTimer = null;
+  }
   pendingPermissions.splice(idx, 1);
   retractMobilePermissionEntry(entry, disposition);
 
@@ -2690,6 +2701,11 @@ function canAutoResolvePendingPermission(permEntry, options = {}) {
 
   const identity = permEntry.sessionAutomationIdentity;
   if (!identity || identity.eligible !== true) return false;
+  if (agentId === "codebuddy") {
+    const session = ctx.sessions.get(permEntry.sessionId);
+    const alive = typeof ctx.isProcessAlive === "function" ? ctx.isProcessAlive : processAlive;
+    if (!matchesCodebuddySessionIdentity(session, identity) || !alive(identity.agentPid)) return false;
+  }
 
   let mode = options.mode;
   if (mode === undefined) {
@@ -2982,8 +2998,8 @@ function showPermissionBubble(permEntry) {
         // built-in terminal or Desktop prompt wins. Hermes has no native
         // permission UI, so its opt-in plugin gate treats this as a retryable
         // block. In every case we avoid fabricating a user denial.
-        // Claude Code / CodeBuddy still get an explicit deny for this user-close
-        // action.
+        // Native CodeBuddy questions/plans cancel without a decision. Ordinary
+        // Claude Code / CodeBuddy HTTP requests retain explicit user-close deny.
         const behavior = (
           permEntry.isCodex
           || permEntry.isQwenCode
@@ -2991,6 +3007,7 @@ function showPermissionBubble(permEntry) {
           || permEntry.isHermes
           || permEntry.isZcode
           || permEntry.isDsh
+          || permEntry.isCodebuddyNative
           || isOpencodeFamilyEntry(permEntry)
         ) ? "no-decision" : "deny";
         resolvePermissionEntry(
@@ -3119,6 +3136,9 @@ function armPermissionAutoCloseTimer(permEntry) {
     clearTimeout(permEntry.autoCloseTimer);
     permEntry.autoCloseTimer = null;
   }
+  // Native submission has a separate receipt deadline. Generic settings may
+  // neither cancel that deadline nor dismiss submitted/unconfirmed tool cards.
+  if (permEntry.isCodebuddyNative && (permEntry.questionAwaitingDelivery || permEntry.questionDeliveryUnconfirmed)) return;
   if (!pendingPermissions.includes(permEntry)) return;
   if (permEntry.trustConfirming === true || isDecisionInteraction(permEntry.interaction)) return;
   const policy = getPolicy(ctx, "permission");
@@ -3279,6 +3299,8 @@ function buildPermissionBubblePayload(permEntry) {
     interaction: isValidInteraction(permEntry.interaction) ? permEntry.interaction : null,
     isElicitation: permEntry.isElicitation || false,
     isFamilyQuestion: permEntry.isFamilyQuestion === true,
+    isCodebuddyNative: permEntry.isCodebuddyNative === true,
+    nativeApprovalLabel: permEntry.nativeApprovalLabel || null,
     questionAwaitingDelivery: permEntry.questionAwaitingDelivery === true,
     questionDeliveryUnconfirmed: permEntry.questionDeliveryUnconfirmed === true,
     // opencode-family provenance for the renderer, which has no registry
@@ -3412,6 +3434,10 @@ function isRemoteRichApprovalSupported(permEntry) {
 
 function isRemoteApprovalActionable(permEntry) {
   if (!permEntry || typeof permEntry !== "object") return false;
+  // The native bridge has ordered answer arrays and delivery receipts. Legacy
+  // Telegram/Feishu cards cannot encode that contract; keep it local until an
+  // adapter explicitly supports it instead of displaying a nonworking action.
+  if (permEntry.isCodebuddyNative) return false;
   const interaction = permEntry.interaction;
   if (
     isValidInteraction(interaction)
@@ -3922,6 +3948,11 @@ function hidePermissionBubbleSafely(permEntry) {
 // desktop bubble to drop — route it through the shared no-decision path.
 function dismissPermissionForTerminal(perm, focusOptions = preparePermissionTerminalFocus(perm)) {
   if (!perm) return;
+  if (perm.isCodebuddyNative) {
+    resolvePermissionEntry(perm, "no-decision", "Go to CodeBuddy", resolutionOptions("handed_to_terminal", false));
+    ctx.focusTerminalForSession(perm.sessionId, { fallbackEntry: buildPermissionFocusEntry(perm) });
+    return;
+  }
   if (perm.remoteOnly) {
     resolvePermissionEntry(
       perm,
@@ -4362,6 +4393,20 @@ function applyPermissionSuggestion(perm, index, options = {}) {
     }
   const idx = pendingPermissions.indexOf(permEntry);
   if (idx === -1) return;
+  if (permEntry.isCodebuddyNative && options.nativeConfirmed !== true
+    && (behavior === "allow" || behavior === "deny")) {
+    const wasAwaitingDelivery = permEntry.questionAwaitingDelivery;
+    permEntry.submitNativeDecision?.(behavior,
+      options.nativePlanFeedback === true && behavior === "deny" ? message : undefined);
+    // Submission ends the HTTP wait for input, but the card stays in the
+    // pending list for its receipt. Refresh the reminder without detaching it.
+    if (!wasAwaitingDelivery && permEntry.questionAwaitingDelivery) {
+      retractMobilePermissionEntry(permEntry, observationDisposition("resolved", true));
+      notifyPermissionsChanged("codebuddy-native-submitted");
+      syncPermissionShortcuts();
+    }
+    return;
+  }
   let planReviewUpdatedInput = null;
   let focusPlanReviewFallback = false;
   if (
@@ -4449,6 +4494,13 @@ function applyPermissionSuggestion(perm, index, options = {}) {
   repositionBubbles();
   repositionDependentBubbles();
   syncPermissionShortcuts();
+
+  if (permEntry.isCodebuddyNative) {
+    if (res && !res.writableEnded && !res.destroyed) {
+      res.writeHead(204, { [CLAWD_SERVER_HEADER]: CLAWD_SERVER_ID }); res.end();
+    }
+    return;
+  }
 
   // opencode-family: decisions go back via the plugin's reverse bridge
   // (Bun.serve or node:http on a random localhost port). The plugin then calls
@@ -5510,6 +5562,13 @@ function handleDecide(event, behavior) {
     && typeof behavior === "object"
     && behavior.type === "elicitation-submit"
   ) {
+    if (perm.isCodebuddyNative) {
+      const answers = nativeAnswersFromIndexed(perm.nativeWire, behavior.answers);
+      if (!answers) { resolvePermissionEntry(perm, "no-decision", "Invalid CodeBuddy answers"); return; }
+      perm.resolvedUpdatedInput = { answers };
+      resolvePermissionEntry(perm, "allow", undefined, resolvedDecisionOptions);
+      return;
+    }
     const wireInput = perm.elicitationWireInput || perm.toolInput;
     const validatedAnswers = validateAndRemapIndexedElicitationAnswers(
       wireInput,
@@ -5561,7 +5620,8 @@ function handleDecide(event, behavior) {
       );
       return;
     }
-    resolvePermissionEntry(perm, "deny", feedback, resolvedDecisionOptions);
+    resolvePermissionEntry(perm, "deny", feedback, perm.isCodebuddyNative
+      ? { ...resolvedDecisionOptions, nativePlanFeedback: true } : resolvedDecisionOptions);
     return;
   }
   // opencode-family "Always" button — map to reply="always" via resolvePermissionEntry
@@ -6097,6 +6157,11 @@ function refreshPassiveNotifyAutoClose() {
 }
 
 function dismissInteractivePermissionWithoutDecision(perm, reason) {
+  if (perm.isCodebuddyNative) {
+    resolvePermissionEntry(perm, "no-decision", reason,
+      { disposition: observationDisposition("suppressed", false, "dismissed") });
+    return;
+  }
   detachPendingPermission(
     perm,
     observationDisposition("suppressed", false, "dismissed")

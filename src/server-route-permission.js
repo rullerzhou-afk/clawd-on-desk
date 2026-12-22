@@ -68,6 +68,7 @@ const {
   isValidInteraction,
 } = require("./permission-automation-policy");
 const { normalizeCodexTurnId } = require("./codex-turn-id");
+const { unwrapDeferredTool } = require("../hooks/codebuddy-native-wire");
 const { sanitizeShadowRecord } = require("./windows-process-chain-shadow-log");
 
 const MAX_PERMISSION_BODY_BYTES = 524288;
@@ -960,10 +961,16 @@ function handlePermissionPost(req, res, options) {
       // "default" fallbacks below back into the eligibility decision.
       rawSessionId: data.session_id,
       profileId: trustedProfileId,
-      hookSource: data.hook_source,
+      hookSource: data.hook_source || (agentId === "codebuddy" && hookIdentity.source === "header" ? "codebuddy-http" : undefined),
       codexOriginator: data.codex_originator,
       codexSource: data.codex_source,
       agentPid: automationAgentPid,
+      codebuddyClient: data.client || data.codebuddy_client,
+      transcriptPath: data.transcript_path,
+      host: data.host,
+      wslDistro: data.wsl_distro || (wslSourced ? "wsl" : null),
+      headless: data.headless,
+      session: agentId === "codebuddy" ? ctx.sessions.get(resolveSessionIdentity(data.session_id, trustedProfileId).sessionId) : undefined,
     });
     const resolvePermissionSession = (value, fallback) => codexProfile
       ? codexProfileIdentity(value, codexProfile, fallback)
@@ -2806,10 +2813,15 @@ function handlePermissionPost(req, res, options) {
       // silent drop (95cbfc7).
       const ccAgentId = agentId;
       const toolName = typeof data.tool_name === "string" ? data.tool_name : "Unknown";
+      // The card shows the request as sent; automation judges the tool that
+      // would really run.
+      const requestedTool = ccAgentId === "codebuddy"
+        ? unwrapDeferredTool(toolName, data.tool_input)
+        : { toolName, toolInput: null };
       const interaction = classifyPermissionInteraction({
         agentId: ccAgentId,
         eventKind: "permission",
-        toolName,
+        toolName: requestedTool.toolName,
       });
       if (ctx.doNotDisturb) {
         recordRequestHookEvent.droppedByDnd();
@@ -2843,7 +2855,9 @@ function handlePermissionPost(req, res, options) {
         ? rawInput
         : null;
       const permissionDetail = preparePermissionDetail(toolName, rawInput);
-      const permissionReminder = preparePermissionReminder(toolName, rawInput);
+      const permissionReminder = requestedTool.toolName === toolName
+        ? preparePermissionReminder(toolName, rawInput)
+        : preparePermissionReminder(requestedTool.toolName, requestedTool.toolInput);
       const toolUseId = normalizeHookToolUseId(
         data.tool_use_id ?? data.toolUseId ?? data.toolUseID
       );
@@ -3142,6 +3156,8 @@ function handlePermissionPost(req, res, options) {
 }
 
 module.exports = {
+  settlePermissionReview,
+  REVIEW_CANCELLED,
   MAX_PERMISSION_BODY_BYTES,
   mapOpencodeV2ShellResource,
   shouldBypassCCBubble,

@@ -89,6 +89,7 @@ Settings 注册的自定义 HTTP Agent 是独立模型：`customApplications` �
 - `docs/project/release-process.md`：发版 checklist、release note 核对、tag 触发 GitHub 打包和资产确认
 - `docs/guides/copilot-setup.md`：Copilot CLI 自动同步说明、`COPILOT_HOME` 兼容性、手动配置备选模板
 - `docs/guides/dsh-setup.md`：DeepSeek Harness web profile 与桌面版的实验性 plugin 集成状态与普通审批集成
+- `docs/guides/codebuddy-native-interactions.md`：CodeBuddy 普通 HTTP 审批、原生答题/计划反馈、精确会话信任与支持/验证边界
 - `docs/guides/state-mapping.md`：状态 → 动画权威表
 - `docs/guides/guide-theme-creation.md`：主题作者指南
 - `docs/guides/setup-guide.md`：安装、远程 SSH、各 agent 接入

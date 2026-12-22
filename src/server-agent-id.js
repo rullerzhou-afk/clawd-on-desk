@@ -27,6 +27,7 @@ const HEADER_HOOK_AGENT_IDS = new Set(getAllAgents()
 const HOOK_SOURCE_AGENT_IDS = new Map([
   ["antigravity-hook", "antigravity-cli"],
   ["codex-official", "codex"],
+  ["codebuddy-hook", "codebuddy"],
   ["copilot-hook", "copilot-cli"],
   ["opencode-plugin", "opencode"],
   ["opencode-plugin-v2", "opencode"], // opencode 2.x `plugins`-key runtime (issue #1039)

@@ -96,6 +96,9 @@ const BUBBLE_STRINGS = {
     needsInput: "Needs Input",
     questionDeliveryUnconfirmed: "This answer was not confirmed. Answer in the agent.",
     goToTerminal: "Go to Terminal",
+    goToCodebuddy: "Go to CodeBuddy",
+    nativeDecisionSending: "Sending your choice to CodeBuddy…",
+    nativeDecisionUnconfirmed: "This choice was not confirmed. Continue in CodeBuddy.",
     submitAnswer: "Submit Answer",
     nextQuestion: "Next",
     previousQuestion: "Back",
@@ -160,6 +163,9 @@ const BUBBLE_STRINGS = {
     needsInput: "\u9700\u8981\u8F93\u5165",
     questionDeliveryUnconfirmed: "回答未获确认，请在代理中回答。",
     goToTerminal: "\u524D\u5F80\u7EC8\u7AEF",
+    goToCodebuddy: "前往 CodeBuddy",
+    nativeDecisionSending: "正在将选择送达 CodeBuddy…",
+    nativeDecisionUnconfirmed: "选择未获确认，请在 CodeBuddy 中继续。",
     submitAnswer: "\u63D0\u4EA4\u56DE\u7B54",
     nextQuestion: "\u4E0B\u4E00\u6B65",
     previousQuestion: "\u4E0A\u4E00\u6B65",
@@ -224,6 +230,9 @@ const BUBBLE_STRINGS = {
     needsInput: "需要回應",
     questionDeliveryUnconfirmed: "回答未獲確認，請在代理中回答。",
     goToTerminal: "跳至終端機",
+    goToCodebuddy: "前往 CodeBuddy",
+    nativeDecisionSending: "正在將選擇送達 CodeBuddy…",
+    nativeDecisionUnconfirmed: "選擇未獲確認，請在 CodeBuddy 中繼續。",
     submitAnswer: "送出答案",
     nextQuestion: "下一題",
     previousQuestion: "上一題",
@@ -288,6 +297,9 @@ const BUBBLE_STRINGS = {
     needsInput: "\uC785\uB825 \uD544\uC694",
     questionDeliveryUnconfirmed: "답변이 확인되지 않았습니다. 에이전트에서 답변하세요.",
     goToTerminal: "\uD130\uBBF8\uB110\uB85C \uC774\uB3D9",
+    goToCodebuddy: "CodeBuddy로 이동",
+    nativeDecisionSending: "CodeBuddy에 선택을 보내는 중…",
+    nativeDecisionUnconfirmed: "선택이 확인되지 않았습니다. CodeBuddy에서 계속하세요.",
     submitAnswer: "\uB2F5\uBCC0 \uC81C\uCD9C",
     nextQuestion: "\uB2E4\uC74C",
     previousQuestion: "\uC774\uC804",
@@ -352,6 +364,9 @@ const BUBBLE_STRINGS = {
     needsInput: "入力が必要",
     questionDeliveryUnconfirmed: "回答を確認できませんでした。エージェントで回答してください。",
     goToTerminal: "ターミナルへ移動",
+    goToCodebuddy: "CodeBuddyへ移動",
+    nativeDecisionSending: "選択をCodeBuddyに送信中…",
+    nativeDecisionUnconfirmed: "選択を確認できませんでした。CodeBuddyで続けてください。",
     submitAnswer: "回答を送信",
     nextQuestion: "次へ",
     previousQuestion: "戻る",
@@ -416,6 +431,9 @@ const BUBBLE_STRINGS = {
     needsInput: "Precisa de resposta",
     questionDeliveryUnconfirmed: "A resposta não foi confirmada. Responda no agente.",
     goToTerminal: "Ir para o terminal",
+    goToCodebuddy: "Ir para o CodeBuddy",
+    nativeDecisionSending: "Enviando sua escolha para o CodeBuddy…",
+    nativeDecisionUnconfirmed: "A escolha não foi confirmada. Continue no CodeBuddy.",
     submitAnswer: "Enviar resposta",
     nextQuestion: "Avançar",
     previousQuestion: "Voltar",
@@ -480,6 +498,9 @@ const BUBBLE_STRINGS = {
     needsInput: "Necesita una respuesta",
     questionDeliveryUnconfirmed: "No se confirmó la respuesta. Responde en el agente.",
     goToTerminal: "Ir a la terminal",
+    goToCodebuddy: "Ir a CodeBuddy",
+    nativeDecisionSending: "Enviando tu elección a CodeBuddy…",
+    nativeDecisionUnconfirmed: "No se confirmó la elección. Continúa en CodeBuddy.",
     submitAnswer: "Enviar respuesta",
     nextQuestion: "Siguiente",
     previousQuestion: "Atrás",
@@ -767,7 +788,16 @@ function resetBubbleContent() {
   compactContentOverflow = false;
 }
 
+function nativeDeliveryText(data) {
+  if (!data.isCodebuddyNative) return null;
+  if (data.questionDeliveryUnconfirmed) return bubbleText(data.lang, "nativeDecisionUnconfirmed");
+  if (data.questionAwaitingDelivery) return bubbleText(data.lang, "nativeDecisionSending");
+  return null;
+}
+
 function getCompactPreview(data) {
+  const deliveryText = nativeDeliveryText(data);
+  if (deliveryText) return deliveryText;
   if (data.isKiroDesktopNotify) {
     return [data.toolInput?.question, bubbleText(data.lang, "kiroReminderReadOnly")].filter(Boolean).join("\n\n");
   }
@@ -838,7 +868,8 @@ function applyPresentationView() {
   const compactPreview = getCompactPreview(data);
   compactBlock.textContent = compactPreview;
   if (!elicitationMode && !codexUserInputMode && typeof data.detailText === "string" && data.detailText) {
-    commandBlock.textContent = data.detailText;
+    const deliveryText = nativeDeliveryText(data);
+    commandBlock.textContent = deliveryText ? deliveryText + "\n\n" + data.detailText : data.detailText;
   }
   detailTruncation.textContent = data.detailTruncated
     ? bubbleText(data.lang, "contentTruncated")
@@ -1025,7 +1056,7 @@ function collectElicitationAnswers() {
 
     const answerText = getElicitationAnswerText(i);
     if (!answerText) return null;
-    if (currentData.isFamilyQuestion) {
+    if (currentData.isFamilyQuestion || currentData.isCodebuddyNative) {
       answers[String(i)] = elicitationAnswers[i].selected.map(key => key === ELICITATION_OTHER_KEY
         ? elicitationAnswers[i].otherText.trim() : getOptionAnswerLabel(question, key));
     } else {
@@ -1222,7 +1253,7 @@ function createElicitationQuestionCard(question, questionIndex) {
 function renderElicitationTerminalFallback(data) {
   const btn = document.createElement("button");
   btn.className = "btn-suggestion";
-  btn.textContent = bubbleText(currentLang, "goToTerminal");
+  btn.textContent = bubbleText(currentLang, data?.isCodebuddyNative ? "goToCodebuddy" : "goToTerminal");
     btn.addEventListener("click", () => {
       btn.textContent = "...";
       disableAll();
@@ -1231,7 +1262,8 @@ function renderElicitationTerminalFallback(data) {
       // deny as cancellation; deny-and-focus is normalized to a bodyless
       // no-decision, which lets Hermes open its native clarification UI and
       // ZCode keep its native question prompt.
-      window.bubbleAPI.decide(data && (data.isHermes || data.isZcode) ? "deny-and-focus" : "deny");
+      window.bubbleAPI.decide(data && (data.isHermes || data.isZcode || data.isCodebuddyNative)
+        ? "deny-and-focus" : "deny");
     });
   footerSecondary.appendChild(btn);
   footerSecondary.classList.toggle("visible", currentExpanded);
@@ -1240,7 +1272,7 @@ function renderElicitationTerminalFallback(data) {
 function renderRegularTerminalFallback(lang) {
   const btn = document.createElement("button");
   btn.className = "btn-suggestion";
-  btn.textContent = bubbleText(lang, "goToTerminal");
+  btn.textContent = bubbleText(lang, currentData?.isCodebuddyNative ? "goToCodebuddy" : "goToTerminal");
   btn.addEventListener("click", () => {
     disableAll();
     window.bubbleAPI.decide("deny-and-focus");
@@ -1413,7 +1445,8 @@ function show(data) {
     || data.toolName === "KimiPermission"
     || isNativeQuestionData(data)
     || data.isKiroDesktopNotify === true
-    || data.isFamilyQuestion === true;
+    || data.isFamilyQuestion === true
+    || data.isCodebuddyNative === true;
   if (currentData && !isPassiveRefresh) {
     currentData = {
       ...currentData,
@@ -1472,6 +1505,25 @@ function show(data) {
   elicitationMode = interactionIntent === "human-question"
     && interactionCapabilities.answerQuestions === true;
   setSessionTag(data);
+
+  if (data.isCodebuddyNative && (data.questionAwaitingDelivery || data.questionDeliveryUnconfirmed)) {
+    // A delivery update ends editing. Restoring the old plan/question draft
+    // would expose another Send button while the first mutation is in flight.
+    pendingRestoreState = null;
+    elicitationMode = false;
+    currentIsPlanReview = false;
+    planFeedbackMode = false;
+    currentExpanded = false;
+    headerTitle.textContent = "CodeBuddy";
+    toolPill.style.display = "none";
+    commandBlock.textContent = nativeDeliveryText(data)
+      + "\n\n" + (data.detailText || formatDetail(data.toolName, data.toolInput));
+    btnAllow.style.display = "none";
+    btnDeny.style.display = "none";
+    renderRegularTerminalFallback(data.lang);
+    revealCard();
+    return;
+  }
 
   if (interactionIntent === "human-question" && !elicitationMode) {
     // The adapter identified a real user decision but cannot safely encode an
@@ -1719,6 +1771,9 @@ function show(data) {
 
   // Button labels
   btnAllow.textContent = isPlanReview ? bubbleText(data.lang, "approve") : bubbleText(data.lang, "allow");
+  if (isPlanReview && data.isCodebuddyNative && data.nativeApprovalLabel) {
+    btnAllow.textContent = data.nativeApprovalLabel;
+  }
   btnDeny.textContent = isPlanReview ? bubbleText(data.lang, "reject") : bubbleText(data.lang, "deny");
 
   // Dynamic suggestion buttons
