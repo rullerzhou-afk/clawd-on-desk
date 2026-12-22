@@ -642,8 +642,103 @@ describe("DSH ask_user_question shares the read-only HUD rules", () => {
     const main = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
     assert.match(
       main,
-      /onSessionDeleted: \(sessionId\) => \{[\s\S]*?clearDshUserInputBubbles\(sessionId, "dsh-session-ended"\);[\s\S]*?\}/,
+      /onSessionDeleted: \(sessionId, reason\) => \{\s*agentRuntime\?\.clearKiroDesktopSession\(sessionId\);\s*agentRuntime\?\.clearCopilotTerminalWaitSession\(sessionId\);\s*claudeTurnAskReminder\.resolve\(sessionId\);\s*(?:\/\/[^\n]*\s*)*if \(reason !== "max-sessions-evict"\) clearDshUserInputBubbles\(sessionId, "dsh-session-ended"\);\s*\}/,
     );
+  });
+
+  it("keeps a DSH session row through unreachable stale cleanup while its question card stays open", (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+    const pending = [];
+    const deleted = [];
+    const state = makeState({
+      pendingPermissions: pending,
+      getStaleConfig: () => ({ workingStaleMs: 100, sessionStaleMs: 1000 }),
+      onSessionDeleted: (sessionId, reason) => deleted.push({ sessionId, reason }),
+    });
+    const id = makeSessionKey({ profileId: "local", rawSessionId: "dsh-open-unreachable" });
+    try {
+      state.updateSession(id, "working", "UserPromptSubmit", {
+        agentId: "deepseek-harness", profileId: "local",
+      });
+      pending.push({ sessionId: id, agentId: "deepseek-harness", res: null, isDshUserInputNotify: true });
+
+      t.mock.timers.tick(101);
+      state.cleanStaleSessions();
+      assert.equal(state.sessions.get(id).state, "idle");
+      assert.equal(state.sessions.get(id).pidReachable, false);
+
+      t.mock.timers.tick(1001);
+      state.cleanStaleSessions();
+      assert.equal(state.sessions.has(id), true, "unreachable cleanup waits for the question card");
+      assert.deepStrictEqual(deleted, []);
+    } finally {
+      state.cleanup();
+    }
+  });
+
+  it("deletes a stale DSH session when the open question card belongs to another session", (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+    const pending = [];
+    const deleted = [];
+    const state = makeState({
+      pendingPermissions: pending,
+      getStaleConfig: () => ({ workingStaleMs: 100, sessionStaleMs: 1000 }),
+      onSessionDeleted: (sessionId, reason) => deleted.push({ sessionId, reason }),
+    });
+    const id = makeSessionKey({ profileId: "local", rawSessionId: "dsh-other-card-row" });
+    const otherId = makeSessionKey({ profileId: "local", rawSessionId: "dsh-other-card-owner" });
+    try {
+      state.updateSession(id, "working", "UserPromptSubmit", {
+        agentId: "deepseek-harness", profileId: "local", agentPid: 4242,
+      });
+      pending.push({ sessionId: otherId, agentId: "deepseek-harness", res: null, isDshUserInputNotify: true });
+
+      t.mock.timers.tick(101);
+      state.cleanStaleSessions();
+      assert.equal(state.sessions.get(id).state, "idle");
+
+      t.mock.timers.tick(1001);
+      state.cleanStaleSessions();
+      assert.equal(state.sessions.has(id), false);
+      assert.deepStrictEqual(deleted, [{ sessionId: id, reason: "stale-delete-no-source" }]);
+    } finally {
+      state.cleanup();
+    }
+  });
+
+  it("reports max-sessions-evict when a new session evicts the oldest DSH row", (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+    const pending = [];
+    const deleted = [];
+    const state = makeState({
+      pendingPermissions: pending,
+      onSessionDeleted: (sessionId, reason) => deleted.push({ sessionId, reason }),
+    });
+    const ids = [];
+    try {
+      for (let index = 0; index < 20; index += 1) {
+        const id = makeSessionKey({ profileId: "local", rawSessionId: `dsh-cap-${index}` });
+        ids.push(id);
+        state.updateSession(id, "working", "UserPromptSubmit", {
+          agentId: "deepseek-harness", profileId: "local",
+        });
+        t.mock.timers.tick(1);
+      }
+      assert.equal(state.sessions.size, 20);
+      const oldestId = ids[0];
+      pending.push({ sessionId: oldestId, agentId: "deepseek-harness", res: null, isDshUserInputNotify: true });
+
+      const newestId = makeSessionKey({ profileId: "local", rawSessionId: "dsh-cap-new" });
+      state.updateSession(newestId, "working", "UserPromptSubmit", {
+        agentId: "deepseek-harness", profileId: "local",
+      });
+      assert.equal(state.sessions.size, 20);
+      assert.equal(state.sessions.has(oldestId), false);
+      assert.equal(state.sessions.has(newestId), true);
+      assert.deepStrictEqual(deleted, [{ sessionId: oldestId, reason: "max-sessions-evict" }]);
+    } finally {
+      state.cleanup();
+    }
   });
 });
 

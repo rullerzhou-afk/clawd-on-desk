@@ -9,7 +9,7 @@ const { parse } = require("jsonc-parser");
 const {
   registerMimocodePlugin, unregisterMimocodePlugin, resolveMimocodeConfigTargets, resolvePluginDir,
 } = require("../hooks/mimocode-install");
-const { MIMOCODE_PLUGIN_PACKAGE_NAME } = require("../hooks/opencode-family-jsonc");
+const { MIMOCODE_PLUGIN_PACKAGE_NAME, isManagedEntry } = require("../hooks/opencode-family-jsonc");
 const { buildCleanupOptionsForHome } = require("../hooks/cleanup-integrations");
 const { getAgentDescriptor } = require("../src/doctor-detectors/agent-descriptors");
 const { detectAgentInstallation } = require("../src/agent-installation-detector");
@@ -521,4 +521,27 @@ it("keeps the broad basename ownership rule for the MiMo Code CLI", t => {
   assert.deepEqual(parse(fs.readFileSync(cli, "utf8")).plugin, [resolvePluginDir(), "user-plugin"]);
   assert.equal(unregisterMimocodePlugin({ ...options, configPath: cli }).removed, 1);
   assert.deepEqual(parse(fs.readFileSync(cli, "utf8")).plugin, ["user-plugin"]);
+});
+
+it("recognizes a Clawd-owned Windows UNC Desktop plugin path", () => {
+  const entry = "\\\\host\\share\\clawd\\hooks\\mimocode-plugin";
+  const expectedDir = "//host/share/clawd/hooks/mimocode-plugin";
+  const fsImpl = {
+    statSync(file) {
+      if (file !== expectedDir) throw Object.assign(new Error("unexpected path"), { code: "ENOENT" });
+      return { isDirectory: () => true };
+    },
+    readFileSync(file, encoding) {
+      if (file !== `${expectedDir}/package.json` || encoding !== "utf8") {
+        throw new Error("unexpected path");
+      }
+      return JSON.stringify({ name: MIMOCODE_PLUGIN_PACKAGE_NAME });
+    },
+  };
+  assert.equal(isManagedEntry(
+    entry,
+    "/local/clawd/hooks/mimocode-plugin",
+    { pluginDirName: "mimocode-plugin", verifyPluginOwner: true },
+    fsImpl,
+  ), true);
 });

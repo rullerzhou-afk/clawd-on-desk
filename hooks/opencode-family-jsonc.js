@@ -77,7 +77,8 @@ function pluginDirOwnedByClawd(entry, fsImpl) {
   }
   if (!stat || typeof stat.isDirectory !== "function" || !stat.isDirectory()) return false;
   try {
-    const raw = fsImpl.readFileSync(path.posix.join(dir, "package.json"), "utf8");
+    // Preserve the leading double slash of Windows UNC paths; posix.join collapses it.
+    const raw = fsImpl.readFileSync(`${dir}/package.json`, "utf8");
     const pkg = JSON.parse(stripUtf8Bom(raw));
     return !!pkg && pkg.name === MIMOCODE_PLUGIN_PACKAGE_NAME;
   } catch {

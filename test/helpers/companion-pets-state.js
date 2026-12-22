@@ -1178,3 +1178,36 @@ test("a Notification without a preceding Stop still reads as waiting on the comp
   assert.equal(api.sessions.get("claude:s").awaitingInputSinceStop, false);
   assert.equal(read("cloud"), "notification");
 });
+
+test("a late Claude SubagentStop after Stop keeps the celebration and ignores the idle Notification", t => {
+  const { api, read } = timedHarness(t, catalog());
+  api.updateSession("claude:s", "thinking", "UserPromptSubmit", { agentId: "claude-code" });
+  t.mock.timers.tick(1000);
+  api.updateSession("claude:s", "attention", "Stop", { agentId: "claude-code" });
+  assert.equal(read("cloud"), "happy");
+  t.mock.timers.tick(2000);
+  api.updateSession("claude:s", "working", "SubagentStop", nativeSubagent("a"));
+  assert.equal(api.sessions.get("claude:s").state, "idle");
+  assert.equal(api.sessions.get("claude:s").awaitingInputSinceStop, false);
+  assert.equal(read("cloud"), "happy");
+  t.mock.timers.tick(2999);
+  assert.equal(read("cloud"), "happy");
+  t.mock.timers.tick(1);
+  assert.equal(read("cloud"), "idle");
+  t.mock.timers.tick(60000);
+  api.updateSession("claude:s", "notification", "Notification", { agentId: "claude-code" });
+  assert.equal(read("cloud"), "idle");
+  t.mock.timers.tick(10 * 60 * 1000);
+  assert.equal(read("cloud"), "idle");
+});
+
+test("a Claude Notification after a new prompt following Stop and SubagentStop still waits", t => {
+  const { api, read } = timedHarness(t, catalog());
+  api.updateSession("claude:s", "thinking", "UserPromptSubmit", { agentId: "claude-code" });
+  api.updateSession("claude:s", "attention", "Stop", { agentId: "claude-code" });
+  api.updateSession("claude:s", "working", "SubagentStop", nativeSubagent("a"));
+  api.updateSession("claude:s", "thinking", "UserPromptSubmit", { agentId: "claude-code" });
+  api.updateSession("claude:s", "notification", "Notification", { agentId: "claude-code" });
+  assert.equal(api.sessions.get("claude:s").awaitingInputSinceStop, false);
+  assert.equal(read("cloud"), "notification");
+});

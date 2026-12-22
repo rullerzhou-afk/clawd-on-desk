@@ -2913,11 +2913,12 @@ const _stateCtx = {
   isQoderDesktopSession: (session) => agentRuntime?.isQoderDesktopSession?.(session) === true,
   getCopilotTerminalWaitSessionIds: () => agentRuntime?.getCopilotTerminalWaitSessionIds() || new Set(),
   hasPendingClaudeTurnAskReminder: (sessionId) => claudeTurnAskReminder.isPending(sessionId),
-  onSessionDeleted: (sessionId) => {
+  onSessionDeleted: (sessionId, reason) => {
     agentRuntime?.clearKiroDesktopSession(sessionId);
     agentRuntime?.clearCopilotTerminalWaitSession(sessionId);
     claudeTurnAskReminder.resolve(sessionId);
-    clearDshUserInputBubbles(sessionId, "dsh-session-ended");
+    // Eviction only frees a slot; DSH may still be waiting for the answer.
+    if (reason !== "max-sessions-evict") clearDshUserInputBubbles(sessionId, "dsh-session-ended");
   },
   resyncKiroDesktopReminderCards: () => agentRuntime?.resyncKiroDesktopReminderCards(),
   onSessionAutomationLifecycleEnd: (payload) => {

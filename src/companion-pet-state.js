@@ -16,6 +16,26 @@ function isCompletionSignal(entry) {
     || (!entry.event && entry.state === "attention");
 }
 
+const COMPLETION_TRAIL_EVENTS = new Set([
+  "Notification",
+  "notification",
+  "SubagentStop",
+  "subagentStop",
+  "event_msg:token_count",
+]);
+
+// Claude sends a background SubagentStop 1.5-15s after Stop (#1060). It and
+// trailing notifications/token counts are not new progress, so the earlier
+// done event still owns completion until a real event arrives.
+function hasCompletedWithoutNewProgress(events) {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i] && events[i].event;
+    if (COMPLETION_TRAIL_EVENTS.has(event)) continue;
+    return isDoneEvent(event);
+  }
+  return false;
+}
+
 function displayedCompanionId(catalog, agentId) {
   if (!catalog?.enabled) return null;
   const owner = catalog.assignments[agentId];
@@ -48,16 +68,17 @@ function projectCompanionState(petId, catalog, {
     if (isWorkingLikeState(session.state) && getStatePriority(session.state) > getStatePriority(workState)) workState = session.state;
     if (session.state !== "idle") continue;
     const events = session.recentEvents || [];
+    const completedWithoutNewProgress = hasCompletedWithoutNewProgress(events);
     const last = events.findLast(entry => entry.event !== "event_msg:token_count" && (entry.event || entry.state === "attention"));
     // Claude's post-Stop idle Notification is not a request for input; let
     // the original Stop keep owning the celebration without extending it.
-    if (!session.awaitingInputSinceStop
+    if (!session.awaitingInputSinceStop && !completedWithoutNewProgress
       && (last?.event === "Notification" || last?.event === "notification")
       && isNotificationEnabled?.(session.agentId) !== false
       && (last.state === "attention" || last.state === "notification")) {
       return { state: "notification", expiresAt: null };
     }
-    if (session.awaitingInputSinceStop || isCompletionSignal(last)) {
+    if (session.awaitingInputSinceStop || completedWithoutNewProgress || isCompletionSignal(last)) {
       const stopAt = events.findLast(isCompletionSignal)?.at ?? session.lastStopAt;
       if (Number.isFinite(stopAt)) completedUntil = Math.max(completedUntil, stopAt + COMPLETION_DURATION_MS);
     }
