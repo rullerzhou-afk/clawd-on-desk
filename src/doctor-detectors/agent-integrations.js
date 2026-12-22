@@ -3050,7 +3050,7 @@ function checkAgent(descriptor, options) {
       .filter((target) => dirExists(options.fs, target.parentDir))
       .map((target) => checkFileMode({ ...descriptor, ...target }, options));
     if (checks.length) {
-      // MiMo preflights both profiles. A parse failure blocks the entire repair.
+      // MiMo preflights all profiles. A parse failure blocks the entire repair.
       const blocked = descriptor.agentId === "mimocode" && checks.find(check => check.status === "config-corrupt");
       const detail = blocked || checks.find((check) => check.status !== "ok") || checks[0];
       const fixable = !blocked && checks.map((check) => withAgentFixAction(check, descriptor))

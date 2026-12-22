@@ -10,6 +10,10 @@ const { makeFamilyInstaller } = require("./opencode-family-install");
 
 const installer = makeFamilyInstaller("mimocode");
 const cfg = getFamilyConfig("mimocode");
+// Desktop editions can be installed side by side in separate app-data
+// folders: "Xiaomi MiMo" is the China edition, "Xiaomi MiMo AI" the global
+// edition.
+const DESKTOP_EDITION_DIRS = ["Xiaomi MiMo", "Xiaomi MiMo AI"];
 // Desktop rewrites mimocode.json (including its built-in tools) at launch.
 // It merges plugin origins from the sibling .jsonc afterwards. Never let
 // the CLI's candidate selection or uninstall sweep touch the generated file.
@@ -37,20 +41,31 @@ function resolveMimocodeConfigTargets(options = {}, cleanup = false) {
   };
   if (options.configPath) return [cli];
 
-  const profile = path.join(appDataDir(home, options), "Xiaomi MiMo");
-  const engine = path.join(profile, "engine-config");
-  const configPath = path.join(engine, cfg.configFileName);
+  const appData = appDataDir(home, options);
   const fsImpl = options.fs || fs;
   const stat = file => fsImpl.lstatSync(file, { throwIfNoEntry: false });
-  try {
-    if (!stat(profile)?.isDirectory() || !stat(engine)?.isDirectory()) return [cli];
-    const marker = cleanup ? configPath : path.join(engine, "mimocode.json");
-    if (!stat(marker)?.isFile()) return [cli];
-  } catch (err) {
-    if (cleanup) throw err;
-    return [cli];
+  const targets = [cli];
+  for (const edition of DESKTOP_EDITION_DIRS) {
+    const profile = path.join(appData, edition);
+    const engine = path.join(profile, "engine-config");
+    const configPath = path.join(engine, cfg.configFileName);
+    try {
+      if (!stat(profile)?.isDirectory() || !stat(engine)?.isDirectory()) continue;
+      // Uninstall cannot rely on Desktop's generated mimocode.json (it may
+      // already be gone), so check Clawd's own mimocode.jsonc. Any existing
+      // type counts here; config preflight rejects a non-regular file.
+      if (cleanup) {
+        if (!stat(configPath)) continue;
+      } else if (!stat(path.join(engine, "mimocode.json"))?.isFile()) {
+        continue;
+      }
+    } catch (err) {
+      if (cleanup) throw err;
+      continue;
+    }
+    targets.push({ parentDir: engine, configPath, configCandidates: [configPath], mimocodeDesktop: true });
   }
-  return [cli, { parentDir: engine, configPath, configCandidates: [configPath], mimocodeDesktop: true }];
+  return targets;
 }
 
 function readMimocodeDesktopConfig(configPath, fsImpl = fs) {
@@ -65,42 +80,48 @@ function readMimocodeDesktopConfig(configPath, fsImpl = fs) {
   return tree;
 }
 
-function prepareDesktopEdit(options, cleanup) {
-  const [, target] = resolveMimocodeConfigTargets(options, cleanup);
-  if (!target) return null;
-  const { configPath } = target;
-  // Check both configs before the first write. The CLI editor would otherwise
-  // replace a non-object root or a malformed plugin field.
-  readMimocodeDesktopConfig(configPath);
+function prepareDesktopEdits(options, cleanup) {
+  const targets = resolveMimocodeConfigTargets(options, cleanup).slice(1);
+  if (!targets.length) return [];
+  // Check every Desktop config before the CLI or any Desktop write. An editor
+  // would otherwise replace a non-object root or a malformed plugin field in
+  // one edition while leaving the others half-updated.
+  for (const target of targets) readMimocodeDesktopConfig(target.configPath);
   const jsonc = require("./opencode-family-jsonc");
   const edit = cleanup ? jsonc.unregisterJsonc : jsonc.registerJsonc;
-  return () => edit({
-    cfg: desktopCfg, agentId: "mimocode", configPath,
-    pluginDir: options.pluginDir || installer.resolvePluginDir(), options,
-  });
+  const pluginDir = options.pluginDir || installer.resolvePluginDir();
+  return targets.map((target) => () => edit({
+    cfg: desktopCfg, agentId: "mimocode", configPath: target.configPath,
+    pluginDir, options,
+  }));
 }
 
 function registerMimocodePlugin(options = {}) {
-  const registerDesktop = prepareDesktopEdit(options, false);
-  if (!registerDesktop) return installer.register(options);
+  const desktopEdits = prepareDesktopEdits(options, false);
+  if (!desktopEdits.length) return installer.register(options);
   const cli = installer.register(options);
-  const desktop = registerDesktop();
-  if (cli.reason === "mimocode-not-found") return desktop;
+  const desktops = desktopEdits.map((edit) => edit());
+  // A missing CLI result carries "mimocode-not-found", which would make
+  // integration-sync treat a Desktop-only install as uninstalled.
+  const results = cli.reason === "mimocode-not-found" ? desktops : [cli, ...desktops];
   return {
-    ...cli, added: cli.added || desktop.added, created: cli.created || desktop.created,
-    skipped: cli.skipped && desktop.skipped, desktop,
+    ...results[0],
+    added: results.some((result) => result.added),
+    created: results.some((result) => result.created),
+    skipped: results.every((result) => result.skipped),
+    desktops,
   };
 }
 
 function unregisterMimocodePlugin(options = {}) {
-  const unregisterDesktop = prepareDesktopEdit(options, true);
+  const desktopEdits = prepareDesktopEdits(options, true);
   const cli = installer.unregister(options);
-  if (!unregisterDesktop) return cli;
-  const desktop = unregisterDesktop();
-  const removed = cli.removed + desktop.removed;
-  const result = { ...cli, removed, changed: removed > 0, skipped: !removed, desktop };
+  if (!desktopEdits.length) return cli;
+  const desktops = desktopEdits.map((edit) => edit());
+  const removed = desktops.reduce((total, result) => total + result.removed, cli.removed);
+  const result = { ...cli, removed, changed: removed > 0, skipped: !removed, desktops };
   if (options.backup === true) {
-    result.backupPaths = [...cli.backupPaths, ...desktop.backupPaths];
+    result.backupPaths = [...cli.backupPaths, ...desktops.flatMap((item) => item.backupPaths)];
     result.backupPath = result.backupPaths[0] || null;
   }
   return result;

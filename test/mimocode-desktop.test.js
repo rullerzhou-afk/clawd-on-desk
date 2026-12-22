@@ -7,29 +7,48 @@ const path = require("node:path");
 const { it } = require("node:test");
 const { parse } = require("jsonc-parser");
 const {
-  registerMimocodePlugin, unregisterMimocodePlugin, resolvePluginDir,
+  registerMimocodePlugin, unregisterMimocodePlugin, resolveMimocodeConfigTargets, resolvePluginDir,
 } = require("../hooks/mimocode-install");
 const { buildCleanupOptionsForHome } = require("../hooks/cleanup-integrations");
 const { getAgentDescriptor } = require("../src/doctor-detectors/agent-descriptors");
 const { detectAgentInstallation } = require("../src/agent-installation-detector");
 const { checkAgentIntegrations } = require("../src/doctor-detectors/agent-integrations");
 
-function fixture(t, platform = "win32") {
+function addDesktopEdition(appData, edition) {
+  const engine = path.join(appData, edition, "engine-config");
+  const generated = path.join(engine, "mimocode.json");
+  const desktop = path.join(engine, "mimocode.jsonc");
+  fs.mkdirSync(engine, { recursive: true });
+  fs.writeFileSync(generated, JSON.stringify({
+    plugin: [["file:///app/desktop-tools-plugin~123.mjs", { tools: ["present_files"] }]],
+  }));
+  return { engine, generated, desktop };
+}
+
+function fixture(t, platform = "win32", edition = "Xiaomi MiMo") {
   const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-mimo-desktop-"));
   t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
   const appData = path.join(homeDir, {
     win32: "AppData/Roaming", darwin: "Library/Application Support", linux: ".config",
   }[platform]);
-  const engine = path.join(appData, "Xiaomi MiMo", "engine-config");
-  const generated = path.join(engine, "mimocode.json");
-  const desktop = path.join(engine, "mimocode.jsonc");
+  const { generated, desktop } = addDesktopEdition(appData, edition);
   const cli = path.join(homeDir, ".config", "mimocode", "mimocode.jsonc");
-  fs.mkdirSync(engine, { recursive: true });
-  fs.writeFileSync(generated, JSON.stringify({
-    plugin: [["file:///app/desktop-tools-plugin~123.mjs", { tools: ["present_files"] }]],
-  }));
   const options = { homeDir, platform, env: {}, silent: true };
-  return { options, cli, generated, desktop };
+  return { options, cli, generated, desktop, appData };
+}
+
+function denyEditionReads(appData, edition) {
+  const profile = path.join(appData, edition);
+  return {
+    ...fs,
+    lstatSync(file, lstatOptions) {
+      const resolved = path.resolve(file);
+      if (resolved === profile || resolved.startsWith(profile + path.sep)) {
+        throw Object.assign(new Error("denied"), { code: "EACCES" });
+      }
+      return fs.lstatSync(file, lstatOptions);
+    },
+  };
 }
 
 function doctor(options) {
@@ -166,4 +185,178 @@ it("honors redirected AppData and removes its registration after the generated f
   const cleanup = buildCleanupOptionsForHome(options.homeDir, { ...options, appData });
   assert.equal(unregisterMimocodePlugin(cleanup.byAgent.mimocode).removed, 1);
   assert.deepEqual(parse(fs.readFileSync(configPath, "utf8")).plugin, []);
+});
+
+it("registers and diagnoses a global-edition-only Desktop install on Windows and macOS", t => {
+  for (const platform of ["win32", "darwin"]) {
+    const { options, cli, generated, desktop } = fixture(t, platform, "Xiaomi MiMo AI");
+    const before = fs.readFileSync(generated, "utf8");
+    assert.equal(detectAgentInstallation(getAgentDescriptor("mimocode"), options).detectedInstalled, true);
+    const beforeDoctor = doctor(options);
+    assert.equal(beforeDoctor.status, "not-connected");
+    assert.equal(beforeDoctor.configPath, desktop);
+    const result = registerMimocodePlugin(options);
+    assert.equal(result.added, true);
+    assert.equal(result.configPath, desktop);
+    assert.equal(result.reason, undefined);
+    assert.equal(fs.existsSync(cli), false);
+    assert.equal(fs.readFileSync(generated, "utf8"), before);
+    assert.deepEqual(parse(fs.readFileSync(desktop, "utf8")).plugin, [resolvePluginDir()]);
+    assert.equal(doctor(options).status, "ok");
+    assert.equal(doctor(options).configPath, desktop);
+    assert.equal(registerMimocodePlugin(options).skipped, true);
+  }
+});
+
+it("reports a missing global-edition Desktop registration even when the CLI is registered", t => {
+  const { options, cli, desktop } = fixture(t, "win32", "Xiaomi MiMo AI");
+  fs.mkdirSync(path.dirname(cli), { recursive: true });
+  fs.writeFileSync(cli, JSON.stringify({ plugin: [resolvePluginDir()] }));
+  const detail = doctor(options);
+  assert.equal(detail.status, "not-connected");
+  assert.equal(detail.configPath, desktop);
+  assert.ok(detail.fixAction);
+});
+
+it("registers and cleans up CLI plus both Desktop editions together", t => {
+  const { options, cli, generated, desktop, appData } = fixture(t);
+  const globalEdition = addDesktopEdition(appData, "Xiaomi MiMo AI");
+  const chinaBefore = fs.readFileSync(generated, "utf8");
+  const globalBefore = fs.readFileSync(globalEdition.generated, "utf8");
+  fs.mkdirSync(path.dirname(cli), { recursive: true });
+  fs.writeFileSync(cli, JSON.stringify({ plugin: [] }));
+  const result = registerMimocodePlugin(options);
+  assert.equal(result.added, true);
+  assert.equal(result.desktops.length, 2);
+  for (const file of [cli, desktop, globalEdition.desktop]) {
+    assert.deepEqual(parse(fs.readFileSync(file, "utf8")).plugin, [resolvePluginDir()]);
+  }
+  assert.equal(fs.readFileSync(generated, "utf8"), chinaBefore);
+  assert.equal(fs.readFileSync(globalEdition.generated, "utf8"), globalBefore);
+
+  assert.equal(doctor(options).status, "ok");
+  fs.writeFileSync(globalEdition.desktop, JSON.stringify({ plugin: [] }));
+  const missing = doctor(options);
+  assert.equal(missing.status, "not-connected");
+  assert.equal(missing.configPath, globalEdition.desktop);
+  assert.equal(registerMimocodePlugin(options).added, true);
+
+  const cleanup = buildCleanupOptionsForHome(options.homeDir, options).byAgent.mimocode;
+  const removed = unregisterMimocodePlugin(cleanup);
+  assert.equal(removed.removed, 3);
+  assert.equal(removed.backupPaths.length, 3);
+  assert.equal(removed.backupPath, removed.backupPaths[0]);
+  assert.equal(new Set(removed.backupPaths).size, 3);
+  for (const backupPath of removed.backupPaths) assert.equal(fs.existsSync(backupPath), true);
+  for (const file of [cli, desktop, globalEdition.desktop]) {
+    assert.deepEqual(parse(fs.readFileSync(file, "utf8")).plugin, []);
+  }
+});
+
+it("leaves the CLI and healthy Desktop edition untouched when another edition is corrupt", t => {
+  const { options, cli, generated, desktop, appData } = fixture(t);
+  const globalEdition = addDesktopEdition(appData, "Xiaomi MiMo AI");
+  fs.writeFileSync(globalEdition.desktop, "{ broken");
+  fs.mkdirSync(path.dirname(cli), { recursive: true });
+  fs.writeFileSync(cli, '{\n  // user CLI preferences\n  "plugin": ["vendor-third-party-plugin"],\n}\n');
+  const cliBefore = fs.readFileSync(cli);
+  const chinaBefore = fs.readFileSync(generated, "utf8");
+  const globalGeneratedBefore = fs.readFileSync(globalEdition.generated, "utf8");
+  assert.throws(() => registerMimocodePlugin(options), /mimocode\.jsonc/);
+  assert.deepEqual(fs.readFileSync(cli), cliBefore);
+  assert.equal(fs.existsSync(desktop), false);
+  assert.equal(fs.readFileSync(generated, "utf8"), chinaBefore);
+  assert.equal(fs.readFileSync(globalEdition.desktop, "utf8"), "{ broken");
+  assert.equal(fs.readFileSync(globalEdition.generated, "utf8"), globalGeneratedBefore);
+});
+
+it("still sees the global edition when the China edition directory cannot be read", t => {
+  const { options, appData } = fixture(t);
+  const globalEdition = addDesktopEdition(appData, "Xiaomi MiMo AI");
+  assert.equal(registerMimocodePlugin(options).added, true);
+  const unavailable = { ...options, fs: denyEditionReads(appData, "Xiaomi MiMo") };
+  assert.equal(detectAgentInstallation(getAgentDescriptor("mimocode"), unavailable).detectedInstalled, true);
+  const detail = doctor(unavailable);
+  assert.equal(detail.status, "ok");
+  assert.equal(detail.configPath, globalEdition.desktop);
+});
+
+it("throws when a Desktop edition is unreadable during cleanup but skips it during installation", t => {
+  const { options, appData } = fixture(t);
+  const globalEdition = addDesktopEdition(appData, "Xiaomi MiMo AI");
+  const unreadable = { ...options, fs: denyEditionReads(appData, "Xiaomi MiMo") };
+  assert.throws(
+    () => resolveMimocodeConfigTargets(unreadable, true),
+    (err) => err.code === "EACCES",
+  );
+  const targets = resolveMimocodeConfigTargets(unreadable, false);
+  assert.equal(targets.length, 2);
+  assert.equal(targets[0].parentDir, path.join(options.homeDir, ".config", "mimocode"));
+  assert.equal(targets[1].configPath, globalEdition.desktop);
+  assert.equal(targets[1].mimocodeDesktop, true);
+});
+
+it("reports added when only one Desktop edition is registered and skipped once both are", t => {
+  const { options, cli, desktop, appData } = fixture(t);
+  const globalEdition = addDesktopEdition(appData, "Xiaomi MiMo AI");
+  fs.writeFileSync(desktop, JSON.stringify({ plugin: [resolvePluginDir()] }));
+  assert.equal(fs.existsSync(cli), false);
+  const first = registerMimocodePlugin(options);
+  assert.equal(first.added, true);
+  assert.equal(first.created, true);
+  assert.equal(first.skipped, false);
+  assert.equal(first.reason, undefined);
+  assert.deepEqual(parse(fs.readFileSync(globalEdition.desktop, "utf8")).plugin, [resolvePluginDir()]);
+  const second = registerMimocodePlugin(options);
+  assert.equal(second.skipped, true);
+  assert.equal(second.added, false);
+  const cleanup = buildCleanupOptionsForHome(options.homeDir, options).byAgent.mimocode;
+  const removed = unregisterMimocodePlugin(cleanup);
+  assert.equal(removed.removed, 2);
+  assert.deepEqual(parse(fs.readFileSync(desktop, "utf8")).plugin, []);
+  assert.deepEqual(parse(fs.readFileSync(globalEdition.desktop, "utf8")).plugin, []);
+});
+
+it("throws on uninstall and leaves CLI and China edition untouched when the global edition config is not a regular file", t => {
+  const { options, cli, desktop, appData } = fixture(t);
+  const globalEdition = addDesktopEdition(appData, "Xiaomi MiMo AI");
+  fs.mkdirSync(path.dirname(cli), { recursive: true });
+  fs.writeFileSync(cli, JSON.stringify({ plugin: [] }));
+  assert.equal(registerMimocodePlugin(options).added, true);
+  fs.rmSync(globalEdition.desktop, { force: true });
+  fs.mkdirSync(globalEdition.desktop);
+  const cliBefore = fs.readFileSync(cli);
+  const chinaBefore = fs.readFileSync(desktop);
+  const cleanup = buildCleanupOptionsForHome(options.homeDir, options).byAgent.mimocode;
+  assert.throws(() => unregisterMimocodePlugin(cleanup), /Not a regular file/);
+  assert.deepEqual(fs.readFileSync(cli), cliBefore);
+  assert.deepEqual(fs.readFileSync(desktop), chinaBefore);
+});
+
+it("throws on uninstall and leaves CLI and China edition untouched when the global edition config is corrupt", t => {
+  const { options, cli, desktop, appData } = fixture(t);
+  const globalEdition = addDesktopEdition(appData, "Xiaomi MiMo AI");
+  fs.mkdirSync(path.dirname(cli), { recursive: true });
+  fs.writeFileSync(cli, JSON.stringify({ plugin: [] }));
+  assert.equal(registerMimocodePlugin(options).added, true);
+  fs.writeFileSync(globalEdition.desktop, "{ broken");
+  const cliBefore = fs.readFileSync(cli);
+  const chinaBefore = fs.readFileSync(desktop);
+  const cleanup = buildCleanupOptionsForHome(options.homeDir, options).byAgent.mimocode;
+  assert.throws(() => unregisterMimocodePlugin(cleanup), /invalid JSONC/);
+  assert.deepEqual(fs.readFileSync(cli), cliBefore);
+  assert.deepEqual(fs.readFileSync(desktop), chinaBefore);
+});
+
+it("adds the CLI plugin when both Desktop editions are already registered and the CLI config is empty", t => {
+  const { options, cli, desktop, appData } = fixture(t);
+  const globalEdition = addDesktopEdition(appData, "Xiaomi MiMo AI");
+  fs.writeFileSync(desktop, JSON.stringify({ plugin: [resolvePluginDir()] }));
+  fs.writeFileSync(globalEdition.desktop, JSON.stringify({ plugin: [resolvePluginDir()] }));
+  fs.mkdirSync(path.dirname(cli), { recursive: true });
+  fs.writeFileSync(cli, JSON.stringify({ plugin: [] }));
+  const result = registerMimocodePlugin(options);
+  assert.equal(result.added, true);
+  assert.equal(result.skipped, false);
+  assert.deepEqual(parse(fs.readFileSync(cli, "utf8")).plugin, [resolvePluginDir()]);
 });

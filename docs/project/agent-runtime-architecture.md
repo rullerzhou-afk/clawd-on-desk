@@ -600,7 +600,7 @@ opencode 托管 generation 注册（#1026）：
   modified/corrupt/unknown/owner-conflict needs-review 无 Fix，masked ambiguous 作为 supplementary warning
   只影响 modal attention，不改变 aggregate。
 
-MiMo Code CLI 与 Xiaomi MiMo Desktop 共用 `mimocode` 安装和启用状态。Desktop 的 Node 引擎按插件注册来源过滤，只保留 `MIMOCODE_CONFIG_DIR`（`Xiaomi MiMo/engine-config`）内的注册。Desktop 启动时重建 `mimocode.json`，再合并 `mimocode.jsonc` 的插件来源。安装器、Doctor 和清理流程将后者作为独立目标，禁止对桌面端套用 CLI 的多文件候选和清理规则。Windows 26.1209 验证，其他平台仅按相同目录结构探测。
+MiMo Code CLI 与 Xiaomi MiMo Desktop 共用 `mimocode` 安装和启用状态。Desktop 有国内版（`Xiaomi MiMo`）和国际版（`Xiaomi MiMo AI`）两个独立数据目录，可同时安装。Desktop 的 Node 引擎按插件注册来源过滤，只保留 `MIMOCODE_CONFIG_DIR`（`Xiaomi MiMo/engine-config` 或 `Xiaomi MiMo AI/engine-config`）内的注册。Desktop 启动时重建 `mimocode.json`，再合并 `mimocode.jsonc` 的插件来源。安装器、Doctor 和清理流程将每个已初始化的桌面版作为独立目标，禁止对桌面端套用 CLI 的多文件候选和清理规则。国内版在 Windows 26.1209 上验证过；国际版在 macOS 26.1120 和 26.1218 上验证过登记和加载，状态事件在 26.1120 上验证过，工具调用和权限气泡未验证。其他组合仅按相同目录结构探测。
 
 MiMo Code 状态同步（in-process plugin，~0ms 延迟）：
   MiMo Code 触发事件（session.created / session.status / message.part.updated 等）
