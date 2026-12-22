@@ -25,6 +25,12 @@ only. Existing third-party hooks and custom permission URLs remain intact.
   replace the session override.
   A warning opened for one live client cannot authorize a replaced or deleted
   session, even if that client reuses the same session ID before confirmation.
+- A session set to **Off** stays off while its row exists, even when CodeBuddy
+  repeats a session start or omits its process ID. Wider session trust ends at
+  those same points. Deleting the session clears either choice.
+- Some CodeBuddy tools arrive wrapped in `DeferExecuteTool`. Automation judges
+  the tool inside: a wrapped plan or question stays with you, and so does a
+  wrapper whose content cannot be read.
 - After submission the card says **Sending your choice to CodeBuddy…**.
   It closes only when delivery is confirmed. An uncertain result leaves a
   read-only card with **Go to CodeBuddy**; Clawd does not resend the choice.
@@ -35,7 +41,9 @@ only. Existing third-party hooks and custom permission URLs remain intact.
 
 Turning off CodeBuddy, its permission bubbles, the global permission bubble
 switch, or entering DND keeps native interactions in CodeBuddy. Clawd does not
-make a choice on behalf of the user in those cases.
+make a choice on behalf of the user in those cases. An IDE worker that is
+already attached asks Clawd every five seconds and leaves when one of these
+switches changes.
 
 ## Support and verification
 
@@ -166,7 +174,11 @@ Native interactions use the separate local `POST /codebuddy/interaction`:
    enables a second `interaction_check` immediately before native mutation.
 5. A confirmed native receipt closes the card. IDE question receipts require
    the exact completed question/answer pairs. A socket ACK alone is insufficient.
-   Unknown delivery disables all decision controls and never retries.
+   An approved IDE tool counts as delivered once its prompt has left the still
+   running turn, because its result appears only after the tool finishes.
+   Unknown delivery disables all decision controls and never retries. If the
+   tool was approved automatically and never had a card, the read-only card is
+   shown at that point.
 
 The native receipt deadline is separate from permission auto-close settings.
 Changing those settings cannot prolong Sending or dismiss an unconfirmed

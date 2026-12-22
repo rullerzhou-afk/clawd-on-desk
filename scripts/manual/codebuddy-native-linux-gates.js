@@ -141,11 +141,11 @@ async function main() {
       'const fs=require("node:fs"),trace=(f,v)=>fs.appendFileSync(' + JSON.stringify(out) + '+"/"+f,JSON.stringify(v)+"\\n");',
       'const cfg=require(' + JSON.stringify(path.join(root, "hooks/server-config")) + ');',
       'const post=cfg.postStateToRunningServer,discover=cfg.discoverClawdPort;',
-      'cfg.postStateToRunningServer=(body,opts,cb)=>{let p;try{p=typeof body==="string"?JSON.parse(body):body}catch{}return post(body,{...opts,runtimePort:' + ingress.port + ',preferredPort:' + ingress.port + '},(ok,info)=>{trace("state-posts.jsonl",{event:p?.event,sid:p?.session_id,client:p?.codebuddy_client,agentPid:p?.agent_pid,ok,info});cb(ok,info)});};',
+      'cfg.postStateToRunningServer=(body,opts,cb)=>{let p;try{p=typeof body==="string"?JSON.parse(body):body}catch{}return post(body,{...opts,runtimePort:' + ingress.port + ',preferredPort:' + ingress.port + '},(ok,info,...rest)=>{trace("state-posts.jsonl",{event:p?.event,sid:p?.session_id,client:p?.codebuddy_client,agentPid:p?.agent_pid,ok,info});cb(ok,info,...rest)});};',
       'cfg.discoverClawdPort=(opts,cb)=>discover({...opts,runtimePort:' + ingress.port + ',preferredPort:' + ingress.port + '},cb);',
       'const native=require(' + JSON.stringify(path.join(root, "hooks/codebuddy-native-interactions")) + ');',
       'let input="";process.stdin.on("data",b=>input+=b);process.stdin.on("end",()=>{try{const p=JSON.parse(input);trace("hooks.jsonl",{payload:{session_id:p.session_id,generation_id:p.generation_id,transcript_path:p.transcript_path,version:p.version,client:p.client,hook_event_name:p.hook_event_name}})}catch{}});',
-      'const start=native.startNativeInteractionWorker;native.startNativeInteractionWorker=async(p,m)=>{const r=await start(p,m);trace("worker-start.jsonl",{sid:p.session_id,version:p.version,result:r});return r;};',
+      'const start=native.startNativeInteractionWorker;native.startNativeInteractionWorker=async(p,m,...rest)=>{const r=await start(p,m,...rest);trace("worker-start.jsonl",{sid:p.session_id,version:p.version,result:r});return r;};',
       'const bridge=native.bridgeNativeInteraction;native.bridgeNativeInteraction=async(p,m)=>{trace("worker-pids.jsonl",{sid:p.session_id,pid:process.pid});const r=await bridge(p,m,{requestFn:async(origin,pathname,opts)=>{if(' + JSON.stringify(caseName) + '==="disable-after-selection"&&opts?.body?.interaction_check)await new Promise(r=>setTimeout(r,350));const r=await native.request(origin,pathname,opts);trace("native-http.jsonl",{pathname,status:r.status,check:opts?.body?.interaction_check===true,result:opts?.body?.interaction_result});return r;}});trace("bridge-results.jsonl",{sid:p.session_id,result:r});return r;};',
     ];
     fs.writeFileSync(preload, lines.join("\n"));

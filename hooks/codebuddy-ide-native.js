@@ -8,8 +8,8 @@ const { execFileSync } = require("child_process");
 const { withNativeFile } = require("./codebuddy-native-file");
 const { processAlive, createPidResolver, getPlatformConfig } = require("./shared-process");
 const { discoverClawdPort, CLAWD_SERVER_HEADER, CLAWD_SERVER_ID } = require("./server-config");
-const { PROTOCOL, ROUTE, MAX_BODY_BYTES, validateNativeDecision, authorizeNativeDecision,
-  matchesNativeQuestionReceipt } = require("./codebuddy-native-wire");
+const { PROTOCOL, ROUTE, MAX_BODY_BYTES, NATIVE_TOOL_APPROVAL_NAMES, sameNativeInteraction,
+  validateNativeDecision, authorizeNativeDecision, matchesNativeQuestionReceipt } = require("./codebuddy-native-wire");
 
 function readIdeEndpoint(metadata, { directory = path.join(os.homedir(), ".codebuddy", "ide-acp"),
   fsApi = fs, alive = processAlive, platform = process.platform, trace } = {}) {
@@ -182,9 +182,30 @@ function nativePending(state, interaction, turnId) {
   return allow && deny ? { ...permission, allow, deny } : null;
 }
 
+function pendingRequestIds(state) {
+  return [state?.pendingQuestion, ...(state?.pendingPermissions || [])].map(item => item?.requestId).filter(Boolean);
+}
+
+function sameNativePending(left, right) {
+  return !!left && !!right && left.allow === right.allow && left.deny === right.deny
+    && left.approvalLabel === right.approvalLabel
+    && JSON.stringify(left.questions) === JSON.stringify(right.questions);
+}
+
+// True only when Clawd itself says this turn no longer wants native cards:
+// CodeBuddy or its bubbles were turned off, DND started, or the session moved
+// on. An unreachable server is not an answer; the worker's own guard covers it.
+async function nativeCardsRevoked(port, identity, requestFn) {
+  try {
+    const response = await requestFn("http://127.0.0.1:" + port, ROUTE, { method: "POST",
+      body: { ...identity, interaction_gate: true }, timeoutMs: 1500 });
+    return response.headers[CLAWD_SERVER_HEADER] === CLAWD_SERVER_ID && response.status === 204;
+  } catch { return false; }
+}
+
 async function bridgeIdeNative(payload, metadata, { readInteraction, readRecords, requestFn,
   endpoint, endpoints, connectFn = connectIdeBridge, port,
-  waitMs = 580000, pollMs = 500, trace } = {}) {
+  waitMs = 580000, pollMs = 500, gateCheckMs = 5000, trace } = {}) {
   if (!readInteraction || !requestFn) return false;
   const candidates = endpoints || (endpoint ? [endpoint] : findIdeEndpoints(metadata));
   if (!candidates.length) return false;
@@ -256,16 +277,27 @@ async function bridgeIdeNative(payload, metadata, { readInteraction, readRecords
     if (!port) return false;
     const until = Date.now() + waitMs;
     const initialTurnDeadline = Date.now() + 10000;
+    const identity = { agent_id: "codebuddy", hook_source: "codebuddy-native", interaction_protocol: PROTOCOL,
+      version: payload.version, codebuddy_client: "CodeBuddyIDE", session_id: payload.session_id,
+      generation_id: ownerTurn, transcript_path: payload.transcript_path };
+    let gateCheckedAt = Date.now();
     let waiting;
     while (!bridge.closed && Date.now() < until) {
       const currentTurn = state?.currentRequestId?.replace(/-/g, "");
       if (currentTurn === ownerTurn) seenTurn = true;
       else if (seenTurn || Date.now() > initialTurnDeadline) break;
+      if (Date.now() - gateCheckedAt >= gateCheckMs) {
+        gateCheckedAt = Date.now();
+        if (await nativeCardsRevoked(port, identity, requestFn)) break;
+      }
       // Streamed pending state is the discovery signal. Idle/model work does
       // not cause transcript polling, and an early prompt hook waits for its
       // own turn instead of treating the previous idle snapshot as its end.
       const hasNativePending = state?.pendingQuestion || state?.pendingPermissions?.length;
-      const interaction = seenTurn && hasNativePending ? readInteraction() : null;
+      // A request already offered and handed back stays pending until the user
+      // answers in CodeBuddy; there is nothing left to read for it.
+      const needsRead = (waiting && !waiting.done) || pendingRequestIds(state).some(id => !submitted.has(id));
+      const interaction = seenTurn && hasNativePending && needsRead ? readInteraction() : null;
       const pending = interaction && nativePending(state, interaction, ownerTurn);
       const signature = JSON.stringify(state);
       if (signature !== previousState) {
@@ -273,16 +305,17 @@ async function bridgeIdeNative(payload, metadata, { readInteraction, readRecords
         trace?.({ stage: "state", state, tool: interaction?.toolName, callId: interaction?.toolUseId, pending: !!pending });
       }
       if (waiting && (!pending || waiting.toolUseId !== interaction?.toolUseId || waiting.done)) {
-        if (!waiting.done && !waiting.nativeCommitted) waiting.controller.abort();
+        if (!waiting.done && !waiting.nativeCommitted) {
+          waiting.controller.abort();
+          // Withdrawn by us, not answered: offer it again if it is still open.
+          submitted.delete(waiting.toolUseId);
+        }
         waiting = null;
       }
       if (pending && !submitted.has(interaction.toolUseId) && !waiting) {
         submitted.add(interaction.toolUseId);
         const controller = new AbortController(); controllers.add(controller);
-        const body = { ...metadata, agent_id: "codebuddy", hook_source: "codebuddy-native",
-          ...(metadata.orca_pane_key ? { orca_pane_key: metadata.orca_pane_key } : {}),
-          interaction_protocol: PROTOCOL, version: payload.version, codebuddy_client: "CodeBuddyIDE",
-          session_id: payload.session_id, generation_id: ownerTurn, transcript_path: payload.transcript_path,
+        const body = { ...metadata, ...identity,
           tool_name: interaction.toolName, tool_use_id: interaction.toolUseId, tool_input: interaction.toolInput,
           ...(pending.approvalLabel ? { approval_label: pending.approvalLabel } : {}),
           ...(interaction.plan ? { plan_preview: interaction.plan } : {}) };
@@ -298,12 +331,17 @@ async function bridgeIdeNative(payload, metadata, { readInteraction, readRecords
             const value = JSON.parse(response.text); confirmation = value.confirmation_token;
             if (!/^[a-f0-9]{64}$/.test(confirmation || "")) return;
             const decision = validateNativeDecision(interaction, value.decision);
-            const current = readInteraction(), native = nativePending(state, interaction, ownerTurn);
-            if (!decision || !native || current?.toolUseId !== interaction.toolUseId
-              || JSON.stringify(current.toolInput) !== JSON.stringify(interaction.toolInput)
-              || native.allow !== pending.allow || native.approvalLabel !== pending.approvalLabel) return;
-            if (!await authorizeNativeDecision(port, body, confirmation, requestFn, controller.signal)
-              || controller.signal.aborted || !nativePending(state, interaction, ownerTurn)) return;
+            // Both CodeBuddy's prompt and the transcript can change while Clawd
+            // is answering, so compare them with the card again afterwards.
+            const unchangedNative = () => {
+              const native = nativePending(state, interaction, ownerTurn);
+              return sameNativePending(native, pending) && sameNativeInteraction(readInteraction(), interaction)
+                ? native : null;
+            };
+            if (!decision || !unchangedNative()) return;
+            if (!await authorizeNativeDecision(port, body, confirmation, requestFn, controller.signal)) return;
+            const native = unchangedNative();
+            if (!native || controller.signal.aborted || bridge.closed) return;
             active.nativeCommitted = true;
             controllers.delete(controller);
             const params = { conversationId: payload.session_id, requestId: interaction.toolUseId };
@@ -335,6 +373,14 @@ async function bridgeIdeNative(payload, metadata, { readInteraction, readRecords
                 accepted = decision.answers ? matchesNativeQuestionReceipt(interaction, decision, result)
                   : decision.behavior === "deny" ? result.status === "incomplete" : result.status !== "incomplete";
                 break;
+              }
+              // A tool result only appears once the tool has finished, which can
+              // take minutes. For an approval it is enough that this exact
+              // prompt has left the still running turn.
+              if (decision.behavior === "allow" && NATIVE_TOOL_APPROVAL_NAMES.has(interaction.toolName)
+                && !bridge.closed && state?.currentRequestId?.replace(/-/g, "") === ownerTurn
+                && state.hasInflight === true && !pendingRequestIds(state).includes(interaction.toolUseId)) {
+                accepted = true; break;
               }
               // The IDE's explicit plan rejection ends the turn without a
               // function_call_result. Its exact pending ID disappears and the

@@ -6,12 +6,18 @@ const path = require("path");
 const { spawn } = require("child_process");
 const { discoverClawdPort, CLAWD_SERVER_HEADER, CLAWD_SERVER_ID } = require("./server-config");
 const { PROTOCOL, ROUTE, SESSION_RE, TURN_RE, MAX_BODY_BYTES,
-  NATIVE_TOOL_APPROVAL_NAMES, supportedVersion, validateNativeDecision, authorizeNativeDecision } = require("./codebuddy-native-wire");
+  NATIVE_TOOL_APPROVAL_NAMES, supportedVersion, unwrapDeferredTool, sameNativeInteraction,
+  validateNativeDecision, authorizeNativeDecision } = require("./codebuddy-native-wire");
 const { bridgeIdeNative } = require("./codebuddy-ide-native");
 const { withNativeFile } = require("./codebuddy-native-file");
 const workerClaims = require("./codebuddy-native-worker-claims");
 const MAX_TRANSCRIPT_BYTES = 512 * 1024;
 const WAIT_MS = 580000;
+// CodeBuddy appends to the transcript while it is being read, so one read can
+// see half a line or a changed size. Without a retry, that would look like the
+// call was already answered.
+const TRANSCRIPT_READ_ATTEMPTS = 3;
+const TRANSCRIPT_RETRY_MS = 20;
 
 function nativeOrigin(value) {
   try {
@@ -56,24 +62,37 @@ function readTranscript(payload, fsApi = fs, platform = process.platform) {
   if (typeof sid !== "string" || typeof payload?.generation_id !== "string"
     || !SESSION_RE.test(sid) || !TURN_RE.test(payload.generation_id)
     || typeof file !== "string" || !path.isAbsolute(file) || path.basename(file) !== sid + ".jsonl") return null;
+  for (let attempt = 1; ; attempt++) {
+    const { records, midWrite } = readTranscriptOnce(file, fsApi, platform);
+    if (!midWrite || attempt === TRANSCRIPT_READ_ATTEMPTS) return records;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, TRANSCRIPT_RETRY_MS);
+  }
+}
+
+// `midWrite` is only about the content. A file that fails the identity checks
+// in withNativeFile is refused outright and never read again.
+function readTranscriptOnce(file, fsApi, platform) {
+  let midWrite = false;
+  let records = null;
   try {
-    return withNativeFile(file, fsApi, platform, (fd, stat) => {
+    withNativeFile(file, fsApi, platform, (fd, stat) => {
       const size = Number(stat.size);
-      if (!Number.isSafeInteger(size)) return null;
+      if (!Number.isSafeInteger(size)) return;
       const start = Math.max(0, size - MAX_TRANSCRIPT_BYTES);
       const buffer = Buffer.alloc(size - start);
       const count = fsApi.readSync(fd, buffer, 0, buffer.length, start);
       const after = fsApi.fstatSync(fd, { bigint: true });
-      if (count !== buffer.length || after.size !== stat.size || after.mtimeNs !== stat.mtimeNs) return null;
+      if (count !== buffer.length || after.size !== stat.size || after.mtimeNs !== stat.mtimeNs) {
+        midWrite = true;
+        return;
+      }
       const lines = buffer.toString("utf8").split("\n");
       if (start) lines.shift();
-      const records = [];
-      for (const line of lines) {
-        if (line.trim()) records.push(JSON.parse(line));
-      }
-      return records;
+      try { records = lines.filter(line => line.trim()).map(line => JSON.parse(line)); }
+      catch { midWrite = true; }
     });
-  } catch { return null; }
+  } catch { return { records: null, midWrite: false }; }
+  return { records, midWrite };
 }
 
 // Replay hydrates an offline copy and marks unfinished calls cancelled. Only
@@ -101,10 +120,8 @@ function readNativeInteraction(payload, fsApi = fs, { includeTools = false, plat
     if (!input || typeof input !== "object" || Array.isArray(input)) return null;
     let toolName = item.name;
     if (toolName === "DeferExecuteTool") {
-      if (input.toolName !== "ExitPlanMode" || !input.params || typeof input.params !== "object"
-        || Array.isArray(input.params)) continue;
-      toolName = "ExitPlanMode";
-      input = input.params;
+      ({ toolName, toolInput: input } = unwrapDeferredTool(toolName, input));
+      if (toolName !== "ExitPlanMode") continue;
     }
     const content = item.providerData?.toolResult?.content;
     const plan = toolName === "ExitPlanMode" && typeof content === "string"
@@ -233,11 +250,7 @@ async function resolveNativeInteraction(origin, payload, interaction, decision, 
   let connection;
   let sequence = 0;
   const headers = { Accept: "application/json, text/event-stream" };
-  const current = () => {
-    const value = readInteraction();
-    return value && value.toolName === interaction.toolName && value.toolUseId === interaction.toolUseId
-      && JSON.stringify(value.toolInput) === JSON.stringify(interaction.toolInput);
-  };
+  const current = () => sameNativeInteraction(readInteraction(), interaction);
   const rpc = async (method, params) => {
     const id = ++sequence;
     return rpcResult(await requestFn(origin, "/api/v1/acp", { method: "POST", headers,
@@ -293,11 +306,7 @@ async function bridgeNativeInteraction(payload, metadata = {}, options = {}) {
     tool_input: interaction.toolInput, ...(interaction.plan ? { plan_preview: interaction.plan } : {}) };
   if (Buffer.byteLength(JSON.stringify(body), "utf8") > MAX_BODY_BYTES) return false;
   const controller = new AbortController();
-  const current = () => {
-    const value = readInteraction();
-    return value && value.toolName === interaction.toolName && value.toolUseId === interaction.toolUseId
-      && JSON.stringify(value.toolInput) === JSON.stringify(interaction.toolInput);
-  };
+  const current = () => sameNativeInteraction(readInteraction(), interaction);
   let poll;
   let port;
   let confirmation;

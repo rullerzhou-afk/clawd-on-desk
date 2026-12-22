@@ -628,7 +628,7 @@ function createSessionAutomationCoordinator(options = {}) {
     return Object.freeze(results);
   }
 
-  function clearIdentity(identity, reason = "session-ended") {
+  function clearIdentity(identity, reason = "session-ended", { keepOff = false } = {}) {
     invalidateConfirmations(identity.agentId, identity.sessionId);
     for (const entry of [...listPending()]) {
       if (!entry || entry.agentId !== identity.agentId || entry.sessionId !== identity.sessionId) continue;
@@ -637,6 +637,10 @@ function createSessionAutomationCoordinator(options = {}) {
         cancelSessionTrustCandidate(entry, { reason, preserveActive: false });
         entry.sessionTrustCandidate = null;
       }
+    }
+    const record = store.get(identity);
+    if (keepOff && record && record.mode === MODE_OFF) {
+      return Object.freeze({ status: "equivalent", record });
     }
     return store.clearIdentity(identity, reason);
   }
@@ -658,7 +662,11 @@ function createSessionAutomationCoordinator(options = {}) {
     if (!payload || typeof payload !== "object") return;
     const agentId = typeof payload.agentId === "string" ? payload.agentId.trim() : "";
     const sessionId = typeof payload.sessionId === "string" ? payload.sessionId.trim() : "";
-    if (agentId && sessionId) clearIdentity({ agentId, sessionId }, payload.reason);
+    if (!agentId || !sessionId) return;
+    // While the session row survives, losing its verified identity withdraws a
+    // grant but not the user's own "off": dropping that would hand the session
+    // to a broader global mode. Removing the row clears both.
+    clearIdentity({ agentId, sessionId }, payload.reason, { keepOff: payload.sessionRetained === true });
   }
 
   return Object.freeze({

@@ -3265,7 +3265,8 @@ function updateSession(sessionId, state, event, opts = {}) {
         && normalizedSessionAutomationIdentity && normalizedSessionAutomationIdentity.eligible !== true));
   if (srcAgentId === "codebuddy" && existing && !SESSION_END_EVENTS.has(event)
     && (event === "SessionStart" || codebuddyIdentityChanged)) {
-    ctx.onSessionAutomationLifecycleEnd?.({ agentId: "codebuddy", sessionId, reason: "codebuddy-identity-changed" });
+    ctx.onSessionAutomationLifecycleEnd?.({ agentId: "codebuddy", sessionId,
+      reason: "codebuddy-identity-changed", sessionRetained: true });
     clearCodebuddyNativePermissions(sessionId, "CodeBuddy identity changed");
   }
   const srcGhosttyTerminalId = normalizeGhosttyTerminalId(ghosttyTerminalId) || (existing && existing.ghosttyTerminalId) || null;
@@ -4214,7 +4215,8 @@ function cleanStaleSessions() {
   for (const [id, s] of sessions) {
     if (s.agentId === "codebuddy" && s.sessionAutomationIdentity?.eligible === true
       && (!s.agentPid || !isProcessAlive(s.agentPid))) {
-      ctx.onSessionAutomationLifecycleEnd?.({ agentId: "codebuddy", sessionId: id, reason: "codebuddy-process-exit" });
+      ctx.onSessionAutomationLifecycleEnd?.({ agentId: "codebuddy", sessionId: id,
+        reason: "codebuddy-process-exit", sessionRetained: true });
       clearCodebuddyNativePermissions(id, "CodeBuddy process exited");
       s.sessionAutomationIdentity = Object.freeze({ eligible: false, reason: "codebuddy-process-exit" });
       snapshotRefreshNeeded = true;

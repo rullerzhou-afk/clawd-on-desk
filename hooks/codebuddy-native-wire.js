@@ -12,6 +12,28 @@ const TURN_RE = /^[0-9a-f]{32}$/i;
 const MAX_BODY_BYTES = 256 * 1024;
 const NATIVE_TOOL_APPROVAL_NAMES = new Set(["Bash", "Read", "Write", "Edit", "Glob", "Grep", "PowerShell"]);
 
+// CodeBuddy can run a tool through a generic wrapper whose input names the real
+// one. Decide on the real tool: the wrapper may hold a plan or a question. An
+// unreadable or nested wrapper has no known tool, so it gets an empty name.
+function unwrapDeferredTool(toolName, toolInput) {
+  if (typeof toolName !== "string" || toolName.trim().toLowerCase() !== "deferexecutetool") {
+    return { toolName, toolInput };
+  }
+  const innerName = typeof toolInput?.toolName === "string" ? toolInput.toolName.trim() : "";
+  const params = toolInput?.params;
+  if (!innerName || innerName.toLowerCase() === "deferexecutetool"
+    || !params || typeof params !== "object" || Array.isArray(params)) return { toolName: "", toolInput: {} };
+  return { toolName: innerName, toolInput: params };
+}
+
+// The user decided on exactly this content. Any difference, including the plan
+// text shown on the card, means the decision no longer applies.
+function sameNativeInteraction(left, right) {
+  return !!left && !!right && left.toolName === right.toolName && left.toolUseId === right.toolUseId
+    && left.plan === right.plan
+    && JSON.stringify(left.toolInput) === JSON.stringify(right.toolInput);
+}
+
 function supportedVersion(version, client) {
   // Independently reviewed runtimes only authorize their own carrier, not
   // the other client or adjacent patches.
@@ -108,6 +130,6 @@ async function authorizeNativeDecision(port, body, token, requestFn, signal) {
 }
 
 module.exports = { PROTOCOL, ROUTE, SESSION_RE, TURN_RE, MAX_BODY_BYTES,
-  NATIVE_TOOL_APPROVAL_NAMES, supportedVersion, prepareNativeRequest, validateNativeDecision, nativeAnswersFromIndexed };
+  NATIVE_TOOL_APPROVAL_NAMES, supportedVersion, unwrapDeferredTool, sameNativeInteraction, prepareNativeRequest, validateNativeDecision, nativeAnswersFromIndexed };
 module.exports.authorizeNativeDecision = authorizeNativeDecision;
 module.exports.matchesNativeQuestionReceipt = matchesNativeQuestionReceipt;

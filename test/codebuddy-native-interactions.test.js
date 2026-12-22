@@ -7,7 +7,7 @@ const path = require("node:path");
 const os = require("node:os");
 const http = require("node:http");
 const { once } = require("node:events");
-const { nativeOrigin, readNativeInteraction, resolveNativeInteraction,
+const { nativeOrigin, readTranscript, readNativeInteraction, resolveNativeInteraction,
   bridgeNativeInteraction, rpcResult, deliverPlanFeedback, request } = require("../hooks/codebuddy-native-interactions");
 const { PROTOCOL, ROUTE, supportedVersion, prepareNativeRequest, validateNativeDecision, matchesNativeQuestionReceipt } = require("../hooks/codebuddy-native-wire");
 const { isCodebuddyAgentCommandLine } = require("../hooks/codebuddy-hook");
@@ -267,4 +267,24 @@ test("question receipts require exact question/answer pairs and a completed resu
   }
   assert.equal(matchesNativeQuestionReceipt(interaction, decision,
     { ...result(" · First? → A\n · Second? → B"), status: "incomplete" }), false);
+});
+
+test("a transcript caught mid-append is read again, a broken one is not trusted", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clawd-codebuddy-append-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, sid + ".jsonl"), payload = { session_id: sid, generation_id: turn, transcript_path: file };
+  const line = JSON.stringify({ type: "function_call", sessionId: sid });
+  let reads = 0;
+  const appendingFs = completeAfter => ({ ...fs, readSync(fd, buffer, ...rest) {
+    const count = fs.readSync(fd, buffer, ...rest);
+    if (++reads === completeAfter) fs.writeFileSync(file, line + "\n" + line + "\n");
+    return count;
+  } });
+  fs.writeFileSync(file, line + "\n" + line.slice(0, 10));
+  assert.equal(readTranscript(payload, appendingFs(1)).length, 2);
+  assert.equal(reads, 2);
+  reads = 0;
+  fs.writeFileSync(file, line + "\n" + line.slice(0, 10));
+  assert.equal(readTranscript(payload, appendingFs(0)), null);
+  assert.equal(reads, 3, "a permanently broken file costs a bounded number of reads");
 });

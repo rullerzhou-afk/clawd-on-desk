@@ -172,7 +172,7 @@ test("explicit invalid CodeBuddy state fields cannot inherit verified metadata",
     { transcript_path: 17 }, { transcript_path: "relative.jsonl" }, { agent_pid: null }, { agent_pid: "" },
     { agent_pid: String(process.pid) }, { agent_pid: 0 }, { agent_pid: 1.5 }, { source_pid: null }, { source_pid: "" }];
   for (const patch of patches) {
-    const h = await liveStateTrustHarness(t);
+    const h = await liveStateTrustHarness(t, { mode: "auto-tools" });
     await h.send("PreToolUse", patch);
     assert.equal(h.store.list().length, 0, JSON.stringify(patch));
     assert.equal(h.state.sessions.get(canonical(sid)).sessionAutomationIdentity.eligible, false, JSON.stringify(patch));
@@ -189,7 +189,7 @@ test("partial updates keep pending Dashboard confirmation while explicit identit
     await h.send("PreToolUse", boundary || {}, boundary ? [] : ["codebuddy_client", "transcript_path", "agent_pid"]);
     release({ confirmed: true });
     assert.equal((await granting).status, boundary ? "unavailable" : "applied", JSON.stringify(boundary));
-    assert.equal(h.store.list()[0]?.mode, boundary ? undefined : "auto-tools");
+    assert.equal(h.store.list()[0]?.mode, boundary ? "off" : "auto-tools");
   }
 });
 
@@ -210,7 +210,7 @@ test("partial state cannot initialize authority for a fresh session and transien
 
 test("partial raw WSL and nonboolean headless state cannot regain local authority", async t => {
   for (const patch of [{ wsl_sourced: true }, { headless: "false" }]) {
-    const h = await liveStateTrustHarness(t);
+    const h = await liveStateTrustHarness(t, { mode: "auto-tools" });
     await h.send("PreToolUse", patch, ["codebuddy_client"]);
     assert.equal(h.state.sessions.get(canonical(sid)).sessionAutomationIdentity.eligible, false, JSON.stringify(patch));
     assert.equal(h.store.list().length, 0); assert.equal(h.lifecycle.length, 1);
@@ -485,4 +485,66 @@ test("state lifecycle invalidates trust on restart, process replacement and exit
     assert.equal(state.sessions.get(canonical(sid)).sessionAutomationIdentity.eligible, false);
     assert.ok(state.sessions.has(canonical(sid)), "the live IDE source still owns the session row");
   } finally { state.cleanup(); }
+});
+
+// Under global unattended, losing a session's "off" means its next tool runs
+// without asking. Windows prompts really do arrive without a PID after a cache
+// miss, and CodeBuddy may repeat SessionStart inside one conversation.
+for (const [name, client, event, patch, omitted] of [
+  ["a repeated CLI SessionStart", "CLI", "SessionStart", {}, []],
+  ["an IDE SessionStart for a new turn", "CodeBuddyIDE", "SessionStart", { codebuddy_generation_id: "b".repeat(32) }, []],
+  ["a prompt without process fields", "CodeBuddyIDE", "UserPromptSubmit", {}, ["agent_pid", "source_pid", "pid_chain"]],
+  ["a tool event with an empty source PID", "CLI", "PreToolUse", { source_pid: null }, ["agent_pid", "pid_chain"]],
+]) {
+  test(`${name} withdraws auto-tools but keeps an explicit off`, async t => {
+    const trusted = await liveStateTrustHarness(t, { client, mode: "auto-tools" });
+    await trusted.send(event, patch, omitted);
+    assert.equal(trusted.store.list().length, 0, "the wider grant does not outlive the verified identity");
+
+    const h = await liveStateTrustHarness(t, { client, mode: "off" });
+    await h.send(event, patch, omitted);
+    assert.equal(h.store.list()[0]?.mode, "off");
+    const request = h.request();
+    await waitUntil(() => request.settled || h.h.permission.pendingPermissions.length === 1,
+      "the next Write should reach its card");
+    assert.equal(request.settled, false, "global unattended must not answer for a session set to off");
+    h.h.permission.resolvePermissionEntry(h.h.permission.pendingPermissions[0], "no-decision");
+    await request.response;
+  });
+}
+
+test("an explicit off outlives its process while the row stays, and ends with the session", async t => {
+  const carrier = await ownedCarrier(t);
+  const h = await liveStateTrustHarness(t);
+  await h.send("SessionStart", { agent_pid: carrier.pid });
+  assert.equal(h.store.list()[0]?.mode, "off");
+  const exited = once(carrier, "exit"); carrier.kill(); await exited;
+  h.state.cleanStaleSessions();
+  assert.ok(h.lifecycle.some(event => event.reason === "codebuddy-process-exit"));
+  assert.equal(h.state.sessions.has(canonical(sid)), true, "the IDE source is still alive");
+  assert.equal(h.store.list()[0]?.mode, "off");
+  await h.send("SessionEnd");
+  assert.equal(h.state.sessions.has(canonical(sid)), false);
+  assert.equal(h.store.list().length, 0);
+});
+
+test("the ordinary approval route judges the tool inside CodeBuddy's deferred wrapper", async t => {
+  const h = await liveStateTrustHarness(t, { mode: "auto-tools" });
+  const send = tool_input => postPermission(h.h.port, { session_id: sid, client: "CodeBuddyIDE",
+    transcript_path: transcript(sid), tool_name: "DeferExecuteTool", tool_input },
+  { "X-Clawd-Agent-Id": "codebuddy" }, "/permission/clawd-on-desk");
+  for (const toolName of ["ExitPlanMode", "AskUserQuestion"]) {
+    assert.ok((await send({ toolName, params: {} }).response).error, toolName + " stays in CodeBuddy");
+    assert.equal(h.h.permission.pendingPermissions.length, 0);
+  }
+  const ordinary = await send({ toolName: "mcp__docs__search", params: { query: "x" } }).response;
+  assert.equal(JSON.parse(ordinary.body).hookSpecificOutput.decision.behavior, "allow");
+  for (const input of [{ toolName: "DeferExecuteTool", params: { toolName: "ExitPlanMode", params: {} } },
+    { toolName: "ExitPlanMode" }, { params: {} }, {}]) {
+    const request = send(input);
+    await waitUntil(() => request.settled || h.h.permission.pendingPermissions.length === 1, "an unreadable wrapper waits");
+    assert.equal(request.settled, false, JSON.stringify(input));
+    h.h.permission.resolvePermissionEntry(h.h.permission.pendingPermissions[0], "no-decision");
+    await request.response;
+  }
 });

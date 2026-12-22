@@ -512,3 +512,94 @@ test("a shared-harness endpoint must belong to the verified CodeBuddy app ancest
     readChain: pid => [pid, pid === 33 ? 99 : 5] });
   assert.deepEqual(Array.from(found,endpoint => endpoint.pid), [11, 22]);
 });
+
+const clawdHeaders = { "x-clawd-server": "clawd-on-desk" };
+const allowReply = { status: 200, headers: clawdHeaders,
+  text: JSON.stringify({ confirmation_token: "c".repeat(64), decision: { behavior: "allow" } }) };
+const authorizedReply = { status: 200, headers: clawdHeaders, text: JSON.stringify({ authorized: true }) };
+
+test("an attached IDE worker leaves once Clawd stops wanting native cards", async t => {
+  const owner = await socketOwner(t, { snapshot: pendingStateFor("AskUserQuestion") });
+  let gates = 0;
+  const started = Date.now();
+  const { posts, transcriptReads } = await discoverWithOwner(owner, "AskUserQuestion", {
+    waitMs: 5000, gateCheckMs: 40,
+    requestFn: async (_origin, _route, { body }) => {
+      if (body.interaction_gate) return { status: ++gates < 3 ? 200 : 204, headers: clawdHeaders, text: "" };
+      posts.push(body); return { status: 204, headers: clawdHeaders, text: "" };
+    },
+  });
+  assert.equal(gates, 3, "it stays while the gate is open and leaves on the first refusal");
+  assert.ok(Date.now() - started < 3000, "it must not wait for its own deadline");
+  assert.equal(transcriptReads, 1, "a question handed back to CodeBuddy is not read again");
+  assert.ok(owner.calls.some(frame => frame.method === "conversation/detach"));
+  assert.equal(posts.length, 0);
+});
+
+test("only Clawd's own refusal ends an attached IDE worker", async t => {
+  for (const reply of [() => { throw new Error("offline"); }, () => ({ status: 204, headers: {}, text: "" }),
+    () => ({ status: 500, headers: clawdHeaders, text: "" })]) {
+    const owner = await socketOwner(t);
+    let gates = 0;
+    const started = Date.now();
+    await discoverWithOwner(owner, "AskUserQuestion", { waitMs: 150, gateCheckMs: 20,
+      requestFn: async (_origin, _route, { body }) => { if (body.interaction_gate) gates++; return reply(); } });
+    assert.ok(gates > 1);
+    assert.ok(Date.now() - started >= 150);
+  }
+});
+
+test("an unreadable transcript withdraws a question only until it can be read again", async t => {
+  const owner = await socketOwner(t, { snapshot: pendingStateFor("AskUserQuestion") });
+  let reads = 0;
+  const offered = [];
+  await discoverWithOwner(owner, "AskUserQuestion", { waitMs: 150,
+    readInteraction: () => ++reads === 3 ? null : interactionFor("AskUserQuestion"),
+    requestFn: (_origin, _route, { body, signal }) => new Promise((_resolve, reject) => {
+      offered.push(body.tool_use_id); signal.addEventListener("abort", () => reject(new Error("aborted")));
+    }) });
+  assert.deepEqual(offered, ["pending-call", "pending-call"]);
+});
+
+for (const [name, change] of [
+  ["nothing", null],
+  ["the tool input", { input: { command: "other" } }],
+  ["the native options", { options: [{ id: "allow_once", label: "Allow" }, { id: "reject", label: "Reject" }] }],
+]) {
+  test(`an approval is ${change ? "dropped" : "sent"} when authorization returns and ${name} changed`, async t => {
+    const snapshot = pendingStateFor("Bash");
+    const owner = await socketOwner(t, { snapshot });
+    let interaction = { ...interactionFor("Bash"), toolInput: { command: "npm test" } };
+    await discoverWithOwner(owner, "Bash", { waitMs: 300, readInteraction: () => interaction,
+      requestFn: async (_origin, _route, { body }) => {
+        if (body.interaction_result) return { status: 204, headers: clawdHeaders, text: "" };
+        if (!body.interaction_check) return allowReply;
+        if (change?.input) interaction = { ...interaction, toolInput: change.input };
+        if (change?.options) {
+          owner.send([updateFrame({ ...snapshot, pendingPermissions: [{ requestId: "pending-call", options: change.options }] })]);
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        return authorizedReply;
+      } });
+    assert.equal(owner.calls.filter(frame => frame.method === "permission/respond").length, change ? 0 : 1);
+  });
+}
+
+test("a long running tool is confirmed once its prompt leaves the running turn", async t => {
+  for (const leaves of [true, false]) {
+    const owner = await socketOwner(t, { snapshot: pendingStateFor("Bash"), onRpc(frame, socket) {
+      if (frame.method !== "permission/respond" || !leaves) return true;
+      socket.write(JSON.stringify(updateFrame(modelState)) + "\n");
+      return true;
+    } });
+    const results = [];
+    const started = Date.now();
+    await discoverWithOwner(owner, "Bash", { waitMs: 100, readRecords: () => [],
+      requestFn: async (_origin, _route, { body }) => {
+        if (body.interaction_result) { results.push(body.interaction_result); return { status: 204, headers: clawdHeaders, text: "" }; }
+        return body.interaction_check ? authorizedReply : allowReply;
+      } });
+    assert.deepEqual(results, [leaves ? "accepted" : "unknown"], "an ACK with the prompt still open proves nothing");
+    if (leaves) assert.ok(Date.now() - started < 3000, "it must not wait for the tool to finish");
+  }
+});

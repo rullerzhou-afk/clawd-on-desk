@@ -491,3 +491,52 @@ test("a dead native process cannot commit a selected answer before the next clea
   assert.equal((await postPermission(h.port, { ...payload(), interaction_check: true,
     confirmation_token: token }, {}, ROUTE).response).status, 204);
 });
+
+test("the worker gate follows every switch that keeps interactions in CodeBuddy", async t => {
+  const h = await harness(t);
+  const gate = async () => (await postPermission(h.port, { interaction_gate: true, session_id: sid, generation_id: turn,
+    codebuddy_client: "CLI", transcript_path: "/test/" + sid + ".jsonl" }, {}, ROUTE).response).status;
+  assert.equal(await gate(), 200);
+  assert.equal(h.permission.pendingPermissions.length, 0, "asking never creates a card");
+  const session = h.ctx.sessions.get(sessionId);
+  session.codebuddyGenerationId = "b".repeat(32);
+  assert.equal(await gate(), 204, "the session moved to another turn");
+  session.codebuddyGenerationId = turn;
+  h.ctx.sessions.delete(sessionId);
+  assert.equal(await gate(), 204, "the session row is gone");
+  for (const closed of [{ doNotDisturb: true }, { isAgentEnabled: () => false }, { isAgentPermissionsEnabled: () => false },
+    { hideBubbles: true, getBubblePolicy: () => ({ enabled: false, autoCloseMs: 0 }) }]) {
+    const off = await harness(t, closed);
+    assert.equal((await postPermission(off.port, { interaction_gate: true, session_id: sid, generation_id: turn,
+      codebuddy_client: "CLI", transcript_path: "/test/" + sid + ".jsonl" }, {}, ROUTE).response).status, 204, Object.keys(closed)[0]);
+  }
+});
+
+function trustedIdeSessions() {
+  const transcriptPath = "/test/" + sid + ".jsonl";
+  return new Map([[sessionId, { agentId: "codebuddy", rawSessionId: sid, profileId: "local", agentPid: process.pid,
+    codebuddyClient: "CodeBuddyIDE", codebuddyGenerationId: turn, transcriptPath,
+    sessionAutomationIdentity: assessSessionAutomationIdentity({ agentId: "codebuddy", channel: "state", rawSessionId: sid,
+      hookSource: "codebuddy-hook", codebuddyClient: "CodeBuddyIDE", transcriptPath, agentPid: process.pid }) }]]);
+}
+const nativeWrite = () => payload({ codebuddy_client: "CodeBuddyIDE", tool_name: "Write",
+  tool_input: { file_path: "a.txt", content: "a" } });
+
+test("an automatic approval stays silent when delivered and shows a read-only card when not", async t => {
+  for (const result of ["accepted", "unknown"]) {
+    const h = await createPermissionIngressHarness({ render: true, ctxOverrides: { sessions: trustedIdeSessions(),
+      focusTerminalForSession() {}, getEffectivePermissionAutomationMode: () => "auto-tools" } });
+    t.after(() => h.close());
+    const reply = await postPermission(h.port, nativeWrite(), {}, ROUTE).response;
+    assert.equal(JSON.parse(reply.body).decision.behavior, "allow");
+    const entry = h.permission.pendingPermissions[0];
+    assert.equal(entry.bubble, null, "nothing to ask the user yet");
+    await postPermission(h.port, { ...nativeWrite(), interaction_result: result,
+      confirmation_token: JSON.parse(reply.body).confirmation_token }, {}, ROUTE).response;
+    if (result === "accepted") { assert.equal(h.permission.pendingPermissions.length, 0); continue; }
+    assert.ok(entry.bubble, "the user has to know CodeBuddy may still be waiting");
+    assert.equal(entry.questionDeliveryUnconfirmed, true);
+    assert.deepEqual({ ...entry.interaction.automationEligibility }, { autoTools: false, unattended: false });
+    h.permission.resolvePermissionEntry(entry, "no-decision");
+  }
+});

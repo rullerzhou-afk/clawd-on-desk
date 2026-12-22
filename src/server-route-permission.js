@@ -68,6 +68,7 @@ const {
   isValidInteraction,
 } = require("./permission-automation-policy");
 const { normalizeCodexTurnId } = require("./codex-turn-id");
+const { unwrapDeferredTool } = require("../hooks/codebuddy-native-wire");
 const { sanitizeShadowRecord } = require("./windows-process-chain-shadow-log");
 
 const MAX_PERMISSION_BODY_BYTES = 524288;
@@ -2812,10 +2813,15 @@ function handlePermissionPost(req, res, options) {
       // silent drop (95cbfc7).
       const ccAgentId = agentId;
       const toolName = typeof data.tool_name === "string" ? data.tool_name : "Unknown";
+      // The card shows the request as sent; automation judges the tool that
+      // would really run.
+      const requestedTool = ccAgentId === "codebuddy"
+        ? unwrapDeferredTool(toolName, data.tool_input)
+        : { toolName, toolInput: null };
       const interaction = classifyPermissionInteraction({
         agentId: ccAgentId,
         eventKind: "permission",
-        toolName,
+        toolName: requestedTool.toolName,
       });
       if (ctx.doNotDisturb) {
         recordRequestHookEvent.droppedByDnd();
@@ -2849,7 +2855,9 @@ function handlePermissionPost(req, res, options) {
         ? rawInput
         : null;
       const permissionDetail = preparePermissionDetail(toolName, rawInput);
-      const permissionReminder = preparePermissionReminder(toolName, rawInput);
+      const permissionReminder = requestedTool.toolName === toolName
+        ? preparePermissionReminder(toolName, rawInput)
+        : preparePermissionReminder(requestedTool.toolName, requestedTool.toolInput);
       const toolUseId = normalizeHookToolUseId(
         data.tool_use_id ?? data.toolUseId ?? data.toolUseID
       );

@@ -30,8 +30,13 @@ function markUnconfirmed(entry, ctx) {
   entry.questionAwaitingDelivery = false;
   entry.questionDeliveryUnconfirmed = true;
   entry.interaction = { ...entry.interaction,
+    automationEligibility: { autoTools: false, unattended: false },
     capabilities: { answerQuestions: false, allowDeny: false, planFeedback: false, nativeFallback: true } };
-  ctx.syncPermissionBubbleContent?.(entry);
+  if (entry.bubble) { ctx.syncPermissionBubbleContent?.(entry); return; }
+  // An automatically approved tool never had a card. CodeBuddy may still be
+  // waiting on it, so show the read-only one now.
+  try { ctx.showPermissionBubble(entry); }
+  catch { ctx.resolvePermissionEntry(entry, "no-decision", "Native interaction bubble unavailable"); }
 }
 
 function handleCodebuddyInteractionPost(req, res, { ctx, remoteProfile }) {
@@ -54,6 +59,13 @@ function handleCodebuddyInteractionPost(req, res, { ctx, remoteProfile }) {
       if (size > MAX_BODY_BYTES || res.writableEnded || res.destroyed) return;
       let data;
       try { data = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { fallback(); return; }
+      // An attached IDE worker asks this while it waits, and leaves on a 204.
+      if (data?.interaction_gate === true) {
+        if (!matchesNativeSession(ctx, data, { sessionId: data.session_id, turnId: data.generation_id })) {
+          fallback(); return;
+        }
+        res.writeHead(200, { [CLAWD_SERVER_HEADER]: CLAWD_SERVER_ID }); res.end(); return;
+      }
       const wire = prepareNativeRequest(data);
       if (!wire) { fallback(); return; }
       if (wire.toolName === "ExitPlanMode" && data.codebuddy_client === "CodeBuddyIDE" && !wire.approvalLabel) {

@@ -989,6 +989,8 @@ function isHotkeyActionablePermission(permission) {
     && !isPassiveNotifyEntry(permission)
     && isValidInteraction(permission.interaction)
     && permission.interaction.capabilities.allowDeny === true
+    // Already answered and waiting for the agent's receipt.
+    && permission.questionAwaitingDelivery !== true
     && permission.textInputActive !== true
     && (
       permission.interaction.intent !== INTERACTION_INTENT.PLAN_REVIEW
@@ -4398,6 +4400,7 @@ function applyPermissionSuggestion(perm, index, options = {}) {
     // pending list for its receipt. Refresh the reminder without detaching it.
     if (!wasAwaitingDelivery && permEntry.questionAwaitingDelivery) {
       notifyPermissionsChanged("codebuddy-native-submitted");
+      syncPermissionShortcuts();
     }
     return;
   }
