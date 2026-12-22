@@ -75,12 +75,15 @@ function findIdeEndpoints(metadata, options = {}) {
         || !/^codebuddy[^\\]*\.exe$/i.test(path.win32.basename(image))) return endpoints;
       productFile = path.win32.join(path.win32.dirname(image), "resources", "app", "product.json");
     } else {
-      const match = /^(.*\/CodeBuddy[^/]*\.app)\/Contents\/MacOS\/(Electron|CodeBuddy)$/i.exec(image);
+      // The bundle can be renamed: 5.1.0 ships as "WorkBuddy Code.app". Its
+      // product.json below still says CodeBuddy, and that is what decides.
+      const match = /^(\/.*\.app)\/Contents\/MacOS\/[^/]+$/.exec(image);
       if (!match || path.normalize(image) !== image) return endpoints;
       productFile = path.join(match[1], "Contents/Resources/app/product.json");
     }
     const product = JSON.parse(fsApi.readFileSync(productFile, "utf8"));
-    if (!/codebuddy/i.test(product.nameShort || product.applicationName || "")) return endpoints;
+    if (![product.nameShort, product.applicationName, product.urlProtocol]
+      .some(value => /codebuddy/i.test(value || ""))) return endpoints;
     const directory = options.directory || path.join(os.homedir(), ".codebuddy", "ide-acp");
     const candidates = fsApi.readdirSync(directory).filter(name => /^[1-9]\d*\.json$/.test(name)).slice(0, 512);
     options.trace?.({ stage: "registry", candidates: candidates.length });

@@ -490,7 +490,7 @@ test("a shared-harness endpoint must belong to the verified CodeBuddy app ancest
   const findPosixIdeEndpoints = module.exports.findIdeEndpoints;
   const regular = { isFile: () => true, isSymbolicLink: () => false, size: 200, mode: 0o600,
     uid: process.getuid?.(), ino: 1, dev: 1 };
-  let currentPid;
+  let currentPid, product;
   const fsApi = {
     readdirSync: () => ["11.json", "22.json", "33.json"],
     lstatSync(file) {
@@ -503,14 +503,24 @@ test("a shared-harness endpoint must belong to the verified CodeBuddy app ancest
     openSync(file) { currentPid = Number(path.basename(file).replace(".json", "")); return 1; },
     fstatSync: () => regular, closeSync() {},
     readFileSync(file) {
-      if (typeof file === "string" && file.endsWith("product.json")) return JSON.stringify({ nameShort: "CodeBuddy CN" });
+      if (typeof file === "string" && file.endsWith("product.json")) return JSON.stringify(product);
       return JSON.stringify({ pid: currentPid, socket: "/tmp/cb-cli-abcdef/b.sock", token: "a".repeat(36) });
     },
   };
-  const found = findPosixIdeEndpoints({ pid_chain: [10, 5], agent_pid: 10 }, { platform: "darwin", fsApi,
-    alive: pid => [5, 11, 22, 33].includes(pid), readImage: () => "/Applications/CodeBuddy CN.app/Contents/MacOS/Electron",
-    readChain: pid => [pid, pid === 33 ? 99 : 5] });
-  assert.deepEqual(Array.from(found,endpoint => endpoint.pid), [11, 22]);
+  for (const [bundle, info, expected] of [
+    ["CodeBuddy CN.app", { nameShort: "CodeBuddy CN" }, [11, 22]],
+    // 5.1.0 renamed the bundle and kept the product identity.
+    ["WorkBuddy Code.app", { nameShort: "CodeBuddy", applicationName: "buddy", urlProtocol: "codebuddy" }, [11, 22]],
+    ["WorkBuddy Code.app", { nameShort: "WorkBuddy Code", applicationName: "buddy", urlProtocol: "codebuddy" }, [11, 22]],
+    ["WorkBuddy.app", { nameShort: "WorkBuddy", applicationName: "workbuddy", urlProtocol: "workbuddy" }, []],
+    ["CodeBuddy.app", { nameShort: "Other", applicationName: "other" }, []],
+  ]) {
+    product = info;
+    const found = findPosixIdeEndpoints({ pid_chain: [10, 5], agent_pid: 10 }, { platform: "darwin", fsApi,
+      alive: pid => [5, 11, 22, 33].includes(pid), readImage: () => "/Applications/" + bundle + "/Contents/MacOS/Electron",
+      readChain: pid => [pid, pid === 33 ? 99 : 5] });
+    assert.deepEqual(Array.from(found, endpoint => endpoint.pid), expected, bundle + " " + info.nameShort);
+  }
 });
 
 const clawdHeaders = { "x-clawd-server": "clawd-on-desk" };
