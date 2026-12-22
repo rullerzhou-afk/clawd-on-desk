@@ -212,3 +212,34 @@ test("opencode unknown permissions keep the global Allow/Deny shortcuts", () => 
     "function"
   );
 });
+
+test("an answered card waiting for its receipt leaves the hotkeys to the next request", async () => {
+  const globalShortcut = createGlobalShortcut();
+  const initPermission = loadPermissionWithMocks({
+    electron: { BrowserWindow: { fromWebContents: () => null }, globalShortcut },
+    childProcess: { execFile: (_command, _args, _options, cb) => queueMicrotask(() => cb(new Error("denied"), "", "")) },
+  });
+  const permission = initPermission(createContext([]));
+  const entryFor = (agentId, extra) => ({
+    res: createResponse(), abortHandler: () => {}, suggestions: [], sessionId: agentId, bubble: null,
+    toolName: "Write", toolInput: {}, agentId, createdAt: Date.now(),
+    interaction: classifyPermissionInteraction({ agentId, toolName: "Write" }), ...extra,
+  });
+  const allowKey = "CommandOrControl+Shift+Y";
+  const answered = entryFor("codebuddy", { isCodebuddyNative: true,
+    submitNativeDecision() { this.questionAwaitingDelivery = true; } });
+  permission.pendingPermissions.push(answered);
+  permission.syncPermissionShortcuts();
+  assert.ok(globalShortcut.registered.has(allowKey));
+
+  permission.resolvePermissionEntry(answered, "allow");
+  assert.strictEqual(permission.pendingPermissions.length, 1, "the card stays until its receipt");
+  assert.strictEqual(globalShortcut.registered.has(allowKey), false, "nothing is left to answer");
+
+  const waiting = entryFor("claude-code");
+  permission.pendingPermissions.unshift(waiting);
+  permission.syncPermissionShortcuts();
+  globalShortcut.registered.get(allowKey)();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(waiting.res.body, /"behavior":"allow"/);
+});

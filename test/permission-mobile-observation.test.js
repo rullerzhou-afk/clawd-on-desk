@@ -448,6 +448,21 @@ test("resolution retracts once and delayed disconnect yields to DND", () => {
   );
 });
 
+test("an answered CodeBuddy card leaves the phone while its receipt is still open", () => {
+  const harness = createHarness();
+  const { events } = observationEvents(harness.api);
+  harness.api.permissionObservation.setEnabled(true);
+  const entry = addOrdinaryPermission(harness, { agentId: "codebuddy", isCodebuddyNative: true,
+    submitNativeDecision() { this.questionAwaitingDelivery = true; } });
+  entry.bubble.finishLoad();
+  harness.api.resolvePermissionEntry(entry, "allow");
+  assert.strictEqual(harness.api.pendingPermissions.length, 1);
+  assert.deepStrictEqual(events.slice(-1).map(({ type, decided }) => ({ type, decided })), [{ type: "retract", decided: true }]);
+  harness.api.permissionObservation.setEnabled(false);
+  harness.api.permissionObservation.setEnabled(true);
+  assert.strictEqual(harness.api.permissionObservation.snapshot().records.length, 0, "turning the phone view on again must not bring it back");
+});
+
 test("bubble close distinguishes explicit deny from no-decision fallback", () => {
   const harness = createHarness();
   const { events } = observationEvents(harness.api);

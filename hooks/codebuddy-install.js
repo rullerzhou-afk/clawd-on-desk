@@ -7,6 +7,7 @@ const path = require("path");
 const os = require("os");
 const {
   resolveNodeBin,
+  CLAWD_AGENT_ID_HEADER,
   buildPermissionUrl,
   isManagedPermissionUrl,
   resolveInstallServerPort,
@@ -84,17 +85,54 @@ function isManagedPermissionHook(hook) {
   return hook.name === CLAWD_PERMISSION_HOOK_NAME || isManagedPermissionUrl(hook.url);
 }
 
-function findManagedPermissionHook(entries) {
-  if (!Array.isArray(entries)) return null;
+// CodeBuddy omits agent_id from HTTP PermissionRequest. Add the routing
+// header only for Clawd endpoints; remove our own header when switching
+// away, without touching headers configured for a custom endpoint.
+function syncAgentHeader(hook, permissionUrl) {
+  const managed = isManagedPermissionUrl(permissionUrl);
+  if (!managed && !isManagedPermissionUrl(hook.url)) return false;
+  const headers = hook.headers && typeof hook.headers === "object" && !Array.isArray(hook.headers)
+    ? hook.headers : {};
+  const lower = CLAWD_AGENT_ID_HEADER.toLowerCase();
+  const keys = Object.keys(headers).filter(key => key.toLowerCase() === lower);
+  if (managed && keys.length === 1 && headers[CLAWD_AGENT_ID_HEADER] === "codebuddy") return false;
+  if (!managed && !keys.some(key => headers[key] === "codebuddy")) return false;
+  const next = { ...headers };
+  for (const key of keys) {
+    if (managed || headers[key] === "codebuddy") delete next[key];
+  }
+  if (managed) next[CLAWD_AGENT_ID_HEADER] = "codebuddy";
+  if (Object.keys(next).length) hook.headers = next;
+  else delete hook.headers;
+  return true;
+}
+
+// Flat hooks and groups without a matcher apply to all tools. Other matchers
+// are opaque; combining patterns could grant a scoped endpoint more tools.
+function managedPermissionGroups(entries) {
+  const groups = new Map();
+  if (!Array.isArray(entries)) return groups;
   for (const entry of entries) {
     if (!entry || typeof entry !== "object") continue;
-    if (Array.isArray(entry.hooks)) {
-      const nested = entry.hooks.find(isManagedPermissionHook);
-      if (nested) return nested;
+    const scope = entry.matcher == null || entry.matcher === "*" ? "" : entry.matcher;
+    for (const hook of Array.isArray(entry.hooks) ? entry.hooks : [entry]) {
+      if (!isManagedPermissionHook(hook)) continue;
+      if (!groups.has(scope)) groups.set(scope, []);
+      groups.get(scope).push(hook);
     }
-    if (isManagedPermissionHook(entry)) return entry;
   }
-  return null;
+  return groups;
+}
+
+function selectPermissionHook(hooks, target, port) {
+  // A valid marked custom endpoint wins over a stale local copy in preserve
+  // mode. Otherwise prefer the requested URL's own headers and timeout.
+  if (target.mode === "preserve") {
+    const custom = hooks.find(h => !isManagedPermissionUrl(h.url) && normalizePreservedPermissionUrl(h.url));
+    if (custom) return custom;
+  }
+  const url = target.mode === "custom" ? target.url : buildPermissionUrl(port);
+  return hooks.find(h => h.url === url) || hooks[0];
 }
 
 function resolvePermissionUrl(permissionTarget, existingHook, hookPort) {
@@ -165,6 +203,7 @@ function registerCodeBuddyHooks(options = {}) {
   let added = 0;
   let skipped = 0;
   let updated = 0;
+  let removed = 0;
   let changed = false;
 
   for (const event of CODEBUDDY_HOOK_EVENTS) {
@@ -231,36 +270,44 @@ function registerCodeBuddyHooks(options = {}) {
     settings.hooks[permEvent] = [];
     changed = true;
   }
-  const existingPermissionHook = findManagedPermissionHook(settings.hooks[permEvent]);
-  const permissionUrl = resolvePermissionUrl(permissionTarget, existingPermissionHook, hookPort);
-  let permFound = false;
-  for (const entry of settings.hooks[permEvent]) {
-    if (!entry || typeof entry !== "object") continue;
-    const innerHooks = entry.hooks;
-    if (Array.isArray(innerHooks)) {
-      for (const h of innerHooks) {
-        if (!h || h.type !== "http") continue;
-        // Only URLs we wrote ourselves are eligible for the in-place port
-        // refresh; foreign endpoints are skipped and we append our own entry.
-        if (!isManagedPermissionHook(h)) continue;
-        permFound = true;
-        if (h.name !== CLAWD_PERMISSION_HOOK_NAME) { h.name = CLAWD_PERMISSION_HOOK_NAME; changed = true; }
-        if (h.url !== permissionUrl) { h.url = permissionUrl; updated++; changed = true; }
-        break;
+  const groups = managedPermissionGroups(settings.hooks[permEvent]);
+  if (groups.size) {
+    const duplicates = new Set();
+    const globalHooks = groups.get("");
+    const globalUrl = globalHooks && resolvePermissionUrl(permissionTarget,
+      selectPermissionHook(globalHooks, permissionTarget, hookPort), hookPort);
+    for (const [scope, hooks] of groups) {
+      const selected = selectPermissionHook(hooks, permissionTarget, hookPort);
+      const url = resolvePermissionUrl(permissionTarget, selected, hookPort);
+      // A global rule already covers every narrower copy of the same route.
+      // A different preserved custom URL stays confined to its own matcher.
+      const covered = scope !== "" && url === globalUrl;
+      for (const hook of hooks) {
+        if (covered || hook !== selected) duplicates.add(hook);
+      }
+      if (covered) continue;
+      if (selected.name !== CLAWD_PERMISSION_HOOK_NAME) {
+        selected.name = CLAWD_PERMISSION_HOOK_NAME;
+        changed = true;
+      }
+      const headerChanged = syncAgentHeader(selected, url);
+      if (selected.url !== url || headerChanged) {
+        selected.url = url;
+        updated++;
+        changed = true;
       }
     }
-    if (!permFound && entry.type === "http" && isManagedPermissionHook(entry)) {
-      permFound = true;
-      if (entry.name !== CLAWD_PERMISSION_HOOK_NAME) { entry.name = CLAWD_PERMISSION_HOOK_NAME; changed = true; }
-      if (entry.url !== permissionUrl) { entry.url = permissionUrl; updated++; changed = true; }
+    if (duplicates.size) {
+      const result = removeMatchingHttpHooks(settings.hooks[permEvent], hook => duplicates.has(hook));
+      settings.hooks[permEvent] = result.entries;
+      removed += result.removed;
+      if (removed > 0) changed = true;
     }
-    if (permFound) break;
-  }
-  if (!permFound) {
-    settings.hooks[permEvent].push({
-      matcher: "",
-      hooks: [{ name: CLAWD_PERMISSION_HOOK_NAME, type: "http", url: permissionUrl, timeout: 600 }],
-    });
+  } else {
+    const permissionUrl = resolvePermissionUrl(permissionTarget, null, hookPort);
+    const hook = { name: CLAWD_PERMISSION_HOOK_NAME, type: "http", url: permissionUrl, timeout: 600 };
+    syncAgentHeader(hook, permissionUrl);
+    settings.hooks[permEvent].push({ matcher: "", hooks: [hook] });
     added++;
     changed = true;
   }
@@ -334,7 +381,6 @@ module.exports = {
   unregisterCodeBuddyHooks,
   CODEBUDDY_HOOK_EVENTS,
   __test: {
-    findManagedPermissionHook,
     isManagedPermissionHook,
     isManagedPermissionUrl,
     normalizeCustomPermissionUrl,
