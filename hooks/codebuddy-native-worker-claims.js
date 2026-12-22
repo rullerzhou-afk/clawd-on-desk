@@ -43,6 +43,7 @@ function createNativeWorkerClaims(options = {}) {
   const fsApi = options.fs || fs;
   const currentPid = options.pid || process.pid;
   const identities = options.processIdentities || processIdentities;
+  const killProcess = options.processKill || process.kill.bind(process);
   const runtimePath = options.runtimeConfigPath || defaultRuntimeConfigPath();
   const readRuntime = options.readRuntimeIdentity || (() => readRuntimeIdentity({ runtimeConfigPath: runtimePath }));
   let selfBirth = null;
@@ -114,6 +115,40 @@ function createNativeWorkerClaims(options = {}) {
     const observed = known || facts[identity.ownerPid];
     return observed?.status === "alive" && observed.birth === claim.runtimeOwner.birth
       && authorityProcessesMatch(claim.nativeAuthority, facts);
+  }
+  // The worker guard uses this instead of strict runtimeAlive: a busy machine
+  // can time out one query, and exiting then would lose the card for the rest
+  // of the turn. Only definite "gone" answers return true; claim handoff keeps runtimeAlive.
+  function runtimeGone(claim, { checkBirths = false } = {}) {
+    if (!validRecord(claim)) return true;
+    let identity = null;
+    try { identity = readRuntime(); } catch {}
+    if (identity?.ok) {
+      if (identity.ownerPid !== claim.runtimeOwner.pid || identity.port !== claim.runtimeOwner.port
+        || (identity.windowsProcessChain?.instanceGeneration || null) !== claim.runtimeOwner.generation
+        || !authorityRuntimeMatches(claim.nativeAuthority, identity)) return true;
+    }
+    const pids = [...new Set([claim.runtimeOwner.pid, ...authorityPids(claim.nativeAuthority)])];
+    for (const pid of pids) {
+      try { killProcess(pid, 0); }
+      catch (error) { if (error?.code === "ESRCH") return true; }
+    }
+    if (!checkBirths) return false;
+    let facts;
+    try { facts = identities(pids); } catch { return false; }
+    const expected = [{ pid: claim.runtimeOwner.pid, birth: claim.runtimeOwner.birth }];
+    if (claim.nativeAuthority) {
+      expected.push(
+        { pid: claim.nativeAuthority.agent.pid, birth: claim.nativeAuthority.agent.birth },
+        { pid: claim.nativeAuthority.source.pid, birth: claim.nativeAuthority.source.birth },
+      );
+    }
+    for (const { pid, birth } of expected) {
+      const observed = facts?.[pid];
+      if (observed?.status === "dead") return true;
+      if (observed?.status === "alive" && observed.birth !== birth) return true;
+    }
+    return false;
   }
   function takeGuard(claim) {
     try { fsApi.mkdirSync(path.join(claim.dir, ".transition")); return true; }
@@ -233,7 +268,8 @@ function createNativeWorkerClaims(options = {}) {
     } catch { return null; }
   }
   return { reserve, activate, releaseReserved: claim => release(claim, "reserved"),
-    releaseWorker: claim => release(claim, "worker"), validate: readRecord, runtimeAlive: runtimeMatches, acknowledgement };
+    releaseWorker: claim => release(claim, "worker"), validate: readRecord, runtimeAlive: runtimeMatches,
+    runtimeGone, acknowledgement };
 }
 
 const defaultClaims = createNativeWorkerClaims();

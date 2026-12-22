@@ -337,6 +337,33 @@ describe("theme mini peek motion", () => {
       mini.cleanup();
     });
   }
+
+  it("calls onMiniExited once after the exit animation with both mini flags cleared", () => {
+    const { mini, ctx } = ready(cloneTheme(_defaultTheme));
+    const calls = [];
+    ctx.onMiniExited = () => calls.push({
+      miniMode: mini.getMiniMode(),
+      transitioning: mini.getMiniTransitioning(),
+    });
+    mini.exitMiniMode();
+    mock.timers.tick(200);
+    assert.deepStrictEqual(calls, [], "the callback waits for the exit animation");
+    mock.timers.tick(200);
+    assert.deepStrictEqual(calls, [{ miniMode: false, transitioning: false }]);
+    mini.exitMiniMode();
+    mock.timers.tick(1000);
+    assert.equal(calls.length, 1, "the callback fires once per exit");
+    mini.cleanup();
+  });
+
+  it("still exits mini mode without an onMiniExited callback", () => {
+    const { mini } = ready(cloneTheme(_defaultTheme));
+    mini.exitMiniMode();
+    mock.timers.tick(400);
+    assert.equal(mini.getMiniMode(), false);
+    assert.equal(mini.getMiniTransitioning(), false);
+    mini.cleanup();
+  });
 });
 
 describe("mini transition menu synchronization (#1382)", () => {

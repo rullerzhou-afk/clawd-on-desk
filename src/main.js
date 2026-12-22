@@ -2913,10 +2913,12 @@ const _stateCtx = {
   isQoderDesktopSession: (session) => agentRuntime?.isQoderDesktopSession?.(session) === true,
   getCopilotTerminalWaitSessionIds: () => agentRuntime?.getCopilotTerminalWaitSessionIds() || new Set(),
   hasPendingClaudeTurnAskReminder: (sessionId) => claudeTurnAskReminder.isPending(sessionId),
-  onSessionDeleted: (sessionId) => {
+  onSessionDeleted: (sessionId, reason) => {
     agentRuntime?.clearKiroDesktopSession(sessionId);
     agentRuntime?.clearCopilotTerminalWaitSession(sessionId);
     claudeTurnAskReminder.resolve(sessionId);
+    // Eviction only frees a slot; DSH may still be waiting for the answer.
+    if (reason !== "max-sessions-evict") clearDshUserInputBubbles(sessionId, "dsh-session-ended");
   },
   resyncKiroDesktopReminderCards: () => agentRuntime?.resyncKiroDesktopReminderCards(),
   onSessionAutomationLifecycleEnd: (payload) => {
@@ -6451,6 +6453,9 @@ const _miniCtx = {
   get dragLocked() { return petWindowRuntime.isDragLocked(); },
   get menuOpen() { return menuOpen; },
   notifyUpdaterSilentExit: () => notifyUpdaterSilentExit(),
+  onMiniExited: () => {
+    if (!petWindowRuntime.isDragLocked()) _gravity.startFall();
+  },
   SIZES,
   getCurrentPixelSize,
   getEffectiveCurrentPixelSize,

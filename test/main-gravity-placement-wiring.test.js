@@ -54,3 +54,13 @@ it("gravity: debounced display metrics drop a placed pet, otherwise resume after
   assert.match(debounce[1], /const placed = petWindowRuntime\.handleDisplayMetricsChanged\(\);/);
   assert.match(debounce[1], /settingsWindowRuntime\.notifySizeContextChanged\(\);\s*if \(placed\) _gravity\.startFall\(\);\s*else _gravity\.resumeSuspended\(\);/);
 });
+
+it("gravity: mini exit drops the pet unless it is being dragged", () => {
+  const start = source.indexOf("const _miniCtx = {");
+  assert.ok(start >= 0, "missing mini context");
+  const miniCtx = source.slice(start, source.indexOf("\n};", start));
+  assert.match(
+    miniCtx,
+    /onMiniExited: \(\) => \{\s*if \(!petWindowRuntime\.isDragLocked\(\)\) _gravity\.startFall\(\);\s*\},/,
+  );
+});

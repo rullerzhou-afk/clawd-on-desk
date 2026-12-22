@@ -17,7 +17,11 @@ const DESKTOP_EDITION_DIRS = ["Xiaomi MiMo", "Xiaomi MiMo AI"];
 // Desktop rewrites mimocode.json (including its built-in tools) at launch.
 // It merges plugin origins from the sibling .jsonc afterwards. Never let
 // the CLI's candidate selection or uninstall sweep touch the generated file.
-const desktopCfg = { ...cfg, configCandidates: [cfg.configFileName] };
+const desktopCfg = {
+  ...cfg,
+  configCandidates: [cfg.configFileName],
+  verifyPluginOwner: true,
+};
 
 function appDataDir(home, options) {
   const platform = options.platform || process.platform;
@@ -86,7 +90,7 @@ function prepareDesktopEdits(options, cleanup) {
   // Check every Desktop config before the CLI or any Desktop write. An editor
   // would otherwise replace a non-object root or a malformed plugin field in
   // one edition while leaving the others half-updated.
-  for (const target of targets) readMimocodeDesktopConfig(target.configPath);
+  for (const target of targets) readMimocodeDesktopConfig(target.configPath, options.fs || fs);
   const jsonc = require("./opencode-family-jsonc");
   const edit = cleanup ? jsonc.unregisterJsonc : jsonc.registerJsonc;
   const pluginDir = options.pluginDir || installer.resolvePluginDir();

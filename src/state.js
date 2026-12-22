@@ -4252,6 +4252,13 @@ function cleanStaleSessions() {
     if (decision.snapshotRefreshNeeded) snapshotRefreshNeeded = true;
 
     if (decision.action === "delete") {
+      // The DSH bridge reports no source PID, so a time-based no-source or
+      // unreachable cleanup must wait while its question card is still open.
+      const hasOpenDshInputCard = (ctx.pendingPermissions || []).some(entry =>
+        entry && entry.isDshUserInputNotify === true && entry.sessionId === id);
+      if (hasOpenDshInputCard && (decision.reason === "no-source" || decision.reason === "unreachable")) {
+        continue;
+      }
       // Child activity can vouch for an aging card when no PID can establish
       // that the parent exited. Keep the parent's own state and timestamp.
       if (s.agentId === "qoder" && (decision.reason === "unreachable" || decision.reason === "no-source")
