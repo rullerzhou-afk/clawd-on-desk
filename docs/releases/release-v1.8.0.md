@@ -93,4 +93,11 @@ Thanks to @200780381, @Aminorsh, @commiyou, @daijx-ai, @Free-LZJ, @jiaxuan1101, 
 
 ### Validation Status
 
-Draft package checks have not been run yet. Results and untested items will be added here before v1.8.0 is published.
+Validated with the v1.8.0 draft packages on 2026-12-22:
+
+- **macOS (arm64, Apple silicon):** the DMG matches the draft digest; the app is Developer ID signed, notarized and stapled (`spctl` accepted) and reports 1.8.0. Installed over v1.7.0, it starts in about 4 seconds, keeps the saved settings, points only Clawd's own Claude Code, Codex, Copilot, Kiro IDE and MiMo Code hook commands at the installed app, leaves the OpenCode, Qoder and WorkBuddy configs byte-identical, and receives real Claude Code and Codex events.
+- **macOS, isolated copy of the packaged app:** multiple pets, gravity, the completion marker, the three session HUD label styles, the work outfit with a hat and juggling balls, Restore Smooth Animation, and the theme catalog without a network connection all behaved as described. The packaged CodeBuddy interaction worker passed against a stand-in IDE.
+- **Windows (x64, Windows 11):** a silent upgrade from v1.7.0 finished in about 15 seconds and updated the same machine-wide installation to 1.8.0. The AI tools' hook files stayed byte-identical through the upgrade and the first start on the desktop, and the settings file only gained the new options at their defaults. A Claude Code hook sequence was tracked correctly, and a hook triggered from a background session did not launch Clawd.
+- **CI:** the tag build ran the full test suite on Windows, macOS and Linux, the native package audits for all five packages and macOS notarization. A pre-tag rehearsal of the APT publisher re-signed the live source without changing its packages, and the live source verified on a Raspberry Pi.
+
+**Not tested** with the draft packages: running on an Intel Mac or Windows arm64; Linux packages on a real desktop (CI covers the X11/XWayland/AppImage smoke), including KDE Plasma 6 Wayland cursor tracking; gravity and position restore across several displays; Windows drag recovery with touch or pen; CodeBuddy IDE, DeepSeek Harness, MiMo Desktop and cmux themselves (checked before merging where noted in the pull requests); downgrading to v1.7.0 and upgrading again. The in-app update from v1.7.0 to v1.8.0 and the APT source update can only be checked after publishing.
