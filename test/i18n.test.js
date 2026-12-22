@@ -122,6 +122,17 @@ describe("i18n locales", () => {
     );
   });
 
+  it("localizes the completion-source badge tooltip in every supported language", () => {
+    assert.strictEqual(i18n.en.sessionStatusBadgeDoneAgentTooltip, "{agent} finished. Open the Dashboard");
+    assert.strictEqual(i18n.zh.sessionStatusBadgeDoneAgentTooltip, "{agent} 已完成，点击打开会话面板");
+    for (const lang of SUPPORTED_LANGS) {
+      const value = i18n[lang].sessionStatusBadgeDoneAgentTooltip;
+      assert.strictEqual(typeof value, "string", `${lang}.sessionStatusBadgeDoneAgentTooltip`);
+      assert.deepStrictEqual(placeholders(value), ["{agent}"], lang);
+      assert.ok(value.trim(), `${lang}.sessionStatusBadgeDoneAgentTooltip must not be empty`);
+    }
+  });
+
   it("keeps native startup health notices in the runtime dictionary", () => {
     const keys = [
       "feishuApprovalMigrationNudgeTitle",

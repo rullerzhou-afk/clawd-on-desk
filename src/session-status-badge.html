@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; img-src 'self' data: file:;">
 <title>Session reminder</title>
 <style>
 * { box-sizing: border-box; }
@@ -16,13 +16,28 @@ html, body, .badge-shell {
   user-select: none;
 }
 
-body { padding: 1px; }
+body { padding: 0; }
+
+.badge-shell {
+  --shell-inset: calc(1px / var(--clawd-text-zoom, 1));
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding-left: var(--shell-inset);
+}
+
+.badge-shell.side-left {
+  justify-content: flex-end;
+  padding-left: 0;
+  padding-right: var(--shell-inset);
+}
 
 .status-badge {
   display: grid;
   place-items: center;
-  width: 100%;
-  height: 100%;
+  flex: none;
+  width: 20px;
+  height: 20px;
   padding: 0;
   /* A thin translucent dark rim reads on both light and dark backgrounds. */
   border: 1px solid rgba(0, 0, 0, 0.35);
@@ -30,16 +45,162 @@ body { padding: 1px; }
   cursor: pointer;
   color: white;
   font: 800 13px/1 "Segoe UI", system-ui, sans-serif;
+  appearance: none;
 }
 
 .marker-attention { background: #b45309; }
-.marker-done { background: #1d4ed8; }
+
 .status-badge:hover { filter: brightness(1.15); }
+
+.marker {
+  --bg: rgba(255, 255, 255, 0.94);
+  --line: rgba(0, 0, 0, 0.18);
+  --text: #242427;
+  --done: #1d4ed8;
+  --tick: #fff;
+  --plate: transparent;
+  display: flex;
+  align-items: center;
+  flex: none;
+  width: max-content;
+  height: 26px;
+  padding: 0 3px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  appearance: none;
+}
+
+.marker:hover { filter: brightness(1.05); }
+
+.ico {
+  position: relative;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--plate);
+}
+
+.ico img {
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.tick {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--done);
+  color: var(--tick);
+}
+
+.tick svg {
+  width: 9px;
+  height: 9px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 170px;
+  padding: 0 4px 0 6px;
+  overflow: hidden;
+  transition: max-width 0.28s ease, padding 0.28s ease, opacity 0.18s ease;
+}
+
+.label-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The halo around the corner tick must stay inside the 1px window shell. */
+.mini {
+  position: absolute;
+  right: -3px;
+  bottom: -2px;
+  width: 11px;
+  height: 11px;
+  box-shadow: 0 0 0 1.5px var(--bg);
+  opacity: 0;
+  transition: opacity 0.18s ease 0.12s;
+}
+
+.mini svg { width: 7px; height: 7px; }
+
+.small .label {
+  max-width: 0;
+  padding: 0;
+  opacity: 0;
+}
+
+.small .mini { opacity: 1; }
+
+.marker.small { width: 26px; }
+
+.solo-check { display: none; }
+
+.marker-done.marker-no-icon.small {
+  width: 26px;
+  padding: 0;
+  justify-content: center;
+  border-color: rgba(0, 0, 0, 0.35);
+  background: #1d4ed8;
+  color: white;
+}
+
+.marker-done.marker-no-icon.small .solo-check {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  font: 800 13px/1 "Segoe UI", system-ui, sans-serif;
+}
+
+.still .label, .still .mini { transition: none; }
 
 @media (prefers-color-scheme: dark) {
   .status-badge { color: #18181b; }
   .marker-attention { background: #fbbf24; }
-  .marker-done { background: #93c5fd; }
+  .marker {
+    --bg: rgba(32, 32, 36, 0.94);
+    --line: rgba(255, 255, 255, 0.2);
+    --text: #f4f4f5;
+    --done: #93c5fd;
+    --tick: #18181b;
+    --plate: #f4f4f5;
+  }
+  .ico img { padding: 2px; }
+  .marker-done.marker-no-icon.small {
+    background: #93c5fd;
+    color: #18181b;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .label, .mini { transition: none; }
 }
 </style>
 </head>
