@@ -209,6 +209,12 @@ test("the Windows 5.1.0 harness launcher is not mistaken for the main app", () =
   assert.deepEqual(find({ 7: app, 5: "C:\\Other\\WorkBuddy Code.exe" }), [], "another install is another app");
   assert.deepEqual(find({ 7: app }), [], "an unreadable parent is not trusted");
   assert.deepEqual(find({ 7: app, 5: app }, [5]), []);
+  // Older builds have no launcher, and whatever started the app may be unreadable.
+  assert.deepEqual(findIdeEndpoints({ pid_chain: [10, 9, 5, 3], agent_pid: 9 }, {
+    platform: "win32", fsApi: windowsRegistry(product), alive: () => true,
+    readImage: pid => { if (pid !== 5) throw new Error("access denied"); return app; },
+    readChain: pid => pid === 11 ? [11, 5, 3] : [33, 3],
+  }).map(endpoint => endpoint.pid), [11]);
 });
 
 test("IDE socket framing preserves Unicode and bounds pending RPC ownership", async t => {
@@ -582,6 +588,11 @@ test("a shared-harness endpoint must belong to the verified CodeBuddy app ancest
       readChain: pid => [pid, pid === 33 ? 99 : 5] });
     assert.deepEqual(Array.from(found, endpoint => endpoint.pid), expected, bundle + " " + info.nameShort);
   }
+  // Only Windows has the launcher: a parent running the same app is another app instance here.
+  product = { nameShort: "CodeBuddy", urlProtocol: "codebuddy" };
+  assert.deepEqual(Array.from(findPosixIdeEndpoints({ pid_chain: [10, 5, 99], agent_pid: 10 }, { platform: "darwin", fsApi,
+    alive: () => true, readImage: () => "/Applications/WorkBuddy Code.app/Contents/MacOS/Electron",
+    readChain: pid => pid === 33 ? [33, 99] : [pid, 5, 99] }), endpoint => endpoint.pid), [11, 22]);
 });
 
 const clawdHeaders = { "x-clawd-server": "clawd-on-desk" };
