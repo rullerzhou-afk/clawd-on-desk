@@ -308,7 +308,9 @@ async function bridgeIdeNative(payload, metadata, { readInteraction, readRecords
         if (!waiting.done && !waiting.nativeCommitted) {
           waiting.controller.abort();
           // Withdrawn by us, not answered: offer it again if it is still open.
-          submitted.delete(waiting.toolUseId);
+          // Once Clawd has decided, the card reports "unconfirmed" instead. A
+          // second offer could approve again what the user took to CodeBuddy.
+          if (!waiting.decided) submitted.delete(waiting.toolUseId);
         }
         waiting = null;
       }
@@ -321,7 +323,8 @@ async function bridgeIdeNative(payload, metadata, { readInteraction, readRecords
           ...(pending.approvalLabel ? { approval_label: pending.approvalLabel } : {}),
           ...(interaction.plan ? { plan_preview: interaction.plan } : {}) };
         if (Buffer.byteLength(JSON.stringify(body), "utf8") > MAX_BODY_BYTES) break;
-        const active = { controller, toolUseId: interaction.toolUseId, done: false, nativeCommitted: false };
+        const active = { controller, toolUseId: interaction.toolUseId,
+          done: false, decided: false, nativeCommitted: false };
         const task = async () => {
           let confirmation;
           let accepted = false;
@@ -329,6 +332,7 @@ async function bridgeIdeNative(payload, metadata, { readInteraction, readRecords
             const response = await requestFn("http://127.0.0.1:" + port, ROUTE, { method: "POST", body,
               signal: controller.signal, timeoutMs: waitMs });
             if (response.status !== 200 || response.headers[CLAWD_SERVER_HEADER] !== CLAWD_SERVER_ID) return;
+            active.decided = true;
             const value = JSON.parse(response.text); confirmation = value.confirmation_token;
             if (!/^[a-f0-9]{64}$/.test(confirmation || "")) return;
             const decision = validateNativeDecision(interaction, value.decision);

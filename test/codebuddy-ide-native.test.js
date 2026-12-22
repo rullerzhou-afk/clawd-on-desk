@@ -521,19 +521,20 @@ const authorizedReply = { status: 200, headers: clawdHeaders, text: JSON.stringi
 test("an attached IDE worker leaves once Clawd stops wanting native cards", async t => {
   const owner = await socketOwner(t, { snapshot: pendingStateFor("AskUserQuestion") });
   let gates = 0;
+  const offered = [];
   const started = Date.now();
-  const { posts, transcriptReads } = await discoverWithOwner(owner, "AskUserQuestion", {
+  const { transcriptReads } = await discoverWithOwner(owner, "AskUserQuestion", {
     waitMs: 5000, gateCheckMs: 40,
     requestFn: async (_origin, _route, { body }) => {
       if (body.interaction_gate) return { status: ++gates < 3 ? 200 : 204, headers: clawdHeaders, text: "" };
-      posts.push(body); return { status: 204, headers: clawdHeaders, text: "" };
+      offered.push(body.tool_use_id); return { status: 204, headers: clawdHeaders, text: "" };
     },
   });
   assert.equal(gates, 3, "it stays while the gate is open and leaves on the first refusal");
   assert.ok(Date.now() - started < 3000, "it must not wait for its own deadline");
   assert.equal(transcriptReads, 1, "a question handed back to CodeBuddy is not read again");
   assert.ok(owner.calls.some(frame => frame.method === "conversation/detach"));
-  assert.equal(posts.length, 0);
+  assert.deepEqual(offered, ["pending-call"]);
 });
 
 test("only Clawd's own refusal ends an attached IDE worker", async t => {
@@ -559,6 +560,26 @@ test("an unreadable transcript withdraws a question only until it can be read ag
       offered.push(body.tool_use_id); signal.addEventListener("abort", () => reject(new Error("aborted")));
     }) });
   assert.deepEqual(offered, ["pending-call", "pending-call"]);
+});
+
+test("a request Clawd already decided is reported, never offered a second time", async t => {
+  const owner = await socketOwner(t, { snapshot: pendingStateFor("Write") });
+  const offered = [], results = [];
+  let unreadable = false;
+  await discoverWithOwner(owner, "Write", { waitMs: 200,
+    readInteraction: () => unreadable ? undefined : interactionFor("Write"),
+    requestFn: async (_origin, _route, { body, signal }) => {
+      if (body.interaction_result) { results.push(body.interaction_result); return { status: 204, headers: clawdHeaders, text: "" }; }
+      if (!body.interaction_check) { offered.push(body.tool_use_id); return allowReply; }
+      // The transcript breaks while Clawd is still checking, then recovers.
+      unreadable = true;
+      await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+      unreadable = false;
+      throw new Error("aborted");
+    } });
+  assert.deepEqual(offered, ["pending-call"]);
+  assert.deepEqual(results, ["unknown"]);
+  assert.ok(!owner.calls.some(frame => frame.method === "permission/respond"));
 });
 
 for (const [name, change] of [

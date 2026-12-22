@@ -91,7 +91,7 @@ async function ownedCarrier(t) {
   return child;
 }
 
-async function liveStateTrustHarness(t, { mode = "off", client = "CodeBuddyIDE",
+async function liveStateTrustHarness(t, { mode = "off", client = "CodeBuddyIDE", globalMode = "unattended",
   warning = async () => ({ confirmed: true }) } = {}) {
   loader.init(path.join(__dirname, "../src"));
   const lifecycle = [], store = createSessionAutomationStore();
@@ -108,7 +108,7 @@ async function liveStateTrustHarness(t, { mode = "off", client = "CodeBuddyIDE",
   ctx.pendingPermissions = h.permission.pendingPermissions;
   ctx.resolvePermissionEntry = h.permission.resolvePermissionEntry;
   coordinator = createSessionAutomationCoordinator({ store, getSession: id => state.sessions.get(id),
-    listPending: () => h.permission.pendingPermissions, getGlobalMode: () => "unattended",
+    listPending: () => h.permission.pendingPermissions, getGlobalMode: () => globalMode,
     canAutoResolvePendingPermission: h.permission.canAutoResolvePendingPermission,
     resolvePermissionEntry: h.permission.resolvePermissionEntry, showWarning: warning,
   });
@@ -206,6 +206,25 @@ test("partial state cannot initialize authority for a fresh session and transien
   await waitUntil(() => request.settled || h.h.permission.pendingPermissions.length === 1, "transient follow-up permission should arrive");
   assert.equal(h.coordinator.getEffectiveMode(h.h.permission.pendingPermissions[0]), "off");
   h.h.permission.resolvePermissionEntry(h.h.permission.pendingPermissions[0], "no-decision"); await request.response;
+});
+
+test("an approval with missing fields cannot shield a standing approval from a later process loss", async t => {
+  const h = await liveStateTrustHarness(t, { mode: "auto-tools", globalMode: "off" });
+  const partial = postPermission(h.h.port, { session_id: sid, tool_name: "Write",
+    tool_input: { file_path: "isolated-fixture.txt", content: "fixture" } },
+    { "X-Clawd-Agent-Id": "codebuddy" }, "/permission/clawd-on-desk");
+  await waitUntil(() => h.h.permission.pendingPermissions.length === 1, "an unidentified approval must ask");
+  assert.equal(h.state.sessions.get(canonical(sid)).sessionAutomationIdentity.eligible, true);
+  h.h.permission.resolvePermissionEntry(h.h.permission.pendingPermissions[0], "no-decision"); await partial.response;
+  assert.equal(h.store.list()[0]?.mode, "auto-tools");
+  await h.send("UserPromptSubmit", { source_pid: null }, ["agent_pid"]);
+  assert.equal(h.lifecycle.length, 1);
+  assert.equal(h.store.list().some(record => record.mode === "auto-tools"), false);
+  await h.send("PreToolUse");
+  const next = h.request();
+  await waitUntil(() => next.settled || h.h.permission.pendingPermissions.length === 1, "the next tool must ask again");
+  assert.equal(h.h.permission.pendingPermissions.length, 1);
+  h.h.permission.resolvePermissionEntry(h.h.permission.pendingPermissions[0], "no-decision"); await next.response;
 });
 
 test("partial raw WSL and nonboolean headless state cannot regain local authority", async t => {

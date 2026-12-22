@@ -2953,6 +2953,10 @@ function updateSession(sessionId, state, event, opts = {}) {
       && sessionForPerm
       && permAgentId
       && sessionForPerm.agentId === permAgentId
+      // One CodeBuddy approval with missing fields must not mark the whole row
+      // untrusted. The row would then already look untrusted when the session
+      // really loses its process, and its standing approval would survive.
+      && (permAgentId !== "codebuddy" || normalizedSessionAutomationIdentity.eligible === true)
     );
     if (shouldStorePermissionAutomationIdentity) {
       sessionForPerm.sessionAutomationIdentity = normalizedSessionAutomationIdentity;

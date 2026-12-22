@@ -18,11 +18,11 @@ This document holds the CodeBuddy integration constraints that were previously e
 - CodeBuddy 已提交卡片由 native receipt/timeout 收尾，不得进入旧 generic singleton/exact lifecycle sweep；同 turn PostToolUse/Stop 等待 receipt，新 prompt/start/end 或身份/gate 变化撤权。旧 turn terminal event 不撤新卡。问题/计划始终人工，session trust 只放普通工具，精确活 PID 消费前重查；IDE worker 退出即撤 trust，即使旧会话行按原 timeout 保留。Remote SSH/WSL/未知协议版本保持原生；Windows/Linux native 真机验收不可由 macOS 或 unit 结果推断。支持矩阵和 smoke 见专门指南。
 - CodeBuddy 原生送达超时使用独立 nativeReceiptTimer；generic permission auto-close 政策刷新不得取消/延长该 deadline，也不得给 Sending/Unconfirmed 原生普通工具卡另设关闭计时。成功/未知回执、deadline 和实际 pending detach 分别清理原生 timer；过期后变只读并拒绝 commit check。原生计划只有显式 plan-feedback 的当次来源可携用户文本，窗口关闭/普通 deny/诊断信息不能变成反馈 prompt，禁止在 entry 留永久反馈标记。
 - CodeBuddy generation 不同本身不证明事件过期：漏掉 UserPromptSubmit 后，首次收到的新回合 Stop 仍是真实完成。只阻挡本会话有界历史已确认被后继回合替代的 generation；精确同 SID/client/transcript/generation/活 PID 的重复 IDE SessionStart 保留原生卡、待确认 receipt 和退役历史，重建身份/new generation/SessionEnd 仍撤权。测试必须覆盖重复 Start、漏 prompt 的新 Stop 和退役回合 late Start/Stop，不能用“所有不等于当前回合的事件都丢弃”保护。
-- 会话自动化记录分两个方向处理：身份变化或进程退出但会话行还在（lifecycle 回调带 `sessionRetained: true`）时撤 auto-tools/unattended，保留用户明确选的 off；会话行真正删除时两者都清。off 被清掉等于在全局 unattended 下替用户放宽，不能为了统一又合并成一条清除路径。
+- 会话自动化记录分两个方向处理：身份变化或进程退出但会话行还在（lifecycle 回调带 `sessionRetained: true`）时撤 auto-tools/unattended，保留用户明确选的 off；单次缺字段的审批只影响它自己，不能把会话行改成不可信，否则之后真正的身份丢失看不出变化、旧授权不会撤；会话行真正删除时两者都清。off 被清掉等于在全局 unattended 下替用户放宽，不能为了统一又合并成一条清除路径。
 - `DeferExecuteTool` 是包装，自动化和提醒必须按 `unwrapDeferredTool` 拆出的真实工具名判断；缺参数、嵌套或读不出名字按 UNKNOWN 留给人。卡片仍展示原请求。
 - 已 attach 的 IDE worker 每 5 秒用 `interaction_gate` 问一次本机路由，只有带 Clawd 标头的 204 才退出；请求失败、非 Clawd 响应不算关闭。gate 不建卡、不带工具内容。
-- transcript 与 CodeBuddy 写入并发时会读到半行或变化的大小，只对这类内容问题有界重试；文件身份校验失败直接拒绝，不重读。IDE 因读不到而撤回的未提交卡要能再次弹出。
-- 授权返回后必须重新核对原生选项和 transcript（含计划正文）再提交。普通工具批准以「该 requestId 离开仍在运行的同一回合」为送达，不能等工具跑完；自动放行后送达不明要补一张只读卡，并清掉 automationEligibility，否则会被再次自动放行吞掉。已提交待回执的卡不占全局快捷键。
+- transcript 与 CodeBuddy 写入并发时会读到半行或变化的大小，只对这类内容问题有界重试；文件身份校验失败直接拒绝，不重读。仍读不到时返回 `undefined`，和「没有这个调用」的 `null` 分开：CLI 卡最多容忍连续 5 次轮询，已作选择的报 unknown，不能报 resolved-elsewhere。IDE 因读不到而撤回的卡，只有 Clawd 还没作决定时才能再次弹出；否则用户交还 CodeBuddy 后会被重新自动放行。
+- 授权返回后必须重新核对原生选项和 transcript（含计划正文，超过 64 KiB 不显示的也要比）再提交。普通工具批准以「该 requestId 离开仍在运行的同一回合」为送达，不能等工具跑完；自动放行后送达不明要补一张只读卡，并清掉 automationEligibility，否则会被再次自动放行吞掉。已提交待回执的卡不占全局快捷键。
 
 ## Native testing
 

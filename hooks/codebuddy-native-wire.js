@@ -30,7 +30,7 @@ function unwrapDeferredTool(toolName, toolInput) {
 // text shown on the card, means the decision no longer applies.
 function sameNativeInteraction(left, right) {
   return !!left && !!right && left.toolName === right.toolName && left.toolUseId === right.toolUseId
-    && left.plan === right.plan
+    && left.plan === right.plan && left.oversizedPlan === right.oversizedPlan
     && JSON.stringify(left.toolInput) === JSON.stringify(right.toolInput);
 }
 

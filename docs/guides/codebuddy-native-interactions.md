@@ -178,7 +178,8 @@ Native interactions use the separate local `POST /codebuddy/interaction`:
    running turn, because its result appears only after the tool finishes.
    Unknown delivery disables all decision controls and never retries. If the
    tool was approved automatically and never had a card, the read-only card is
-   shown at that point.
+   shown at that point. A request Clawd has already decided is never offered
+   again, even after the user takes that card to CodeBuddy.
 
 The native receipt deadline is separate from permission auto-close settings.
 Changing those settings cannot prolong Sending or dismiss an unconfirmed

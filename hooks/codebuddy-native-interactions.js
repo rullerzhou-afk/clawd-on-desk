@@ -18,6 +18,9 @@ const WAIT_MS = 580000;
 // call was already answered.
 const TRANSCRIPT_READ_ATTEMPTS = 3;
 const TRANSCRIPT_RETRY_MS = 20;
+// A CLI card stays up for this many polls (one per second) while the
+// transcript is caught mid-append every time.
+const MAX_MID_WRITE_POLLS = 5;
 
 function nativeOrigin(value) {
   try {
@@ -57,6 +60,8 @@ function request(origin, pathname, { method = "GET", body, headers = {},
   });
 }
 
+// Returns undefined, not null, when the file was still being written on every
+// attempt: that says nothing about whether the call was answered.
 function readTranscript(payload, fsApi = fs, platform = process.platform) {
   const sid = payload?.session_id, file = payload?.transcript_path;
   if (typeof sid !== "string" || typeof payload?.generation_id !== "string"
@@ -64,7 +69,8 @@ function readTranscript(payload, fsApi = fs, platform = process.platform) {
     || typeof file !== "string" || !path.isAbsolute(file) || path.basename(file) !== sid + ".jsonl") return null;
   for (let attempt = 1; ; attempt++) {
     const { records, midWrite } = readTranscriptOnce(file, fsApi, platform);
-    if (!midWrite || attempt === TRANSCRIPT_READ_ATTEMPTS) return records;
+    if (!midWrite) return records;
+    if (attempt === TRANSCRIPT_READ_ATTEMPTS) return undefined;
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, TRANSCRIPT_RETRY_MS);
   }
 }
@@ -100,7 +106,7 @@ function readTranscriptOnce(file, fsApi, platform) {
 // matching, cross-project scans, session/load or writer takeover is used.
 function readNativeInteraction(payload, fsApi = fs, { includeTools = false, platform = process.platform } = {}) {
   const records = readTranscript(payload, fsApi, platform);
-  if (!records) return null;
+  if (!records) return records;
   const completed = new Set();
   const pending = [];
   for (let index = records.length - 1; index >= 0; index--) {
@@ -124,9 +130,11 @@ function readNativeInteraction(payload, fsApi = fs, { includeTools = false, plat
       if (toolName !== "ExitPlanMode") continue;
     }
     const content = item.providerData?.toolResult?.content;
-    const plan = toolName === "ExitPlanMode" && typeof content === "string"
-      && Buffer.byteLength(content, "utf8") <= 64 * 1024 ? content : null;
-    pending.push({ toolName, toolUseId: item.callId, toolInput: input, plan });
+    const plan = toolName === "ExitPlanMode" && typeof content === "string" ? content : null;
+    // Too long to show on the card, but a change must still void the decision.
+    const oversized = plan !== null && Buffer.byteLength(plan, "utf8") > 64 * 1024;
+    pending.push({ toolName, toolUseId: item.callId, toolInput: input,
+      plan: oversized ? null : plan, ...(oversized ? { oversizedPlan: plan } : {}) });
   }
   return pending.length === 1 ? pending[0] : null;
 }
@@ -317,7 +325,13 @@ async function bridgeNativeInteraction(payload, metadata = {}, options = {}) {
     if (live.status !== 200 || JSON.parse(live.text)?.data?.sessionId !== payload.session_id) return false;
     port = options.port || await new Promise(resolve => discoverClawdPort({ timeoutMs: 200 }, resolve));
     if (!port || !current()) return false;
-    poll = setInterval(() => { if (!current()) controller.abort(); }, options.pollMs || 1000);
+    let midWritePolls = 0;
+    poll = setInterval(() => {
+      const latest = readInteraction();
+      if (latest === undefined && ++midWritePolls < MAX_MID_WRITE_POLLS) return;
+      if (latest !== undefined) midWritePolls = 0;
+      if (!sameNativeInteraction(latest, interaction)) controller.abort();
+    }, options.pollMs || 1000);
     const response = await requestFn("http://127.0.0.1:" + port, ROUTE, { method: "POST", body,
       timeoutMs: options.waitMs || WAIT_MS, signal: controller.signal });
     clearInterval(poll); poll = null;
@@ -338,9 +352,11 @@ async function bridgeNativeInteraction(payload, metadata = {}, options = {}) {
     if (poll) clearInterval(poll);
     controller.abort();
     if (confirmation && port) {
+      const latest = readInteraction();
+      const unresolved = latest === undefined || sameNativeInteraction(latest, interaction);
       try { await requestFn("http://127.0.0.1:" + port, ROUTE, { method: "POST",
         body: { ...body, confirmation_token: confirmation,
-          interaction_result: current() ? "unknown" : "resolved-elsewhere" } }); } catch {}
+          interaction_result: unresolved ? "unknown" : "resolved-elsewhere" } }); } catch {}
     }
   }
 }

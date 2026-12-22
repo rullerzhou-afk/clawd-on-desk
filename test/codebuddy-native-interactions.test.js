@@ -9,7 +9,8 @@ const http = require("node:http");
 const { once } = require("node:events");
 const { nativeOrigin, readTranscript, readNativeInteraction, resolveNativeInteraction,
   bridgeNativeInteraction, rpcResult, deliverPlanFeedback, request } = require("../hooks/codebuddy-native-interactions");
-const { PROTOCOL, ROUTE, supportedVersion, prepareNativeRequest, validateNativeDecision, matchesNativeQuestionReceipt } = require("../hooks/codebuddy-native-wire");
+const { PROTOCOL, ROUTE, supportedVersion, prepareNativeRequest, validateNativeDecision, matchesNativeQuestionReceipt,
+  sameNativeInteraction } = require("../hooks/codebuddy-native-wire");
 const { isCodebuddyAgentCommandLine } = require("../hooks/codebuddy-hook");
 const sid = "019f9c87-23a9-7d03-a7ac-c11e3270c3b8";
 const turn = "a".repeat(32);
@@ -90,7 +91,7 @@ test("another turn, duplicate pending calls, malformed tails and symlinks keep t
   fs.writeFileSync(payload.transcript_path, JSON.stringify(call({ providerData: { conversationRequestId: "b".repeat(32) } })) + "\n");
   assert.equal(readNativeInteraction(payload), null);
   fs.appendFileSync(payload.transcript_path, "{\"type\":");
-  assert.equal(readNativeInteraction(payload), null);
+  assert.equal(readNativeInteraction(payload), undefined, "possibly still being written");
   const original = payload.transcript_path + ".original";
   fs.renameSync(payload.transcript_path, original);
   fs.symlinkSync(original, payload.transcript_path);
@@ -229,6 +230,55 @@ test("a CLI with writerOccupied=false still reaches Clawd and confirms native de
   assert.equal(clawdCalls[0].tool_use_id, interaction.toolUseId);
 });
 
+for (const [name, damage, expected] of [
+  ["mid-append for a few polls keeps the card", { polls: 3 }, { delivered: true }],
+  ["mid-append on every poll withdraws the card", { polls: Infinity }, { delivered: false, results: [] }],
+  ["mid-append after the choice reports unknown", { afterChoice: undefined }, { delivered: false, results: ["unknown"] }],
+  ["an answer given elsewhere after the choice is reported as such", { afterChoice: null }, { delivered: false, results: ["resolved-elsewhere"] }],
+]) {
+  test("CLI: " + name, async t => {
+    const payload = { ...transcript(t, [call()]), hook_event_name: "Notification", notification_type: "permission_prompt", version: "2.189.0", client: "CLI" };
+    const interaction = readNativeInteraction(payload);
+    const native = nativeServer();
+    const results = [];
+    let polls = 0, waiting = false, chosen = false, aborted = false;
+    const requestFn = async (origin, pathname, options) => {
+      if (pathname === "/api/v1/sessions/live") return { status: 200, text: JSON.stringify({ data: { sessionId: sid } }) };
+      if (pathname !== ROUTE) return native.requestFn(origin, pathname, options);
+      const headers = { "x-clawd-server": "clawd-on-desk" };
+      if (options.body.interaction_check) return { status: 200, headers, text: JSON.stringify({ authorized: true }) };
+      if (options.body.interaction_result) { results.push(options.body.interaction_result); return { status: 204, text: "" }; }
+      waiting = true;
+      for (let index = 0; index < 100 && polls < 8 && !options.signal.aborted; index++) await new Promise(resolve => setTimeout(resolve, 5));
+      waiting = false; aborted = options.signal.aborted;
+      if (aborted) throw new Error("cancelled");
+      chosen = true;
+      return { status: 200, headers, text: JSON.stringify({ confirmation_token: "c".repeat(64),
+        decision: { behavior: "allow", answers: { "Language?": "中文" } } }) };
+    };
+    const readInteraction = () => {
+      if (waiting && ++polls <= (damage.polls || 0)) return undefined;
+      return chosen && "afterChoice" in damage ? damage.afterChoice : interaction;
+    };
+    assert.equal(await bridgeNativeInteraction(payload, {}, { port: 4445, pollMs: 5, readInteraction, requestFn,
+      proxyUrl: "http://127.0.0.1:4444/internal/hooks/services/invoke" }), expected.delivered);
+    assert.equal(aborted, damage.polls === Infinity);
+    assert.deepEqual(results, expected.results || ["accepted"]);
+  });
+}
+
+test("a plan too long for the card still voids the decision when its text changes", t => {
+  const planCall = text => call({ name: "ExitPlanMode", arguments: "{}",
+    providerData: { conversationRequestId: turn, toolResult: { content: text } } });
+  const read = text => readNativeInteraction(transcript(t, [planCall(text)]));
+  for (const size of [64 * 1024, 64 * 1024 + 1]) {
+    const shown = read("a".repeat(size));
+    assert.equal(shown.plan === null, size > 64 * 1024);
+    assert.equal(sameNativeInteraction(shown, read("a".repeat(size))), true);
+    assert.equal(sameNativeInteraction(shown, read("b".repeat(size))), false);
+  }
+});
+
 test("revocation during ACP initialization prevents a native mutation and releases the connection", async () => {
   const server = nativeServer();
   const interaction = { toolName: "AskUserQuestion", toolUseId: "call1", toolInput: input };
@@ -285,7 +335,7 @@ test("a transcript caught mid-append is read again, a broken one is not trusted"
   assert.equal(reads, 2);
   reads = 0;
   fs.writeFileSync(file, line + "\n" + line.slice(0, 10));
-  assert.equal(readTranscript(payload, appendingFs(0)), null);
+  assert.equal(readTranscript(payload, appendingFs(0)), undefined, "still being written is not the same as no call");
   assert.equal(reads, 3, "a permanently broken file costs a bounded number of reads");
   let opens = 0;
   assert.equal(readTranscript(payload, { ...fs, openSync() { opens++; throw new Error("refused"); } }), null);

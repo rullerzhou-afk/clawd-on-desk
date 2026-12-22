@@ -1047,6 +1047,8 @@ function isCurrentMobilePresentation(entry, marker = presentationByEntry.get(ent
   if (!entry || !marker || !pendingPermissions.includes(entry)) return false;
   if (!isActionablePermissionEntry(entry)) return false;
   if (entry.remoteOnly === true || entry._delayedResolve === true) return false;
+  // Already answered; only CodeBuddy's receipt is still open.
+  if (entry.questionAwaitingDelivery === true) return false;
   if (isPermissionEntryHeadless(entry)) return false;
   const agent = getAgent(typeof entry.agentId === "string" ? entry.agentId : "");
   if (!agent || agent.capabilities.mobilePermissionObservation !== true) return false;
@@ -4399,6 +4401,7 @@ function applyPermissionSuggestion(perm, index, options = {}) {
     // Submission ends the HTTP wait for input, but the card stays in the
     // pending list for its receipt. Refresh the reminder without detaching it.
     if (!wasAwaitingDelivery && permEntry.questionAwaitingDelivery) {
+      retractMobilePermissionEntry(permEntry, observationDisposition("resolved", true));
       notifyPermissionsChanged("codebuddy-native-submitted");
       syncPermissionShortcuts();
     }
