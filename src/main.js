@@ -3509,6 +3509,7 @@ const _sessionHud = require("./session-hud")({
   get petHidden() { return petWindowRuntime.isPetEffectivelyHidden(); },
   get sessionHudEnabled() { return sessionHudEnabled; },
   get sessionStatusBadgeEnabled() { return sessionStatusBadgeEnabled; },
+  get doNotDisturb() { return doNotDisturb; },
   get sessionHudShowStateLabels() { return sessionHudShowStateLabels; },
   get sessionHudStateLabelStyle() { return sessionHudStateLabelStyle; },
   get sessionHudShowElapsed() { return sessionHudShowElapsed; },
@@ -5950,6 +5951,7 @@ registerSessionIpc({
     const badgeWindow = getSessionStatusBadgeWindow();
     return badgeWindow && !badgeWindow.isDestroyed() && badgeWindow.isVisible() ? badgeWindow.webContents : null;
   },
+  reportStatusBadgeWidth: (width) => _sessionHud.reportStatusBadgeWidth(width),
   getLanWsServer: () => _lanWss,
 });
 

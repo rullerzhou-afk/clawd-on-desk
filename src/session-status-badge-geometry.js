@@ -3,6 +3,9 @@
 // Compact, fixed-size marker tucked against the pet's upper right corner.
 const STATUS_BADGE_WIDTH = 20;
 const STATUS_BADGE_HEIGHT = 20;
+const STATUS_BADGE_DONE_WIDTH = 26;
+const STATUS_BADGE_DONE_HEIGHT = 26;
+const STATUS_BADGE_DONE_MAX_WIDTH = 200;
 const STATUS_BADGE_SHELL = Object.freeze({ top: 1, right: 1, bottom: 1, left: 1 });
 const STATUS_BADGE_PET_GAP = 2;
 const STATUS_BADGE_EDGE_MARGIN = 8;
@@ -20,7 +23,16 @@ function clamp(value, min, max) {
   return Math.max(min, Math.min(value, max));
 }
 
-function computeStatusBadgeContentSize() {
+function computeStatusBadgeContentSize(kind = "attention", expandedWidth = null) {
+  if (kind === "done") {
+    const width = Number.isFinite(expandedWidth)
+      ? clamp(Math.round(expandedWidth), STATUS_BADGE_DONE_WIDTH, STATUS_BADGE_DONE_MAX_WIDTH)
+      : STATUS_BADGE_DONE_WIDTH;
+    return {
+      width,
+      height: STATUS_BADGE_DONE_HEIGHT,
+    };
+  }
   return {
     width: STATUS_BADGE_WIDTH,
     height: STATUS_BADGE_HEIGHT,
@@ -54,13 +66,15 @@ function computeStatusBadgeBounds({
   bodyRect,
   workArea,
   scale = 1,
+  kind = "attention",
+  width = null,
 }) {
   const followRect = isScreenRect(bodyRect) ? bodyRect
     : isScreenRect(anchorRect) ? anchorRect
       : hitRect;
   if (!isScreenRect(followRect) || !workArea) return null;
   const s = Number.isFinite(scale) && scale > 0 ? scale : 1;
-  const content = computeStatusBadgeContentSize();
+  const content = computeStatusBadgeContentSize(kind, width);
   const contentW = Math.round(content.width * s);
   const contentH = Math.round(content.height * s);
   const gap = Math.round(STATUS_BADGE_PET_GAP * s);
@@ -73,11 +87,14 @@ function computeStatusBadgeBounds({
   };
   const petLeft = Math.round(followRect.left);
   const petRight = Math.round(followRect.right);
+  // Done badges reserve the expanded width when choosing a side so collapsing
+  // does not jump the marker across the pet.
+  const sideWidth = kind === "done" ? STATUS_BADGE_DONE_MAX_WIDTH : content.width;
   const side = resolveStatusBadgeSide({
     petLeft,
     petRight,
     workArea,
-    badgeWidth: contentW,
+    badgeWidth: Math.round(sideWidth * s),
     gap,
     margin,
   });
@@ -109,6 +126,9 @@ module.exports = {
   constants: {
     STATUS_BADGE_WIDTH,
     STATUS_BADGE_HEIGHT,
+    STATUS_BADGE_DONE_WIDTH,
+    STATUS_BADGE_DONE_HEIGHT,
+    STATUS_BADGE_DONE_MAX_WIDTH,
     STATUS_BADGE_SHELL,
     STATUS_BADGE_PET_GAP,
     STATUS_BADGE_EDGE_MARGIN,

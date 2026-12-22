@@ -105,6 +105,10 @@ function createHarness(overrides = {}) {
     }),
     getSessionStatusBadgeWebContents: overrides.getSessionStatusBadgeWebContents
       || (() => statusBadgeWebContents),
+    reportStatusBadgeWidth: overrides.reportStatusBadgeWidth || ((width) => {
+      calls.push(["reportStatusBadgeWidth", width]);
+      return true;
+    }),
     ackSessionCompletion: overrides.ackSessionCompletion || ((sessionId) => {
       calls.push(["ackSessionCompletion", sessionId]);
       return true;
@@ -185,6 +189,7 @@ test("session IPC registers owned channels and disposes them", () => {
     "session-hud:get-i18n",
     "session-hud:open-session-folder",
     "session-status-badge:open-dashboard",
+    "session-status-badge:report-width",
     "session:ack-completion",
   ]);
   assert.deepStrictEqual([...ipcMain.listeners.keys()].sort(), [
@@ -340,6 +345,53 @@ test("attention marker opens Dashboard only for its own main frame without ackno
     );
   }
   assert.deepStrictEqual(calls, [["showDashboard", { source: "status-badge" }]]);
+});
+
+test("attention marker forwards reported widths only from its own frame", async () => {
+  const { ipcMain, calls, trustedStatusBadgeEvent, trustedDashboardEvent } = createHarness();
+  for (const width of [26, 96, 96.5, 200]) {
+    assert.deepStrictEqual(
+      await ipcMain.invokeFrom(trustedStatusBadgeEvent, "session-status-badge:report-width", width),
+      { status: "ok" }
+    );
+  }
+  assert.deepStrictEqual(calls, [
+    ["reportStatusBadgeWidth", 26],
+    ["reportStatusBadgeWidth", 96],
+    ["reportStatusBadgeWidth", 96.5],
+    ["reportStatusBadgeWidth", 200],
+  ]);
+
+  for (const event of [
+    trustedDashboardEvent,
+    { sender: {}, senderFrame: trustedStatusBadgeEvent.senderFrame },
+    { sender: trustedStatusBadgeEvent.sender },
+    {
+      sender: trustedStatusBadgeEvent.sender,
+      senderFrame: { ...trustedStatusBadgeEvent.senderFrame },
+    },
+  ]) {
+    assert.deepStrictEqual(
+      await ipcMain.invokeFrom(event, "session-status-badge:report-width", 96),
+      { status: "error", reason: "untrusted-status-badge-sender" }
+    );
+  }
+  assert.strictEqual(calls.length, 4);
+});
+
+test("attention marker reports invalid width status when the coordinator rejects it", async () => {
+  const rejected = [];
+  const { ipcMain, trustedStatusBadgeEvent } = createHarness({
+    reportStatusBadgeWidth: (width) => {
+      rejected.push(width);
+      return false;
+    },
+  });
+  assert.deepStrictEqual(
+    await ipcMain.invokeFrom(trustedStatusBadgeEvent, "session-status-badge:report-width", 201),
+    { status: "error", reason: "invalid-status-badge-width" }
+  );
+  assert.deepStrictEqual(rejected, [201]);
 });
 
 test("dashboard and HUD open-folder IPC accept only a sessionId string", async () => {

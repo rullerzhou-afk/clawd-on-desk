@@ -25,6 +25,10 @@ function registerSessionIpc(options = {}) {
     options.getSessionStatusBadgeWebContents,
     "getSessionStatusBadgeWebContents"
   );
+  const reportStatusBadgeWidth = requiredDependency(
+    options.reportStatusBadgeWidth,
+    "reportStatusBadgeWidth"
+  );
   const openSessionFolder = requiredDependency(options.openSessionFolder, "openSessionFolder");
   const setSessionAutomationOverride = requiredDependency(
     options.setSessionAutomationOverride,
@@ -245,6 +249,14 @@ function registerSessionIpc(options = {}) {
     }
     showDashboard({ source: "status-badge" });
     return { status: "ok" };
+  });
+  handle("session-status-badge:report-width", (event, width) => {
+    if (!isTrustedStatusBadgeEvent(event)) {
+      return { status: "error", reason: "untrusted-status-badge-sender" };
+    }
+    return reportStatusBadgeWidth(width)
+      ? { status: "ok" }
+      : { status: "error", reason: "invalid-status-badge-width" };
   });
 
   on("settings:open-dashboard", () => showDashboard({ source: "settings" }));

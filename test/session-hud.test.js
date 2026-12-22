@@ -794,10 +794,13 @@ describe("session HUD v5 three-state runtime contracts (source-level)", () => {
   });
 
   it("feeds visible permission and update bubble bounds into Orbit avoidance", () => {
+    const bubbleFn = src.match(/function collectBubbleAvoidRects\([\s\S]*?\n  \}/);
+    assert.ok(bubbleFn, "collectBubbleAvoidRects function missing");
+    assert.match(bubbleFn[0], /ctx\.getPermissionBubbleBounds\(\)/);
+    assert.match(bubbleFn[0], /ctx\.getUpdateBubbleWindow\(\)/);
     const collectFn = src.match(/function collectRingAvoidRects\([\s\S]*?\n  \}/);
     assert.ok(collectFn, "collectRingAvoidRects function missing");
-    assert.match(collectFn[0], /ctx\.getPermissionBubbleBounds\(\)/);
-    assert.match(collectFn[0], /ctx\.getUpdateBubbleWindow\(\)/);
+    assert.match(collectFn[0], /collectBubbleAvoidRects\(\)/);
     assert.match(
       src,
       /computeRingBounds\([\s\S]{0,160}collectRingAvoidRects\(/,
