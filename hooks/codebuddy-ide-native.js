@@ -377,10 +377,12 @@ async function bridgeIdeNative(payload, metadata, { readInteraction, readRecords
               }
               // A tool result only appears once the tool has finished, which can
               // take minutes. For an approval it is enough that this exact
-              // prompt has left the still running turn.
+              // prompt has left the still running turn. hasInflight only says
+              // whether a message is streaming, so it can be false here.
               if (decision.behavior === "allow" && NATIVE_TOOL_APPROVAL_NAMES.has(interaction.toolName)
                 && !bridge.closed && state?.currentRequestId?.replace(/-/g, "") === ownerTurn
-                && state.hasInflight === true && !pendingRequestIds(state).includes(interaction.toolUseId)) {
+                && ["running", "waiting_user_input"].includes(state.activityState)
+                && !pendingRequestIds(state).includes(interaction.toolUseId)) {
                 accepted = true; break;
               }
               // The IDE's explicit plan rejection ends the turn without a

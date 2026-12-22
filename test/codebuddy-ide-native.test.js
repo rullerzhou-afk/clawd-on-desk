@@ -588,8 +588,11 @@ for (const [name, change] of [
 }
 
 test("a long running tool is confirmed once its prompt leaves the running turn", async t => {
-  for (const [after, expected] of [[modelState, "accepted"], [null, "unknown"], [settledState, "unknown"]]) {
-    const owner = await socketOwner(t, { snapshot: { ...pendingStateFor("Bash"), hasInflight: true }, onRpc(frame, socket) {
+  const turnState = activityState => ({ currentRequestId: turn, activityState, hasInflight: false });
+  // The rejected cases each wait out the whole receipt window, so run them together.
+  await Promise.all([[turnState("running"), "accepted"], [turnState("waiting_user_input"), "accepted"],
+    [null, "unknown"], [turnState("cancelled"), "unknown"], [settledState, "unknown"]].map(async ([after, expected]) => {
+    const owner = await socketOwner(t, { snapshot: { ...pendingStateFor("Bash"), activityState: "waiting_user_input" }, onRpc(frame, socket) {
       if (frame.method === "permission/respond" && after) socket.write(JSON.stringify(updateFrame(after)) + "\n");
       return true;
     } });
@@ -602,5 +605,5 @@ test("a long running tool is confirmed once its prompt leaves the running turn",
       } });
     assert.deepEqual(results, [expected], "neither an open prompt nor an ended turn proves delivery");
     if (expected === "accepted") assert.ok(Date.now() - started < 3000, "it must not wait for the tool to finish");
-  }
+  }));
 });
