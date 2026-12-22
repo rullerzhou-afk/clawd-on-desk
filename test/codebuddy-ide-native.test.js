@@ -564,6 +564,7 @@ test("an unreadable transcript withdraws a question only until it can be read ag
 for (const [name, change] of [
   ["nothing", null],
   ["the tool input", { input: { command: "other" } }],
+  ["the plan text", { plan: "Another plan" }],
   ["the native options", { options: [{ id: "allow_once", label: "Allow" }, { id: "reject", label: "Reject" }] }],
 ]) {
   test(`an approval is ${change ? "dropped" : "sent"} when authorization returns and ${name} changed`, async t => {
@@ -574,6 +575,7 @@ for (const [name, change] of [
       requestFn: async (_origin, _route, { body }) => {
         if (body.interaction_result) return { status: 204, headers: clawdHeaders, text: "" };
         if (!body.interaction_check) return allowReply;
+        if (change?.plan) interaction = { ...interaction, plan: change.plan };
         if (change?.input) interaction = { ...interaction, toolInput: change.input };
         if (change?.options) {
           owner.send([updateFrame({ ...snapshot, pendingPermissions: [{ requestId: "pending-call", options: change.options }] })]);
@@ -586,10 +588,9 @@ for (const [name, change] of [
 }
 
 test("a long running tool is confirmed once its prompt leaves the running turn", async t => {
-  for (const leaves of [true, false]) {
-    const owner = await socketOwner(t, { snapshot: pendingStateFor("Bash"), onRpc(frame, socket) {
-      if (frame.method !== "permission/respond" || !leaves) return true;
-      socket.write(JSON.stringify(updateFrame(modelState)) + "\n");
+  for (const [after, expected] of [[modelState, "accepted"], [null, "unknown"], [settledState, "unknown"]]) {
+    const owner = await socketOwner(t, { snapshot: { ...pendingStateFor("Bash"), hasInflight: true }, onRpc(frame, socket) {
+      if (frame.method === "permission/respond" && after) socket.write(JSON.stringify(updateFrame(after)) + "\n");
       return true;
     } });
     const results = [];
@@ -599,7 +600,7 @@ test("a long running tool is confirmed once its prompt leaves the running turn",
         if (body.interaction_result) { results.push(body.interaction_result); return { status: 204, headers: clawdHeaders, text: "" }; }
         return body.interaction_check ? authorizedReply : allowReply;
       } });
-    assert.deepEqual(results, [leaves ? "accepted" : "unknown"], "an ACK with the prompt still open proves nothing");
-    if (leaves) assert.ok(Date.now() - started < 3000, "it must not wait for the tool to finish");
+    assert.deepEqual(results, [expected], "neither an open prompt nor an ended turn proves delivery");
+    if (expected === "accepted") assert.ok(Date.now() - started < 3000, "it must not wait for the tool to finish");
   }
 });

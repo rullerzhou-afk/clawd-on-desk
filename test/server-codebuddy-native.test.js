@@ -492,6 +492,22 @@ test("a dead native process cannot commit a selected answer before the next clea
     confirmation_token: token }, {}, ROUTE).response).status, 204);
 });
 
+test("a selected answer cannot be committed for another live process that took over the session", async t => {
+  const h = await harness(t, { isProcessAlive: () => true });
+  const session = h.ctx.sessions.get(sessionId);
+  session.agentPid = process.pid;
+  const pending = postPermission(h.port, payload(), {}, ROUTE);
+  await waitUntil(() => h.shown.length === 1, "native question should show");
+  decide(h, h.shown[0], { type: "elicitation-submit", answers: { 0: ["中文"] } });
+  const token = JSON.parse((await pending.response).body).confirmation_token;
+  const check = async () => (await postPermission(h.port, { ...payload(), interaction_check: true,
+    confirmation_token: token }, {}, ROUTE).response).status;
+  session.agentPid = process.ppid;
+  assert.equal(await check(), 204);
+  session.agentPid = process.pid;
+  assert.equal(await check(), 200);
+});
+
 test("the worker gate follows every switch that keeps interactions in CodeBuddy", async t => {
   const h = await harness(t);
   const gate = async () => (await postPermission(h.port, { interaction_gate: true, session_id: sid, generation_id: turn,

@@ -287,4 +287,7 @@ test("a transcript caught mid-append is read again, a broken one is not trusted"
   fs.writeFileSync(file, line + "\n" + line.slice(0, 10));
   assert.equal(readTranscript(payload, appendingFs(0)), null);
   assert.equal(reads, 3, "a permanently broken file costs a bounded number of reads");
+  let opens = 0;
+  assert.equal(readTranscript(payload, { ...fs, openSync() { opens++; throw new Error("refused"); } }), null);
+  assert.equal(opens, 1, "a refused file is not tried again");
 });

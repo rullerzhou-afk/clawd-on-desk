@@ -316,6 +316,7 @@ async function bridgeIdeNative(payload, metadata, { readInteraction, readRecords
         submitted.add(interaction.toolUseId);
         const controller = new AbortController(); controllers.add(controller);
         const body = { ...metadata, ...identity,
+          ...(metadata.orca_pane_key ? { orca_pane_key: metadata.orca_pane_key } : {}),
           tool_name: interaction.toolName, tool_use_id: interaction.toolUseId, tool_input: interaction.toolInput,
           ...(pending.approvalLabel ? { approval_label: pending.approvalLabel } : {}),
           ...(interaction.plan ? { plan_preview: interaction.plan } : {}) };
