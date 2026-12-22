@@ -33,7 +33,7 @@ const fs = require("fs");
 const path = require("path");
 const { parse, parseTree, findNodeAtLocation, modify, applyEdits } = require("jsonc-parser");
 const {
-  readTextFileStripBom,
+  stripUtf8Bom,
   writeTextAtomic,
   writeTextAtomicWithBackup,
 } = require("./json-utils");
@@ -143,11 +143,11 @@ function assertSinglePluginProperty(text, configPath) {
 // that exists but cannot be parsed or carries duplicate "plugin" keys —
 // editing around a file we cannot fully understand risks masking or
 // clobbering user content.
-function readCandidates(cfg, configPath) {
+function readCandidates(cfg, configPath, fsImpl = fs) {
   return candidatePaths(cfg, configPath).map((candidate) => {
     let text = null;
     try {
-      text = readTextFileStripBom(candidate, "utf-8");
+      text = stripUtf8Bom(fsImpl.readFileSync(candidate, "utf-8"));
     } catch (err) {
       if (err.code === "ENOENT") return { path: candidate, exists: false, text: null, tree: null };
       throw new Error(`Failed to read ${candidate}: ${err.message}`);
