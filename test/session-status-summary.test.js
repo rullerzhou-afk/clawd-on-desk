@@ -2,7 +2,7 @@
 
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
-const { createAttentionTracker, isHudSession } = require("../src/session-status-summary");
+const { createAttentionTracker, isHudSession, statusForSession } = require("../src/session-status-summary");
 const now = 1_000_000;
 const finished = (id, at = now) => ({
   id, state: "idle", badge: "done", updatedAt: at, lastEvent: { rawEvent: "Stop", at },
@@ -198,7 +198,7 @@ describe("session attention marker on real state transitions", () => {
   const { createTranslator } = require("../src/i18n");
   themeLoader.init(path.join(__dirname, "..", "src"));
 
-  function createState() {
+  function createState(agentId = "claude-code") {
     const noop = () => {};
     const ctx = {
       lang: "en",
@@ -212,15 +212,15 @@ describe("session attention marker on real state transitions", () => {
     };
     ctx.t = createTranslator(() => ctx.lang);
     const api = require("../src/state")(ctx);
-    const sid = "claude-code:s1";
-    const claude = (state, event, extra = {}) => api.updateSession(sid, state, event, { agentId: "claude-code", ...extra });
+    const sid = `${agentId}:s1`;
+    const update = (state, event, extra = {}) => api.updateSession(sid, state, event, { agentId, ...extra });
     const tracker = createAttentionTracker();
     const track = () => {
       api.refreshPendingAttention();
       tracker.update(api.buildSessionSnapshot());
       return tracker.current();
     };
-    return { api, ctx, sid, claude, tracker, track };
+    return { api, ctx, sid, claude: update, update, tracker, track };
   }
 
   it("lights for a pending Claude approval and clears once it is answered", () => {
@@ -293,6 +293,46 @@ describe("session attention marker on real state transitions", () => {
     ctx.pendingPermissions.length = 0;
     ctx.pendingPermissions.push({ sessionId: sid, agentId: "claude-code", res: {} });
     assert.equal(track(), "attention", "the second request is a new reminder");
+    api.cleanup();
+  });
+
+  for (const [agentId, startEvent, doneState, doneEvent, nextEvent] of [
+    ["copilot-cli", "userPromptSubmitted", "attention", "agentStop", "userPromptSubmitted"],
+    ["kiro-cli", "userPromptSubmit", "attention", "stop", "userPromptSubmit"],
+    ["gemini-cli", "BeforeAgent", "idle", "AfterAgent", "BeforeAgent"],
+  ]) {
+    it(`recognizes ${agentId}'s native turn-end event without changing its idle badge`, () => {
+      const { api, update, track } = createState(agentId);
+      update("thinking", startEvent);
+      assert.equal(track(), null);
+      update(doneState, doneEvent);
+      const row = api.buildSessionSnapshot().sessions.find((session) => session.agentId === agentId);
+      assert.equal(row.badge, "idle");
+      assert.equal(row.lastEvent.rawEvent, doneEvent);
+      assert.equal(track(), "done");
+      update("thinking", nextEvent);
+      assert.equal(track(), null, "the next turn clears the completion");
+      api.cleanup();
+    });
+  }
+
+  it("does not treat Antigravity's AfterAgent as a completed turn", () => {
+    const { api, update, track } = createState("antigravity-cli");
+    update("thinking", "UserPromptSubmit");
+    update("idle", "AfterAgent");
+    assert.equal(track(), null);
+    api.cleanup();
+  });
+
+  it("does not treat Copilot's subagentStop as a completed turn", () => {
+    const { api, update, track } = createState("copilot-cli");
+    update("thinking", "userPromptSubmitted");
+    update("working", "subagentStop");
+    const row = api.buildSessionSnapshot().sessions.find((session) => session.agentId === "copilot-cli");
+    assert.equal(row.badge, "running");
+    assert.equal(statusForSession(row), null);
+    assert.equal(statusForSession({ ...row, badge: "idle", state: "idle" }), null);
+    assert.equal(track(), null);
     api.cleanup();
   });
 });

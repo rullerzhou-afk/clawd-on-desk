@@ -575,6 +575,76 @@ describe("DSH ask_user_question shares the read-only HUD rules", () => {
       assert.deepStrictEqual(sounds, ["confirm"]);
     } finally { state.cleanup(); }
   });
+
+  it("keeps a DSH session row while its question card stays open after stale timeouts", (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+    const pending = [];
+    const deleted = [];
+    const state = makeState({
+      pendingPermissions: pending,
+      getStaleConfig: () => ({ workingStaleMs: 100, sessionStaleMs: 1000 }),
+      onSessionDeleted: (sessionId) => deleted.push(sessionId),
+    });
+    const id = makeSessionKey({ profileId: "local", rawSessionId: "dsh-open-card" });
+    try {
+      state.updateSession(id, "working", "UserPromptSubmit", {
+        agentId: "deepseek-harness", profileId: "local", agentPid: 4242,
+      });
+      pending.push({ sessionId: id, agentId: "deepseek-harness", res: null, isDshUserInputNotify: true });
+
+      t.mock.timers.tick(101);
+      state.cleanStaleSessions();
+      assert.equal(state.sessions.has(id), true);
+      assert.equal(state.sessions.get(id).state, "idle");
+
+      t.mock.timers.tick(1001);
+      state.cleanStaleSessions();
+      assert.equal(state.sessions.has(id), true, "no-source cleanup waits for the question card");
+      assert.deepStrictEqual(deleted, []);
+
+      pending.length = 0;
+      state.cleanStaleSessions();
+      assert.equal(state.sessions.has(id), false);
+      assert.deepStrictEqual(deleted, [id]);
+    } finally { state.cleanup(); }
+  });
+
+  it("deletes a DSH session whose agent process exited even while its question card is open", (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+    let alive = true;
+    const pending = [];
+    const deleted = [];
+    const state = makeState({
+      pendingPermissions: pending,
+      processKill() {
+        if (alive) return true;
+        const error = new Error("ESRCH");
+        error.code = "ESRCH";
+        throw error;
+      },
+      onSessionDeleted: (sessionId) => deleted.push(sessionId),
+    });
+    const id = makeSessionKey({ profileId: "local", rawSessionId: "dsh-exited-card" });
+    try {
+      state.updateSession(id, "working", "UserPromptSubmit", {
+        agentId: "deepseek-harness", profileId: "local", agentPid: 4242,
+      });
+      pending.push({ sessionId: id, agentId: "deepseek-harness", res: null, isDshUserInputNotify: true });
+      alive = false;
+      state.cleanStaleSessions();
+      assert.equal(state.sessions.has(id), false);
+      assert.deepStrictEqual(deleted, [id]);
+    } finally { state.cleanup(); }
+  });
+
+  it("clears open DSH question cards from the main onSessionDeleted callback", () => {
+    const fs = require("node:fs");
+    const main = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
+    assert.match(
+      main,
+      /onSessionDeleted: \(sessionId\) => \{[\s\S]*?clearDshUserInputBubbles\(sessionId, "dsh-session-ended"\);[\s\S]*?\}/,
+    );
+  });
 });
 
 describe("issue #1326: passive notification predicates", () => {

@@ -778,6 +778,11 @@ function exitMiniMode() {
     if (typeof ctx.notifyUpdaterSilentExit === "function") {
       try { ctx.notifyUpdaterSilentExit(); } catch {}
     }
+    // Gravity is suspended in mini mode; let the caller settle the pet after
+    // the exit animation and both mini flags have finished.
+    if (typeof ctx.onMiniExited === "function") {
+      try { ctx.onMiniExited(); } catch {}
+    }
   }, animCtx);
 }
 

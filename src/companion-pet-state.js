@@ -49,7 +49,11 @@ function projectCompanionState(petId, catalog, {
     if (session.state !== "idle") continue;
     const events = session.recentEvents || [];
     const last = events.findLast(entry => entry.event !== "event_msg:token_count" && (entry.event || entry.state === "attention"));
-    if ((last?.event === "Notification" || last?.event === "notification") && isNotificationEnabled?.(session.agentId) !== false
+    // Claude's post-Stop idle Notification is not a request for input; let
+    // the original Stop keep owning the celebration without extending it.
+    if (!session.awaitingInputSinceStop
+      && (last?.event === "Notification" || last?.event === "notification")
+      && isNotificationEnabled?.(session.agentId) !== false
       && (last.state === "attention" || last.state === "notification")) {
       return { state: "notification", expiresAt: null };
     }

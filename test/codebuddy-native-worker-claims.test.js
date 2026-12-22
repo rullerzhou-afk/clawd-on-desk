@@ -198,3 +198,135 @@ test("writable, foreign or unknown runtime parent ownership cannot reserve a cla
  assert.equal(manager.reserve(payload),null);
  assert.deepEqual(fs.readdirSync(target),[]);
 });
+
+test("runtimeGone treats an unknown identity as unknown while strict runtimeAlive rejects it",t=>{
+ const f=fixture(t),hook=f.manager(20),claim=hook.reserve(payload),calls=[];
+ const worker=f.manager(30,{processKill:()=>true,processIdentities:ids=>{
+  calls.push(ids);return Object.fromEntries(ids.map(id=>[id,{status:"unknown"}]));
+ }});
+ assert.equal(worker.runtimeAlive(claim),false);
+ calls.length=0;
+ assert.equal(worker.runtimeGone(claim,{checkBirths:true}),false);
+ assert.equal(calls.length,1);
+ assert.deepEqual(calls[0],[10]);
+});
+
+test("runtimeGone reports a definitely missing process and treats EPERM as alive",t=>{
+ const f=fixture(t),claim=f.manager(20).reserve(payload);
+ const alive=f.manager(30,{processKill:()=>{const e=new Error("EPERM");e.code="EPERM";throw e;}});
+ assert.equal(alive.runtimeGone(claim),false);
+ const gone=f.manager(30,{processKill:(pid,signal)=>{
+  assert.equal(pid,10);assert.equal(signal,0);
+  const e=new Error("ESRCH");e.code="ESRCH";throw e;
+ }});
+ assert.equal(gone.runtimeGone(claim),true);
+ assert.equal(gone.runtimeGone(null),true);
+ assert.equal(gone.runtimeGone({...claim,token:"invalid"}),true);
+});
+
+test("runtimeGone checks authoritative agent and source processes for ESRCH",t=>{
+ const f=fixture(t);
+ f.setRuntime({windowsProcessChain:{version:1,instanceGeneration:"runtime-A",agents:{codebuddy:"b1a-authoritative"}}});
+ const ticks={10:"639321734567890010",20:"639321734567890020",30:"639321734567890030",31:"639321734567890031"};
+ for(const [id,birth] of Object.entries(ticks))f.births.set(Number(id),birth);
+ const authority={runtime:{ownerPid:10,port:49200,instanceGeneration:"runtime-A"},hook:{pid:20,birth:ticks[20]},
+  agent:{pid:30,birth:ticks[30]},source:{pid:31,birth:ticks[31]}};
+ const claim=f.manager(20).reserve(payload,authority);assert.ok(claim);
+ const alive=new Set([10,30,31]);
+ const worker=f.manager(30,{processKill(pid){
+  if(!alive.has(pid)){const e=new Error("ESRCH");e.code="ESRCH";throw e;}
+ }});
+ assert.equal(worker.runtimeGone(claim),false);
+ for(const pid of [10,30,31]){
+  alive.delete(pid);
+  assert.equal(worker.runtimeGone(claim),true,`pid ${pid} missing`);
+  alive.add(pid);
+ }
+});
+
+test("runtimeGone reports readable runtime owner, port, generation and authority mismatches",t=>{
+ const f=fixture(t),claim=f.manager(20).reserve(payload);
+ const worker=f.manager(30,{processKill:()=>true,processIdentities:()=>{throw new Error("must not query identities");}});
+ for(const patch of [
+  {ownerPid:11,port:49200,windowsProcessChain:{instanceGeneration:"runtime-A"}},
+  {ownerPid:10,port:49201,windowsProcessChain:{instanceGeneration:"runtime-A"}},
+  {ownerPid:10,port:49200,windowsProcessChain:{instanceGeneration:"runtime-B"}},
+ ]){
+  f.setRuntime(patch);
+  assert.equal(worker.runtimeGone(claim),true);
+ }
+ const g=fixture(t);
+ g.setRuntime({windowsProcessChain:{version:1,instanceGeneration:"runtime-A",agents:{codebuddy:"b1a-authoritative"}}});
+ const ticks={10:"639321734567890010",20:"639321734567890020",30:"639321734567890030",31:"639321734567890031"};
+ for(const [id,birth] of Object.entries(ticks))g.births.set(Number(id),birth);
+ const authority={runtime:{ownerPid:10,port:49200,instanceGeneration:"runtime-A"},hook:{pid:20,birth:ticks[20]},
+  agent:{pid:30,birth:ticks[30]},source:{pid:31,birth:ticks[31]}};
+ const authoritative=g.manager(20).reserve(payload,authority);assert.ok(authoritative);
+ const observer=g.manager(30,{processKill:()=>true});
+ assert.equal(observer.runtimeGone(authoritative),false);
+ g.setRuntime({windowsProcessChain:{version:1,instanceGeneration:"runtime-A",agents:{codebuddy:"b1a-fallback"}}});
+ assert.equal(observer.runtimeGone(authoritative),true);
+});
+
+test("runtimeGone does not treat an unreadable runtime file as gone but still checks processes",t=>{
+ const f=fixture(t),claim=f.manager(20).reserve(payload);
+ let kills=0;
+ const worker=f.manager(30,{
+  readRuntimeIdentity:()=>({ok:false,reason:"partial",port:null,ownerPid:null}),
+  processKill(){kills+=1;},
+ });
+ assert.equal(worker.runtimeGone(claim),false);
+ assert.ok(kills>=1);
+ const throwing=f.manager(30,{
+  readRuntimeIdentity:()=>{throw new Error("EACCES");},
+  processKill(){const e=new Error("ESRCH");e.code="ESRCH";throw e;},
+ });
+ assert.equal(throwing.runtimeGone(claim),true);
+});
+
+test("runtimeGone skips identities until checkBirths and reports dead or changed births",t=>{
+ const f=fixture(t),claim=f.manager(20).reserve(payload),calls=[];
+ let outcome="same";
+ const worker=f.manager(30,{
+  processKill:()=>true,
+  processIdentities:ids=>{
+   calls.push(ids);
+   return Object.fromEntries(ids.map(id=>[id,outcome==="same"?{status:"alive",birth:f.births.get(id)}
+    :outcome==="new"?{status:"alive",birth:"owner-B"}:outcome==="dead"?{status:"dead"}:{status:"unknown"}]));
+  },
+ });
+ assert.equal(worker.runtimeGone(claim),false);
+ assert.equal(worker.runtimeGone(claim,{checkBirths:false}),false);
+ assert.equal(calls.length,0,"normal checks must not spawn identity queries");
+ outcome="same";assert.equal(worker.runtimeGone(claim,{checkBirths:true}),false);assert.equal(calls.length,1);
+ outcome="new";assert.equal(worker.runtimeGone(claim,{checkBirths:true}),true);
+ outcome="dead";assert.equal(worker.runtimeGone(claim,{checkBirths:true}),true);
+ outcome="unknown";assert.equal(worker.runtimeGone(claim,{checkBirths:true}),false);
+});
+
+test("runtimeGone checkBirths catches a reused authoritative process",t=>{
+ const f=fixture(t);
+ f.setRuntime({windowsProcessChain:{version:1,instanceGeneration:"runtime-A",agents:{codebuddy:"b1a-authoritative"}}});
+ const ticks={10:"639321734567890010",20:"639321734567890020",30:"639321734567890030",31:"639321734567890031"};
+ for(const [id,birth] of Object.entries(ticks))f.births.set(Number(id),birth);
+ const authority={runtime:{ownerPid:10,port:49200,instanceGeneration:"runtime-A"},hook:{pid:20,birth:ticks[20]},
+  agent:{pid:30,birth:ticks[30]},source:{pid:31,birth:ticks[31]}};
+ const claim=f.manager(20).reserve(payload,authority);assert.ok(claim);
+ const worker=f.manager(30,{processKill:()=>true,processIdentities:ids=>Object.fromEntries(
+  ids.map(id=>[id,f.births.has(id)?{status:"alive",birth:f.births.get(id)}:{status:"dead"}]))});
+ assert.equal(worker.runtimeGone(claim,{checkBirths:true}),false);
+ f.births.set(31,"639321734567890099");
+ assert.equal(worker.runtimeGone(claim,{checkBirths:true}),true);
+});
+
+test("native worker guard checks runtimeGone every fifth second and asks for births every twelfth tick",()=>{
+ const source=fs.readFileSync(path.join(__dirname,"..","hooks","codebuddy-native-worker.js"),"utf8");
+ const start=source.indexOf("const guard = nativeClaim ? setInterval(() => {");
+ assert.ok(start>=0,"missing native worker guard interval");
+ const end=source.indexOf("}, 5000) : null;",start);
+ assert.ok(end>start,"missing native worker guard interval");
+ const guard=source.slice(start,end);
+ assert.match(guard,/workerClaims\.runtimeGone\(nativeClaim, \{ checkBirths: guardTicks % 12 === 0 \}\)/);
+ assert.match(guard,/guardTicks \+= 1;/);
+ assert.doesNotMatch(source,/\bruntimeAlive\b/);
+});

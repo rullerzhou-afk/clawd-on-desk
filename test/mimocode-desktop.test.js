@@ -9,6 +9,7 @@ const { parse } = require("jsonc-parser");
 const {
   registerMimocodePlugin, unregisterMimocodePlugin, resolveMimocodeConfigTargets, resolvePluginDir,
 } = require("../hooks/mimocode-install");
+const { MIMOCODE_PLUGIN_PACKAGE_NAME } = require("../hooks/opencode-family-jsonc");
 const { buildCleanupOptionsForHome } = require("../hooks/cleanup-integrations");
 const { getAgentDescriptor } = require("../src/doctor-detectors/agent-descriptors");
 const { detectAgentInstallation } = require("../src/agent-installation-detector");
@@ -359,4 +360,165 @@ it("adds the CLI plugin when both Desktop editions are already registered and th
   assert.equal(result.added, true);
   assert.equal(result.skipped, false);
   assert.deepEqual(parse(fs.readFileSync(cli, "utf8")).plugin, [resolvePluginDir()]);
+});
+
+it("keeps the plugin package name constant in sync with the packaged plugin", () => {
+  const pkg = JSON.parse(fs.readFileSync(
+    path.join(__dirname, "..", "hooks", "mimocode-plugin", "package.json"), "utf8"));
+  assert.equal(MIMOCODE_PLUGIN_PACKAGE_NAME, pkg.name);
+});
+
+it("preserves a foreign same-basename plugin entry through Desktop registration and uninstall", t => {
+  const { options, desktop } = fixture(t);
+  const foreignDir = path.join(options.homeDir, "other-tool", "hooks", "mimocode-plugin");
+  fs.mkdirSync(foreignDir, { recursive: true });
+  fs.writeFileSync(path.join(foreignDir, "package.json"), JSON.stringify({ name: "other-tool-plugin" }));
+  const foreignEntry = foreignDir.replace(/\\/g, "/");
+  fs.writeFileSync(desktop, `{
+  // keep this user comment
+  "plugin": [
+    ${JSON.stringify(foreignEntry)},
+    "user-npm-plugin",
+    ["tuple-plugin", {"enabled": true}],
+  ],
+}`);
+  const expectedForeign = [
+    foreignEntry, "user-npm-plugin", ["tuple-plugin", { enabled: true }],
+  ];
+  assert.equal(registerMimocodePlugin(options).added, true);
+  let text = fs.readFileSync(desktop, "utf8");
+  assert.match(text, /keep this user comment/);
+  assert.deepEqual(parse(text).plugin, [...expectedForeign, resolvePluginDir()]);
+
+  assert.equal(registerMimocodePlugin(options).skipped, true);
+  text = fs.readFileSync(desktop, "utf8");
+  assert.match(text, /keep this user comment/);
+  assert.deepEqual(parse(text).plugin, [...expectedForeign, resolvePluginDir()]);
+
+  const cleanup = buildCleanupOptionsForHome(options.homeDir, options).byAgent.mimocode;
+  assert.equal(unregisterMimocodePlugin(cleanup).removed, 1);
+  text = fs.readFileSync(desktop, "utf8");
+  assert.match(text, /keep this user comment/);
+  assert.deepEqual(parse(text).plugin, expectedForeign);
+  assert.equal(fs.existsSync(path.join(foreignDir, "package.json")), true);
+});
+
+for (const scenario of [
+  {
+    label: "without package.json",
+    relativeDir: ["third-party", "hooks", "mimocode-plugin"],
+    setup(dir) {
+      fs.mkdirSync(dir, { recursive: true });
+    },
+  },
+  {
+    label: "with invalid package.json",
+    relativeDir: ["third-party", "mimocode-plugin"],
+    setup(dir) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "package.json"), "{ broken");
+    },
+  },
+  {
+    label: "whose missing directory is outside hooks",
+    relativeDir: ["third-party", "mimocode-plugin"],
+    setup(dir) {
+      assert.equal(fs.existsSync(dir), false);
+      assert.notEqual(path.posix.basename(path.posix.dirname(dir.replace(/\\/g, "/"))), "hooks");
+    },
+  },
+]) {
+  it(`preserves a foreign same-basename plugin entry ${scenario.label} through Desktop registration and uninstall`, t => {
+    const { options, desktop } = fixture(t);
+    const foreignDir = path.join(options.homeDir, ...scenario.relativeDir);
+    scenario.setup(foreignDir);
+    const beforeEntries = fs.existsSync(foreignDir)
+      ? fs.readdirSync(foreignDir).sort().map(name => [name, fs.readFileSync(path.join(foreignDir, name), "utf8")])
+      : null;
+    const foreignEntry = foreignDir.replace(/\\/g, "/");
+    fs.writeFileSync(desktop, JSON.stringify({ plugin: [foreignEntry] }));
+
+    assert.equal(registerMimocodePlugin(options).added, true);
+    assert.deepEqual(parse(fs.readFileSync(desktop, "utf8")).plugin, [foreignEntry, resolvePluginDir()]);
+    const cleanup = buildCleanupOptionsForHome(options.homeDir, options).byAgent.mimocode;
+    assert.equal(unregisterMimocodePlugin(cleanup).removed, 1);
+    assert.deepEqual(parse(fs.readFileSync(desktop, "utf8")).plugin, [foreignEntry]);
+    if (beforeEntries) {
+      assert.deepEqual(
+        fs.readdirSync(foreignDir).sort().map(name => [name, fs.readFileSync(path.join(foreignDir, name), "utf8")]),
+        beforeEntries,
+      );
+    }
+  });
+}
+
+it("updates and removes a moved Desktop install whose old hooks/mimocode-plugin directory is gone", t => {
+  const { options, desktop } = fixture(t);
+  const oldDir = path.join(options.homeDir, "old-clawd", "hooks", "mimocode-plugin");
+  assert.equal(fs.existsSync(oldDir), false);
+  const oldEntry = oldDir.replace(/\\/g, "/");
+  fs.writeFileSync(desktop, `{
+  // old registration
+  "plugin": ["user-plugin", ${JSON.stringify(oldEntry)}, "after-plugin"],
+}`);
+  assert.equal(registerMimocodePlugin(options).added, true);
+  let text = fs.readFileSync(desktop, "utf8");
+  assert.match(text, /old registration/);
+  assert.deepEqual(parse(text).plugin, ["user-plugin", resolvePluginDir(), "after-plugin"]);
+
+  const cleanup = buildCleanupOptionsForHome(options.homeDir, options).byAgent.mimocode;
+  assert.equal(unregisterMimocodePlugin(cleanup).removed, 1);
+  text = fs.readFileSync(desktop, "utf8");
+  assert.match(text, /old registration/);
+  assert.deepEqual(parse(text).plugin, ["user-plugin", "after-plugin"]);
+});
+
+it("updates a stale Desktop plugin path whose old directory still has the Clawd package", t => {
+  const { options, desktop } = fixture(t);
+  const oldDir = path.join(options.homeDir, "previous-clawd", "hooks", "mimocode-plugin");
+  fs.mkdirSync(oldDir, { recursive: true });
+  fs.writeFileSync(path.join(oldDir, "package.json"), JSON.stringify({ name: MIMOCODE_PLUGIN_PACKAGE_NAME }));
+  const oldEntry = oldDir.replace(/\\/g, "/");
+  fs.writeFileSync(desktop, `{
+  // keep this user comment
+  "plugin": ["before", ${JSON.stringify(oldEntry)}, "after"],
+}`);
+  assert.equal(registerMimocodePlugin(options).added, true);
+  const text = fs.readFileSync(desktop, "utf8");
+  assert.match(text, /keep this user comment/);
+  assert.deepEqual(parse(text).plugin, ["before", resolvePluginDir(), "after"]);
+});
+
+it("only counts Clawd-owned Desktop plugin entries when diagnosing", t => {
+  const { options, desktop } = fixture(t);
+  const foreignDir = path.join(options.homeDir, "foreign-tool", "mimocode-plugin");
+  fs.mkdirSync(foreignDir, { recursive: true });
+  fs.writeFileSync(path.join(foreignDir, "package.json"), JSON.stringify({ name: "foreign-plugin" }));
+  const foreignEntry = foreignDir.replace(/\\/g, "/");
+
+  fs.writeFileSync(desktop, JSON.stringify({ plugin: [foreignEntry] }));
+  const onlyForeign = doctor(options);
+  assert.equal(onlyForeign.status, "not-connected");
+  assert.equal(onlyForeign.configPath, desktop);
+
+  fs.writeFileSync(desktop, JSON.stringify({ plugin: [foreignEntry, resolvePluginDir()] }));
+  const both = doctor(options);
+  assert.equal(both.status, "ok");
+  assert.equal(both.configPath, desktop);
+  assert.equal(both.opencodeEntry, resolvePluginDir());
+});
+
+it("keeps the broad basename ownership rule for the MiMo Code CLI", t => {
+  const { options, cli } = fixture(t);
+  const foreignDir = path.join(options.homeDir, "cli-foreign", "mimocode-plugin");
+  fs.mkdirSync(foreignDir, { recursive: true });
+  fs.writeFileSync(path.join(foreignDir, "package.json"), JSON.stringify({ name: "foreign-plugin" }));
+  const foreignEntry = foreignDir.replace(/\\/g, "/");
+  fs.mkdirSync(path.dirname(cli), { recursive: true });
+  fs.writeFileSync(cli, JSON.stringify({ plugin: [foreignEntry, "user-plugin"] }));
+
+  assert.equal(registerMimocodePlugin({ ...options, configPath: cli }).added, true);
+  assert.deepEqual(parse(fs.readFileSync(cli, "utf8")).plugin, [resolvePluginDir(), "user-plugin"]);
+  assert.equal(unregisterMimocodePlugin({ ...options, configPath: cli }).removed, 1);
+  assert.deepEqual(parse(fs.readFileSync(cli, "utf8")).plugin, ["user-plugin"]);
 });

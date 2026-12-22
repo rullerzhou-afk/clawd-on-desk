@@ -2917,6 +2917,7 @@ const _stateCtx = {
     agentRuntime?.clearKiroDesktopSession(sessionId);
     agentRuntime?.clearCopilotTerminalWaitSession(sessionId);
     claudeTurnAskReminder.resolve(sessionId);
+    clearDshUserInputBubbles(sessionId, "dsh-session-ended");
   },
   resyncKiroDesktopReminderCards: () => agentRuntime?.resyncKiroDesktopReminderCards(),
   onSessionAutomationLifecycleEnd: (payload) => {
@@ -6451,6 +6452,9 @@ const _miniCtx = {
   get dragLocked() { return petWindowRuntime.isDragLocked(); },
   get menuOpen() { return menuOpen; },
   notifyUpdaterSilentExit: () => notifyUpdaterSilentExit(),
+  onMiniExited: () => {
+    if (!petWindowRuntime.isDragLocked()) _gravity.startFall();
+  },
   SIZES,
   getCurrentPixelSize,
   getEffectiveCurrentPixelSize,

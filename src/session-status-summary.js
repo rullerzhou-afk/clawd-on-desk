@@ -7,6 +7,13 @@ const DONE_AGENT_NAMES = Object.freeze({
   codex: "Codex",
   "deepseek-harness": "DeepSeek Harness",
 });
+// Only these agents end a turn with a native event outside DONE_EVENTS. It
+// stays agent-scoped because Antigravity also emits AfterAgent per model call.
+const DONE_EVENT_BY_AGENT = Object.freeze({
+  "copilot-cli": "agentStop",
+  "kiro-cli": "stop",
+  "gemini-cli": "AfterAgent",
+});
 
 function isHudSession(session) {
   return !!session
@@ -31,7 +38,10 @@ function statusForSession(session) {
   if (event === "Elicitation") return "attention";
   if (session.badge === "running" && event === "PermissionRequest") return "attention";
   if (session.activeSubagentCount > 0) return null;
-  return session.badge === "done" ? "done" : null;
+  if (session.badge === "done") return "done";
+  const doneEvent = DONE_EVENT_BY_AGENT[session.agentId];
+  if (session.badge === "idle" && doneEvent && event === doneEvent) return "done";
+  return null;
 }
 
 // A plain idle notification after a Stop (Claude's idle Notification, Grok's
