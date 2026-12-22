@@ -38,7 +38,7 @@ function supportedVersion(version, client) {
   // Independently reviewed runtimes only authorize their own carrier, not
   // the other client or adjacent patches.
   return typeof version === "string" && (/^2\.(188\.[1-9]\d*|189\.(0|[1-9]\d*))$/.test(version)
-    || (client === "CLI" && version === "2.191.3")
+    || (version === "2.191.3" && (client === "CLI" || client === "CodeBuddyIDE"))
     || (client === "CodeBuddyIDE" && (version === "2.185.0" || version === "2.190.0")));
 }
 

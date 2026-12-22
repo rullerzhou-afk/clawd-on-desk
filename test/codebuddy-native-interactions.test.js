@@ -30,14 +30,18 @@ test("native requests require the reviewed runtime and carrier together", () => 
   const data = { agent_id: "codebuddy", hook_source: "codebuddy-native", interaction_protocol: PROTOCOL,
     session_id: sid, generation_id: turn, transcript_path: path.join(os.tmpdir(), sid + ".jsonl"),
     tool_use_id: "call1", tool_name: "AskUserQuestion", tool_input: input };
-  for (const [version, client] of [["2.185.0", "CodeBuddyIDE"], ["2.190.0", "CodeBuddyIDE"], ["2.191.3", "CLI"]]) {
-    for (const other of ["CLI", "CodeBuddyIDE", undefined, "Other"]) {
-      assert.equal(supportedVersion(version, other), client === other);
-      assert.equal(!!prepareNativeRequest({ ...data, version, codebuddy_client: other }), client === other);
+  for (const [version, clients] of [
+    ["2.185.0", ["CodeBuddyIDE"]],
+    ["2.190.0", ["CodeBuddyIDE"]],
+    ["2.191.3", ["CLI", "CodeBuddyIDE"]],
+  ]) {
+    for (const client of ["CLI", "CodeBuddyIDE", undefined, "Other"]) {
+      assert.equal(supportedVersion(version, client), clients.includes(client));
+      assert.equal(!!prepareNativeRequest({ ...data, version, codebuddy_client: client }), clients.includes(client));
     }
   }
   for (const client of ["CLI", "CodeBuddyIDE"]) {
-    for (const version of ["2.185.1", "2.185.00", "2.185.0-dev", "2.188.0", "2.190.1", "2.191.2", "2.191.4", "3.0.0"]) {
+    for (const version of ["2.185.1", "2.185.00", "2.185.0-dev", "2.188.0", "2.190.1", "2.191.2", "2.191.3-dev", "2.191.4", "3.0.0"]) {
       assert.equal(prepareNativeRequest({ ...data, version, codebuddy_client: client }), null);
     }
     for (const version of ["2.188.1", "2.188.99", "2.189.0", "2.189.12"]) {

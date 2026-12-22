@@ -50,10 +50,9 @@ switches changes.
 Native compatibility is checked using the **hook runtime version**, which is
 different from the IDE's displayed application version. The current reviewed
 contracts accept runtime `2.188.x` from `2.188.1` and `2.189.x` from `2.189.0`.
-Three additional versions have been verified for one client only: IDE
-`2.185.0` and `2.190.0`, and CLI `2.191.3`. Each exception requires the
-exact runtime and client. Other combinations keep native controls in
-CodeBuddy while session tracking continues.
+Both the CLI and IDE also support exactly `2.191.3`. The IDE alone supports
+`2.185.0` and `2.190.0`. Other combinations keep native controls in CodeBuddy
+while session tracking continues.
 
 | Feature | Local CLI | Local IDE | Remote SSH / WSL |
 | --- | --- | --- | --- |
@@ -75,6 +74,7 @@ Real-consumer validation is recorded by carrier and platform:
 | macOS CLI | `2.189.0` | Questions, plan approval/feedback, tool trust and uncertain receipts through visible Electron controls. |
 | macOS IDE | `2.188.1` | Questions, plan approval/feedback and tool trust through the real conversation bridge and visible Electron controls. |
 | macOS CLI and IDE Insiders | `2.191.3` (CLI), `2.190.0` (IDE) | Separate private-profile runs with real Electron controls for questions, plan approval, plan feedback and session trust. |
+| macOS IDE, WorkBuddy Code CN Insiders `5.2.0` | `2.191.3` | Private profile and loopback model: questions, native Allow/Deny, plan approval, plan feedback and session trust through Electron controls. |
 | macOS IDE, international app `5.1.0` (`WorkBuddy Code.app`) | `2.190.0` | Signed-in app with a private profile and a loopback model: questions, plan approval, plan feedback, session trust, and approved commands that run past the 12-second receipt deadline. |
 | Windows CLI | `2.189.0` | Core native interactions through ConPTY and visible Electron controls in the interactive desktop session; the detached worker continues after its command hook exits. |
 | Linux CLI | `2.189.0` | Five visible core cases, DND/opt-out/handoff and lifecycle cleanup, plus remote state/ordinary HTTP approval regression. Old CLI `2.146.0` retains its native question. |
