@@ -2,7 +2,7 @@
 
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
-const { createAttentionTracker, isHudSession } = require("../src/session-status-summary");
+const { createAttentionTracker, isHudSession, statusForSession } = require("../src/session-status-summary");
 const now = 1_000_000;
 const finished = (id, at = now) => ({
   id, state: "idle", badge: "done", updatedAt: at, lastEvent: { rawEvent: "Stop", at },
@@ -61,9 +61,11 @@ describe("session attention marker", () => {
     tracker.update({ sessions: [stale] }, now);
     tracker.update({ sessions: [{ ...stale, updatedAt: now }] }, now);
     assert.equal(tracker.current(), null);
+    assert.equal(tracker.latestDone(), null);
     tracker.update({ sessions: [{ ...stale, badge: "running" }] }, now);
     tracker.update({ sessions: [finished("old")] }, now);
     assert.equal(tracker.current(), "done");
+    assert.equal(tracker.latestDone().id, "old");
   });
 
   it("recognizes an input request and does not treat generic notifications as pending", () => {
@@ -103,6 +105,90 @@ describe("session attention marker", () => {
   });
 });
 
+describe("session attention marker completion source", () => {
+  it("picks the latest unseen completion and maps the tool display name", () => {
+    const tracker = createAttentionTracker();
+    const codex = {
+      ...finished("codex", now),
+      agentId: "codex",
+      agentName: "Codex CLI",
+      iconUrl: "file:///icons/codex.png",
+    };
+    tracker.update({ sessions: [codex] }, now + 100);
+    assert.deepStrictEqual(tracker.latestDone(), {
+      id: "codex",
+      agentId: "codex",
+      agentName: "Codex",
+      iconUrl: "file:///icons/codex.png",
+      since: now + 100,
+      at: now,
+    });
+
+    const dsh = {
+      ...finished("dsh", now + 10),
+      agentId: "deepseek-harness",
+      agentName: "DeepSeek Harness (experimental)",
+      iconUrl: null,
+    };
+    tracker.update({ sessions: [codex, dsh] }, now + 200);
+    assert.deepStrictEqual(tracker.latestDone(), {
+      id: "dsh",
+      agentId: "deepseek-harness",
+      agentName: "DeepSeek Harness",
+      iconUrl: null,
+      since: now + 200,
+      at: now + 10,
+    });
+
+    const custom = { ...finished("custom", now), agentId: "custom-1", agentName: "My Agent", iconUrl: null };
+    tracker.update({ sessions: [codex, dsh, custom] }, now + 300);
+    assert.strictEqual(tracker.latestDone().agentName, "My Agent");
+    const fallback = { ...finished("fallback", now), agentId: "custom-2", agentName: "", iconUrl: null };
+    tracker.update({ sessions: [fallback] }, now + 400);
+    assert.strictEqual(tracker.latestDone().agentName, "custom-2");
+  });
+
+  it("keeps the first-seen time across repeated Stop events for the same completion", () => {
+    const tracker = createAttentionTracker();
+    const row = { ...finished("codex", now), agentId: "codex", agentName: "Codex CLI" };
+    tracker.update({ sessions: [row] }, now);
+    assert.strictEqual(tracker.latestDone().since, now);
+    tracker.update({
+      sessions: [{ ...row, updatedAt: now + 1000, lastEvent: { rawEvent: "Stop", at: now + 1000 } }],
+    }, now + 1000);
+    const latest = tracker.latestDone();
+    assert.strictEqual(latest.since, now, "a repeated Stop must not restart the expansion window");
+    assert.strictEqual(latest.at, now + 1000);
+  });
+
+  it("falls back to the earlier completion with its own since after the latest is seen", () => {
+    const tracker = createAttentionTracker();
+    const earlier = { ...finished("earlier", now), agentId: "codex", agentName: "Codex" };
+    const later = { ...finished("later", now + 500), agentId: "deepseek-harness", agentName: "DeepSeek Harness" };
+    tracker.update({ sessions: [earlier] }, now + 100);
+    tracker.update({ sessions: [earlier, later] }, now + 600);
+    assert.strictEqual(tracker.latestDone().id, "later");
+    assert.strictEqual(tracker.latestDone().since, now + 600);
+    tracker.markSeen([later]);
+    assert.deepStrictEqual(tracker.latestDone(), {
+      id: "earlier",
+      agentId: "codex",
+      agentName: "Codex",
+      iconUrl: null,
+      since: now + 100,
+      at: now,
+    });
+  });
+
+  it("keeps attention ahead of a completion while still reporting the latest done", () => {
+    const tracker = createAttentionTracker();
+    const row = { ...finished("done", now), agentId: "codex", agentName: "Codex CLI" };
+    tracker.update({ sessions: [waiting, row] }, now);
+    assert.strictEqual(tracker.current(), "attention");
+    assert.strictEqual(tracker.latestDone().id, "done");
+  });
+});
+
 // The hand-built snapshots above pin the tracker's rules. These drive the real
 // src/state.js so a permission request, an elicitation or a notification that
 // the state machine stores differently from what the rules assume is caught.
@@ -112,7 +198,7 @@ describe("session attention marker on real state transitions", () => {
   const { createTranslator } = require("../src/i18n");
   themeLoader.init(path.join(__dirname, "..", "src"));
 
-  function createState() {
+  function createState(agentId = "claude-code") {
     const noop = () => {};
     const ctx = {
       lang: "en",
@@ -126,15 +212,15 @@ describe("session attention marker on real state transitions", () => {
     };
     ctx.t = createTranslator(() => ctx.lang);
     const api = require("../src/state")(ctx);
-    const sid = "claude-code:s1";
-    const claude = (state, event, extra = {}) => api.updateSession(sid, state, event, { agentId: "claude-code", ...extra });
+    const sid = `${agentId}:s1`;
+    const update = (state, event, extra = {}) => api.updateSession(sid, state, event, { agentId, ...extra });
     const tracker = createAttentionTracker();
     const track = () => {
       api.refreshPendingAttention();
       tracker.update(api.buildSessionSnapshot());
       return tracker.current();
     };
-    return { api, ctx, sid, claude, tracker, track };
+    return { api, ctx, sid, claude: update, update, tracker, track };
   }
 
   it("lights for a pending Claude approval and clears once it is answered", () => {
@@ -207,6 +293,46 @@ describe("session attention marker on real state transitions", () => {
     ctx.pendingPermissions.length = 0;
     ctx.pendingPermissions.push({ sessionId: sid, agentId: "claude-code", res: {} });
     assert.equal(track(), "attention", "the second request is a new reminder");
+    api.cleanup();
+  });
+
+  for (const [agentId, startEvent, doneState, doneEvent, nextEvent] of [
+    ["copilot-cli", "userPromptSubmitted", "attention", "agentStop", "userPromptSubmitted"],
+    ["kiro-cli", "userPromptSubmit", "attention", "stop", "userPromptSubmit"],
+    ["gemini-cli", "BeforeAgent", "idle", "AfterAgent", "BeforeAgent"],
+  ]) {
+    it(`recognizes ${agentId}'s native turn-end event without changing its idle badge`, () => {
+      const { api, update, track } = createState(agentId);
+      update("thinking", startEvent);
+      assert.equal(track(), null);
+      update(doneState, doneEvent);
+      const row = api.buildSessionSnapshot().sessions.find((session) => session.agentId === agentId);
+      assert.equal(row.badge, "idle");
+      assert.equal(row.lastEvent.rawEvent, doneEvent);
+      assert.equal(track(), "done");
+      update("thinking", nextEvent);
+      assert.equal(track(), null, "the next turn clears the completion");
+      api.cleanup();
+    });
+  }
+
+  it("does not treat Antigravity's AfterAgent as a completed turn", () => {
+    const { api, update, track } = createState("antigravity-cli");
+    update("thinking", "UserPromptSubmit");
+    update("idle", "AfterAgent");
+    assert.equal(track(), null);
+    api.cleanup();
+  });
+
+  it("does not treat Copilot's subagentStop as a completed turn", () => {
+    const { api, update, track } = createState("copilot-cli");
+    update("thinking", "userPromptSubmitted");
+    update("working", "subagentStop");
+    const row = api.buildSessionSnapshot().sessions.find((session) => session.agentId === "copilot-cli");
+    assert.equal(row.badge, "running");
+    assert.equal(statusForSession(row), null);
+    assert.equal(statusForSession({ ...row, badge: "idle", state: "idle" }), null);
+    assert.equal(track(), null);
     api.cleanup();
   });
 });

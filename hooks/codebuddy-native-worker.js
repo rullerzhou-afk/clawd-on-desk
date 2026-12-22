@@ -13,8 +13,10 @@ const deadline = setTimeout(() => process.exit(0), 595000);
 readStdinJson().then(async data => {
   nativeClaim = data.nativeClaim;
   if (data.payload?.client === "CodeBuddyIDE" && (!nativeClaim || !workerClaims.activate(nativeClaim))) return;
+  let guardTicks = 0;
   const guard = nativeClaim ? setInterval(() => {
-    if (!workerClaims.runtimeAlive(nativeClaim)) process.exit(0);
+    guardTicks += 1;
+    if (workerClaims.runtimeGone(nativeClaim, { checkBirths: guardTicks % 12 === 0 })) process.exit(0);
   }, 5000) : null;
   try { await bridgeNativeInteraction(data.payload, data.metadata); } catch {}
   finally { if (guard) clearInterval(guard); }

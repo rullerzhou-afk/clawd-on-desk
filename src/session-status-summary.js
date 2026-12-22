@@ -3,6 +3,17 @@
 // Only the main process tracks what the user has seen. Session completion
 // acknowledgements, the HUD bell and approval state have their own lifetimes.
 const RECENT_DONE_UNREAD_MS = 60_000;
+const DONE_AGENT_NAMES = Object.freeze({
+  codex: "Codex",
+  "deepseek-harness": "DeepSeek Harness",
+});
+// Only these agents end a turn with a native event outside DONE_EVENTS. It
+// stays agent-scoped because Antigravity also emits AfterAgent per model call.
+const DONE_EVENT_BY_AGENT = Object.freeze({
+  "copilot-cli": "agentStop",
+  "kiro-cli": "stop",
+  "gemini-cli": "AfterAgent",
+});
 
 function isHudSession(session) {
   return !!session
@@ -27,7 +38,10 @@ function statusForSession(session) {
   if (event === "Elicitation") return "attention";
   if (session.badge === "running" && event === "PermissionRequest") return "attention";
   if (session.activeSubagentCount > 0) return null;
-  return session.badge === "done" ? "done" : null;
+  if (session.badge === "done") return "done";
+  const doneEvent = DONE_EVENT_BY_AGENT[session.agentId];
+  if (session.badge === "idle" && doneEvent && event === doneEvent) return "done";
+  return null;
 }
 
 // A plain idle notification after a Stop (Claude's idle Notification, Grok's
@@ -42,10 +56,17 @@ function isSettledWithoutWork(session) {
     && session.effectiveState !== "notification";
 }
 
+function resolveDoneAgentName(session) {
+  const agentId = typeof session.agentId === "string" ? session.agentId : "";
+  if (DONE_AGENT_NAMES[agentId]) return DONE_AGENT_NAMES[agentId];
+  const agentName = typeof session.agentName === "string" ? session.agentName.trim() : "";
+  return agentName || agentId;
+}
+
 function createAttentionTracker() {
   let entries = new Map();
 
-  function update(snapshot, now = Date.now()) {
+  function update(snapshot, now = Date.now(), timerNow = now) {
     const next = new Map();
     for (const session of snapshot?.sessions || []) {
       if (!isHudSession(session)) continue;
@@ -65,9 +86,20 @@ function createAttentionTracker() {
       const stale = !previous && kind === "done"
         && now - (at || session.updatedAt || 0) > RECENT_DONE_UNREAD_MS;
       const acknowledged = previous?.requiresAck && !session.requiresCompletionAck && kind === "done";
+      const seen = sameEvent ? previous.seen || acknowledged : stale;
+      // A repeated Stop for the same unseen completion keeps its expansion
+      // deadline; only a completion the user has already seen starts a new one.
+      const keepSince = previous && previous.kind === "done" && !previous.seen
+        && Number.isFinite(previous.since);
       next.set(session.id, {
-        kind, at: eventKey, requiresAck: !!session.requiresCompletionAck,
-        seen: sameEvent ? previous.seen || acknowledged : stale,
+        kind,
+        at: eventKey,
+        requiresAck: !!session.requiresCompletionAck,
+        seen,
+        agentId: typeof session.agentId === "string" ? session.agentId : "",
+        agentName: resolveDoneAgentName(session),
+        iconUrl: typeof session.iconUrl === "string" && session.iconUrl ? session.iconUrl : null,
+        since: kind === "done" && !seen ? (keepSince ? previous.since : timerNow) : null,
       });
     }
     entries = next;
@@ -80,6 +112,26 @@ function createAttentionTracker() {
     }
   }
 
+  function latestDone() {
+    let latest = null;
+    for (const [id, entry] of entries) {
+      if (entry.seen || entry.kind !== "done") continue;
+      const since = Number.isFinite(entry.since) ? entry.since : 0;
+      const at = Number.isFinite(entry.at) ? entry.at : 0;
+      if (!latest || since > latest.since || (since === latest.since && at > latest.at)) {
+        latest = {
+          id,
+          agentId: entry.agentId,
+          agentName: entry.agentName,
+          iconUrl: entry.iconUrl,
+          since,
+          at,
+        };
+      }
+    }
+    return latest;
+  }
+
   function current() {
     let done = false;
     for (const entry of entries.values()) {
@@ -90,7 +142,7 @@ function createAttentionTracker() {
     return done ? "done" : null;
   }
 
-  return { update, markSeen, current, clear: () => entries.clear() };
+  return { update, markSeen, current, latestDone, clear: () => entries.clear() };
 }
 
 module.exports = { createAttentionTracker, isHudSession, statusForSession };

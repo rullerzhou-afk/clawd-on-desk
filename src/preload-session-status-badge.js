@@ -20,6 +20,7 @@ ipcRenderer.on("session-hud:lang-change", (_event, payload) => {
 contextBridge.exposeInMainWorld("sessionStatusBadgeAPI", {
   getI18n: () => ipcRenderer.invoke("session-hud:get-i18n"),
   openDashboard: () => ipcRenderer.invoke("session-status-badge:open-dashboard"),
+  reportWidth: (width) => ipcRenderer.invoke("session-status-badge:report-width", width),
   onSnapshot: (cb) => {
     if (typeof cb !== "function") return () => {};
     snapshotListeners.add(cb);

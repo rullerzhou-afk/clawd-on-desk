@@ -115,6 +115,14 @@ const VERIFIED_GITHUB_CONTRIBUTORS = [
   "rexxless",
   "commiyou",
   "richard-kramer",
+  "RomanticTinkerer",
+  "guiFrcs",
+  "Seraph310",
+  "ricxJr",
+  "YuLaiZ",
+  "PGTea",
+  "wbluke",
+  "HugeFanOfElon",
 ];
 
 const MAINTAINERS_SVG = path.join("assets", "readme", "maintainers.svg");

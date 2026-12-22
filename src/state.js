@@ -1516,8 +1516,8 @@ function getSessionAliases() {
 
 function buildSessionSnapshot() {
   const pendingAttentionIds = getPendingAttentionIds();
-  // HUD rows include the HUD-only Claude card; the pet projection stays on the
-  // Codex/Kiro/Copilot set.
+  // HUD rows also include the HUD-only question cards; the pet projection
+  // stays on the Codex/Kiro/Copilot set.
   const hudPendingAttentionIds = getHudPendingAttentionIds();
   const projected = projectPendingAttention(pendingAttentionIds);
   const waitingForInputBySession = getWaitingForInputBySession();
@@ -4272,6 +4272,13 @@ function cleanStaleSessions() {
     if (decision.snapshotRefreshNeeded) snapshotRefreshNeeded = true;
 
     if (decision.action === "delete") {
+      // The DSH bridge reports no source PID, so a time-based no-source or
+      // unreachable cleanup must wait while its question card is still open.
+      const hasOpenDshInputCard = (ctx.pendingPermissions || []).some(entry =>
+        entry && entry.isDshUserInputNotify === true && entry.sessionId === id);
+      if (hasOpenDshInputCard && (decision.reason === "no-source" || decision.reason === "unreachable")) {
+        continue;
+      }
       // Child activity can vouch for an aging card when no PID can establish
       // that the parent exited. Keep the parent's own state and timestamp.
       if (s.agentId === "qoder" && (decision.reason === "unreachable" || decision.reason === "no-source")
@@ -4735,8 +4742,8 @@ function disposeKimiPermissionSession(sessionId) {
 
 // Sessions with a pending attention wait: local Codex question/approval cards,
 // the Kiro IDE approval ledger, and the Copilot terminal-wait ledger. This set
-// drives both the pet projection and the notification cue, so HUD-only Claude
-// turn-ask cards are added separately in getHudPendingAttentionIds().
+// drives both the pet projection and the notification cue, so the HUD-only
+// Claude/DSH question cards are added separately in getHudPendingAttentionIds().
 function getPendingAttentionIds() {
   const ids = new Set();
   for (const entry of ctx.pendingPermissions || []) {
@@ -4788,8 +4795,9 @@ function hasPendingClaudeInteractionForSession(sessionId) {
 // approval or question never reaches the session's event history, so this is
 // the only fact that says "waiting for input"; the ordinal lets the HUD tell a
 // second request in the same session apart from the first one the user saw.
-// Same local filters as getPendingAttentionIds(); Codex waits are excluded by
-// isBlockingPermissionEntry because they already project pendingAttention.
+// Same local filters as getPendingAttentionIds(); Codex waits and the
+// read-only Claude/DSH question cards are excluded by isBlockingPermissionEntry
+// because they already project pendingAttention.
 const waitingRequestOrdinals = new WeakMap();
 let nextWaitingRequestOrdinal = 1;
 
@@ -4813,13 +4821,17 @@ function getWaitingForInputBySession() {
   return bySession;
 }
 
-// HUD-only view of the same set plus Claude Desktop's wrap_up question card
-// (#1326). The Claude card has no decision channel and must not drive the pet
-// projection or notification sound, so it stays out of getPendingAttentionIds().
+// HUD-only view of the same set plus the read-only Claude turn-ask (#1326) and
+// DSH question cards. Those cards have no decision channel and must not drive
+// the pet projection or notification sound, so they stay out of
+// getPendingAttentionIds().
 function getHudPendingAttentionIds() {
   const ids = getPendingAttentionIds();
   for (const entry of ctx.pendingPermissions || []) {
-    if (!entry || entry.agentId !== "claude-code" || entry.isClaudeTurnAskNotify !== true) continue;
+    if (!entry) continue;
+    const claudeCard = entry.agentId === "claude-code" && entry.isClaudeTurnAskNotify === true;
+    const dshCard = entry.agentId === "deepseek-harness" && entry.isDshUserInputNotify === true;
+    if (!claudeCard && !dshCard) continue;
     if (!entry.sessionId || entry.headless || entry.host || entry.wslDistro
       || entry.platform === "wsl" || (entry.profileId && entry.profileId !== "local")
       || !isPendingPermissionConnectionLive(entry)) continue;

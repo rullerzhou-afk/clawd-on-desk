@@ -1142,3 +1142,72 @@ for (const [shown, shownBy, owner, companion] of [
     assert.equal(api.getCurrentState(), "mini-idle");
   });
 }
+
+test("a Claude idle Notification after Stop lets the companion celebration expire", t => {
+  const { api, read } = timedHarness(t, catalog());
+  api.updateSession("claude:s", "thinking", "UserPromptSubmit", { agentId: "claude-code" });
+  t.mock.timers.tick(1000);
+  api.updateSession("claude:s", "attention", "Stop", { agentId: "claude-code" });
+  assert.equal(read("cloud"), "happy");
+  t.mock.timers.tick(4000);
+  api.updateSession("claude:s", "notification", "Notification", { agentId: "claude-code" });
+  assert.equal(api.sessions.get("claude:s").awaitingInputSinceStop, true);
+  assert.equal(read("cloud"), "happy", "the notification neither replaces nor restarts the celebration");
+  t.mock.timers.tick(999);
+  assert.equal(read("cloud"), "happy");
+  t.mock.timers.tick(1);
+  assert.equal(read("cloud"), "idle", "the celebration still ends five seconds after Stop");
+});
+
+test("a Claude idle Notification after Stop does not hide another session working on the same companion", t => {
+  const config = catalog();
+  config.assignments.codex = "cloud";
+  const { api, read } = timedHarness(t, config);
+  api.updateSession("claude:s", "thinking", "UserPromptSubmit", { agentId: "claude-code" });
+  api.updateSession("claude:s", "attention", "Stop", { agentId: "claude-code" });
+  api.updateSession("claude:s", "notification", "Notification", { agentId: "claude-code" });
+  assert.equal(read("cloud"), "happy");
+  api.updateSession("codex:s", "working", "UserPromptSubmit", { agentId: "codex" });
+  assert.equal(read("cloud"), "working");
+});
+
+test("a Notification without a preceding Stop still reads as waiting on the companion", t => {
+  const { api, read } = timedHarness(t, catalog());
+  api.updateSession("claude:s", "thinking", "UserPromptSubmit", { agentId: "claude-code" });
+  api.updateSession("claude:s", "notification", "Notification", { agentId: "claude-code" });
+  assert.equal(api.sessions.get("claude:s").awaitingInputSinceStop, false);
+  assert.equal(read("cloud"), "notification");
+});
+
+test("a late Claude SubagentStop after Stop keeps the celebration and ignores the idle Notification", t => {
+  const { api, read } = timedHarness(t, catalog());
+  api.updateSession("claude:s", "thinking", "UserPromptSubmit", { agentId: "claude-code" });
+  t.mock.timers.tick(1000);
+  api.updateSession("claude:s", "attention", "Stop", { agentId: "claude-code" });
+  assert.equal(read("cloud"), "happy");
+  t.mock.timers.tick(2000);
+  api.updateSession("claude:s", "working", "SubagentStop", nativeSubagent("a"));
+  assert.equal(api.sessions.get("claude:s").state, "idle");
+  assert.equal(api.sessions.get("claude:s").awaitingInputSinceStop, false);
+  assert.equal(read("cloud"), "happy");
+  t.mock.timers.tick(2999);
+  assert.equal(read("cloud"), "happy");
+  t.mock.timers.tick(1);
+  assert.equal(read("cloud"), "idle");
+  t.mock.timers.tick(60000);
+  api.updateSession("claude:s", "notification", "Notification", { agentId: "claude-code" });
+  assert.equal(read("cloud"), "idle");
+  t.mock.timers.tick(10 * 60 * 1000);
+  assert.equal(read("cloud"), "idle");
+});
+
+test("a Claude Notification after a new prompt following Stop and SubagentStop still waits", t => {
+  const { api, read } = timedHarness(t, catalog());
+  api.updateSession("claude:s", "thinking", "UserPromptSubmit", { agentId: "claude-code" });
+  api.updateSession("claude:s", "attention", "Stop", { agentId: "claude-code" });
+  api.updateSession("claude:s", "working", "SubagentStop", nativeSubagent("a"));
+  api.updateSession("claude:s", "thinking", "UserPromptSubmit", { agentId: "claude-code" });
+  api.updateSession("claude:s", "notification", "Notification", { agentId: "claude-code" });
+  assert.equal(api.sessions.get("claude:s").awaitingInputSinceStop, false);
+  assert.equal(read("cloud"), "notification");
+});

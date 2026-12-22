@@ -120,6 +120,9 @@ const BUBBLE_STRINGS = {
     goToKiro: "Go to Kiro",
     kiroReminderReadOnly: "Confirm in Kiro. Clawd leaves the decision to you.",
     goToCodex: "Go to Codex",
+    dshNeedsInput: "DeepSeek Harness Needs Input",
+    goToDsh: "Go to DeepSeek Harness",
+    answerInDsh: "Choose or type your answer in DeepSeek Harness.",
     answerInCodex: "Choose or type your answer in Codex.",
     claudeNeedsInput: "Claude Needs Input",
     goToClaude: "Go to Claude",
@@ -187,6 +190,9 @@ const BUBBLE_STRINGS = {
     goToKiro: "去 Kiro",
     kiroReminderReadOnly: "在 Kiro 里确认，Clawd 不会替你决定",
     goToCodex: "\u524D\u5F80 Codex",
+    dshNeedsInput: "DeepSeek Harness \u9700\u8981\u4F60\u7684\u56DE\u7B54",
+    goToDsh: "\u524D\u5F80 DeepSeek Harness",
+    answerInDsh: "\u5728 DeepSeek Harness \u91CC\u9009\u62E9\u6216\u8F93\u5165\u7B54\u6848\u3002",
     answerInCodex: "\u8BF7\u5728 Codex \u4E2D\u9009\u62E9\u6216\u8F93\u5165\u56DE\u7B54\u3002",
     claudeNeedsInput: "Claude \u9700\u8981\u4F60\u7684\u56DE\u7B54",
     goToClaude: "\u524D\u5F80 Claude",
@@ -254,6 +260,9 @@ const BUBBLE_STRINGS = {
     goToKiro: "前往 Kiro",
     kiroReminderReadOnly: "請在 Kiro 裡確認，Clawd 不會替你決定",
     goToCodex: "前往 Codex",
+    dshNeedsInput: "DeepSeek Harness 需要你的回答",
+    goToDsh: "前往 DeepSeek Harness",
+    answerInDsh: "在 DeepSeek Harness 裡選擇或輸入答案。",
     answerInCodex: "請在 Codex 中選擇或輸入回答。",
     claudeNeedsInput: "Claude 需要你的回答",
     goToClaude: "前往 Claude",
@@ -321,6 +330,9 @@ const BUBBLE_STRINGS = {
     goToKiro: "Kiro로 이동",
     kiroReminderReadOnly: "Kiro에서 확인하세요. 결정은 사용자에게 맡깁니다.",
     goToCodex: "Codex\uB85C \uC774\uB3D9",
+    dshNeedsInput: "DeepSeek Harness \uC785\uB825 \uD544\uC694",
+    goToDsh: "DeepSeek Harness\uB85C \uC774\uB3D9",
+    answerInDsh: "DeepSeek Harness\uC5D0\uC11C \uB2F5\uC744 \uC120\uD0DD\uD558\uAC70\uB098 \uC785\uB825\uD558\uC138\uC694.",
     answerInCodex: "Codex\uC5D0\uC11C \uB2F5\uBCC0\uC744 \uC120\uD0DD\uD558\uAC70\uB098 \uC785\uB825\uD558\uC138\uC694.",
     claudeNeedsInput: "Claude\uC5D0 \uC785\uB825\uC774 \uD544\uC694\uD569\uB2C8\uB2E4",
     goToClaude: "Claude\uB85C \uC774\uB3D9",
@@ -388,6 +400,9 @@ const BUBBLE_STRINGS = {
     goToKiro: "Kiro へ",
     kiroReminderReadOnly: "Kiro で確認してください。決定はご自身で行います。",
     goToCodex: "Codex へ移動",
+    dshNeedsInput: "DeepSeek Harness に入力が必要",
+    goToDsh: "DeepSeek Harness へ移動",
+    answerInDsh: "DeepSeek Harness で回答を選択または入力してください。",
     answerInCodex: "Codex で回答を選択または入力してください。",
     claudeNeedsInput: "Claude に入力が必要",
     goToClaude: "Claude へ移動",
@@ -455,6 +470,9 @@ const BUBBLE_STRINGS = {
     goToKiro: "Ir para o Kiro",
     kiroReminderReadOnly: "Confirme no Kiro. A decisão é sua.",
     goToCodex: "Ir para o Codex",
+    dshNeedsInput: "O DeepSeek Harness precisa de resposta",
+    goToDsh: "Ir para o DeepSeek Harness",
+    answerInDsh: "Escolha ou digite sua resposta no DeepSeek Harness.",
     answerInCodex: "Escolha ou digite sua resposta no Codex.",
     claudeNeedsInput: "O Claude precisa de resposta",
     goToClaude: "Ir para o Claude",
@@ -522,6 +540,9 @@ const BUBBLE_STRINGS = {
     goToKiro: "Ir a Kiro",
     kiroReminderReadOnly: "Confirma en Kiro. La decisión es tuya.",
     goToCodex: "Ir a Codex",
+    dshNeedsInput: "DeepSeek Harness necesita una respuesta",
+    goToDsh: "Ir a DeepSeek Harness",
+    answerInDsh: "Elige o escribe tu respuesta en DeepSeek Harness.",
     answerInCodex: "Elige o escribe tu respuesta en Codex.",
     claudeNeedsInput: "Claude necesita una respuesta",
     goToClaude: "Ir a Claude",
@@ -801,6 +822,7 @@ function getCompactPreview(data) {
   if (data.isKiroDesktopNotify) {
     return [data.toolInput?.question, bubbleText(data.lang, "kiroReminderReadOnly")].filter(Boolean).join("\n\n");
   }
+  if (data.isDshUserInputNotify) return bubbleText(data.lang, "answerInDsh");
   if (elicitationMode || isNativeQuestionData(data)) {
     const questions = data.toolInput && Array.isArray(data.toolInput.questions)
       ? data.toolInput.questions
@@ -955,13 +977,17 @@ function renderSessionTrustError(message) {
 // the Claude card adds one muted line of the box's button labels under the
 // question. Only the agent-facing copy otherwise differs.
 function isNativeQuestionData(data) {
-  return !!(data && (data.isCodexUserInputNotify || data.isClaudeTurnAskNotify));
+  return !!(data && (data.isCodexUserInputNotify || data.isClaudeTurnAskNotify || data.isDshUserInputNotify));
 }
 
 function nativeQuestionCopy(data) {
-  return data && data.isClaudeTurnAskNotify
-    ? { header: "claudeNeedsInput", pill: "CLAUDE", tool: "ClaudeTurnAsk", go: "goToClaude", hint: "answerInClaude" }
-    : { header: "codexNeedsInput", pill: "CODEX", tool: "CodexUserInput", go: "goToCodex", hint: "answerInCodex" };
+  if (data && data.isDshUserInputNotify) {
+    return { header: "dshNeedsInput", pill: "DSH", tool: "DshUserInput", go: "goToDsh", hint: "answerInDsh" };
+  }
+  if (data && data.isClaudeTurnAskNotify) {
+    return { header: "claudeNeedsInput", pill: "CLAUDE", tool: "ClaudeTurnAsk", go: "goToClaude", hint: "answerInClaude" };
+  }
+  return { header: "codexNeedsInput", pill: "CODEX", tool: "CodexUserInput", go: "goToCodex", hint: "answerInCodex" };
 }
 
 function getQuestionLabel(question, questionIndex) {
@@ -1894,6 +1920,8 @@ function focusCodexUserInput() {
   if (!codexUserInputMode || btnAllow.disabled) return;
   btnAllow.textContent = "...";
   disableAll();
+  // Generic native-question focus action (name kept for compatibility); it
+  // covers the Codex, Claude Desktop and DSH cards alike.
   window.bubbleAPI.decide("codex-user-input-focus");
 }
 

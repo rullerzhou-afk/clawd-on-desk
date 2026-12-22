@@ -2580,7 +2580,7 @@ const _permCtx = {
 };
 const _perm = initPermission(_permCtx);
 permissionPresentationRuntime = _perm;
-const { showPermissionBubble, resolvePermissionEntry, sendPermissionResponse, repositionBubbles, permLog, PASSTHROUGH_TOOLS, addPendingPermission, removePendingPermission, isPermissionEntryLive, canAutoResolvePendingPermission, wouldAutoAllowPermission, beginSessionTrustConfirmation, endSessionTrustConfirmation, syncPermissionBubbleContent, maybeStartRemoteApproval, clearCodexNotifyBubbles, showCodexUserInputBubble, clearCodexUserInputBubbles, showClaudeTurnAskBubble, clearClaudeTurnAskBubbles, showKimiNotifyBubble, clearKimiNotifyBubbles, syncPermissionShortcuts, replyOpencodeFamilyPermission, dismissOpencodeFamilyPermissionResolvedExternally } = _perm;
+const { showPermissionBubble, resolvePermissionEntry, sendPermissionResponse, repositionBubbles, permLog, PASSTHROUGH_TOOLS, addPendingPermission, removePendingPermission, isPermissionEntryLive, canAutoResolvePendingPermission, wouldAutoAllowPermission, beginSessionTrustConfirmation, endSessionTrustConfirmation, syncPermissionBubbleContent, maybeStartRemoteApproval, clearCodexNotifyBubbles, showCodexUserInputBubble, clearCodexUserInputBubbles, showClaudeTurnAskBubble, clearClaudeTurnAskBubbles, showDshUserInputBubble, clearDshUserInputBubbles, showKimiNotifyBubble, clearKimiNotifyBubbles, syncPermissionShortcuts, replyOpencodeFamilyPermission, dismissOpencodeFamilyPermissionResolvedExternally } = _perm;
 
 _codexRemoteFallbackNotice = createCodexRemoteFallbackNotice({
   setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -2916,11 +2916,13 @@ const _stateCtx = {
   isQoderDesktopSession: (session) => agentRuntime?.isQoderDesktopSession?.(session) === true,
   getCopilotTerminalWaitSessionIds: () => agentRuntime?.getCopilotTerminalWaitSessionIds() || new Set(),
   hasPendingClaudeTurnAskReminder: (sessionId) => claudeTurnAskReminder.isPending(sessionId),
-  onSessionDeleted: (sessionId) => {
+  onSessionDeleted: (sessionId, reason) => {
     _sessionFocusRuntime?.forget(sessionId);
     agentRuntime?.clearKiroDesktopSession(sessionId);
     agentRuntime?.clearCopilotTerminalWaitSession(sessionId);
     claudeTurnAskReminder.resolve(sessionId);
+    // Eviction only frees a slot; DSH may still be waiting for the answer.
+    if (reason !== "max-sessions-evict") clearDshUserInputBubbles(sessionId, "dsh-session-ended");
   },
   resyncKiroDesktopReminderCards: () => agentRuntime?.resyncKiroDesktopReminderCards(),
   onSessionAutomationLifecycleEnd: (payload) => {
@@ -3526,6 +3528,7 @@ const _sessionHud = require("./session-hud")({
   get petHidden() { return petWindowRuntime.isPetEffectivelyHidden(); },
   get sessionHudEnabled() { return sessionHudEnabled; },
   get sessionStatusBadgeEnabled() { return sessionStatusBadgeEnabled; },
+  get doNotDisturb() { return doNotDisturb; },
   get sessionHudShowStateLabels() { return sessionHudShowStateLabels; },
   get sessionHudStateLabelStyle() { return sessionHudStateLabelStyle; },
   get sessionHudShowElapsed() { return sessionHudShowElapsed; },
@@ -3685,10 +3688,12 @@ const _serverCtx = {
       && sessionAutomationCoordinator.resolveIfAllowed(entry, options)),
   showPermissionBubble,
   showCodexUserInputBubble,
+  showDshUserInputBubble,
   syncPermissionBubbleContent,
   clearCodexUserInputBubbles,
   showClaudeTurnAskBubble,
   clearClaudeTurnAskBubbles,
+  clearDshUserInputBubbles,
   trackClaudeTurnAskReminder: (payload) => claudeTurnAskReminder.track(payload),
   resolveClaudeTurnAskReminder: (sessionId) => claudeTurnAskReminder.resolve(sessionId),
   handleTestResult: (result, context) => handleTestResult(result, context),
@@ -5507,6 +5512,7 @@ const settingsEffectRouter = createSettingsEffectRouter({
   ),
   clearCodexUserInputBubbles,
   clearClaudeTurnAskBubbles,
+  clearDshUserInputBubbles,
   clearKimiNotifyBubbles,
   clearKiroDesktopReminderCards: (reason) => agentRuntime?.clearKiroDesktopReminderCards(reason),
   resyncKiroDesktopReminderCards: () => agentRuntime?.resyncKiroDesktopReminderCards(),
@@ -5964,6 +5970,7 @@ registerSessionIpc({
     const badgeWindow = getSessionStatusBadgeWindow();
     return badgeWindow && !badgeWindow.isDestroyed() && badgeWindow.isVisible() ? badgeWindow.webContents : null;
   },
+  reportStatusBadgeWidth: (width) => _sessionHud.reportStatusBadgeWidth(width),
   getLanWsServer: () => _lanWss,
 });
 
@@ -6463,6 +6470,9 @@ const _miniCtx = {
   get dragLocked() { return petWindowRuntime.isDragLocked(); },
   get menuOpen() { return menuOpen; },
   notifyUpdaterSilentExit: () => notifyUpdaterSilentExit(),
+  onMiniExited: () => {
+    if (!petWindowRuntime.isDragLocked()) _gravity.startFall();
+  },
   SIZES,
   getCurrentPixelSize,
   getEffectiveCurrentPixelSize,

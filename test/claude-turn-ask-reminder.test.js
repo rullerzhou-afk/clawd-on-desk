@@ -213,7 +213,7 @@ describe("main wiring", () => {
   it("resolves on session deletion and disposes on both quit hooks", () => {
     assert.match(
       source,
-      /onSessionDeleted: \(sessionId\) => \{[\s\S]*?claudeTurnAskReminder\.resolve\(sessionId\);/
+      /onSessionDeleted: \(sessionId, reason\) => \{[\s\S]*?claudeTurnAskReminder\.resolve\(sessionId\);/
     );
     assert.equal((source.match(/claudeTurnAskReminder\.dispose\(\)/g) || []).length, 2);
     assert.match(

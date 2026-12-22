@@ -44,6 +44,12 @@ const AUTO_HIDE_POLL_MS = 200;
 const HIDE_GRACE_MS = 500;
 const HIDDEN_WINDOW_DESTROY_MS = 30000;
 const HUD_WIDTH_GROWTH_RATIO = 0.4;
+const STATUS_BADGE_OPEN_MS = 4000;
+const STATUS_BADGE_FOLD_MS = 300;
+
+function badgeClock() {
+  return performance.now();
+}
 
 function clampToWorkArea(value, min, max) {
   if (max < min) return min;
@@ -374,6 +380,9 @@ module.exports = function initSessionHud(ctx) {
   // View state survives low-power renderer reclamation, only in this process.
   let statusBadgeWindow = null;
   let statusBadgeDidFinishLoad = false;
+  let statusBadgeLastSnapshot = null;
+  let statusBadgeWidth = null;
+  let statusBadgeTimer = null;
   const attention = statusSummary.createAttentionTracker();
 
   function getTextScale() {
@@ -434,11 +443,8 @@ module.exports = function initSessionHud(ctx) {
     return clickRevealed === true;
   }
 
-  function collectRingAvoidRects(hudContentBounds, statusBadgeContentBounds) {
+  function collectBubbleAvoidRects() {
     const rects = [];
-    if (hudContentBounds) rects.push(hudContentBounds);
-    if (statusBadgeContentBounds) rects.push(statusBadgeContentBounds);
-
     if (typeof ctx.getPermissionBubbleBounds === "function") {
       try {
         const permissionBounds = ctx.getPermissionBubbleBounds();
@@ -458,6 +464,32 @@ module.exports = function initSessionHud(ctx) {
       } catch {}
     }
     return rects;
+  }
+
+  function collectRingAvoidRects(hudContentBounds, statusBadgeContentBounds) {
+    const rects = [];
+    if (hudContentBounds) rects.push(hudContentBounds);
+    if (statusBadgeContentBounds) rects.push(statusBadgeContentBounds);
+    rects.push(...collectBubbleAvoidRects());
+    return rects;
+  }
+
+  function statusBadgeOverlapsBubble(bounds) {
+    if (!bounds) return false;
+    for (const rect of collectBubbleAvoidRects()) {
+      if (!rect
+          || !Number.isFinite(rect.x)
+          || !Number.isFinite(rect.y)
+          || !Number.isFinite(rect.width)
+          || !Number.isFinite(rect.height)) continue;
+      if (bounds.x < rect.x + rect.width
+          && bounds.x + bounds.width > rect.x
+          && bounds.y < rect.y + rect.height
+          && bounds.y + bounds.height > rect.y) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // Only the marker follows the body box; the HUD and the quota ring keep the
@@ -505,13 +537,7 @@ module.exports = function initSessionHud(ctx) {
       contentBounds = computed && computed.contentBounds;
     }
     const badge = statusBadgeEligible()
-      ? statusBadgeGeom.computeStatusBadgeBounds({
-        hitRect,
-        anchorRect,
-        bodyRect: getPetBodyRect(petBounds),
-        workArea,
-        scale,
-      })
+      ? computeStatusBadgeBounds(scale)
       : null;
     const statusBadgeContentBounds = badge && badge.contentBounds;
     const coinCount = countQuotaCoins(
@@ -756,11 +782,56 @@ module.exports = function initSessionHud(ctx) {
     }
   }
 
-  function sendStatusBadgeSnapshot() {
+  // While folding, the page plays its collapse animation in the still-wide window.
+  function statusBadgeStage(since, now) {
+    const openUntil = since + STATUS_BADGE_OPEN_MS;
+    const foldedAt = openUntil + STATUS_BADGE_FOLD_MS;
+    if (now < openUntil) return { stage: "open", nextStageAt: openUntil };
+    if (now < foldedAt) return { stage: "folding", nextStageAt: foldedAt };
+    return { stage: "small", nextStageAt: null };
+  }
+
+  function resolveStatusBadge() {
+    if (attention.current() === "attention") return { kind: "attention" };
+    const done = attention.latestDone();
+    if (!done) return null;
+    return { kind: "done", done, ...statusBadgeStage(done.since, badgeClock()) };
+  }
+
+  function statusBadgeDonePayload(done, expanded, side) {
+    return {
+      kind: "done",
+      agentName: done.agentName || "",
+      iconUrl: done.iconUrl || null,
+      expanded,
+      side,
+    };
+  }
+
+  function sendStatusBadgeSnapshot(payload) {
+    if (!ctx.sessionStatusBadgeEnabled) return;
     if (!statusBadgeWindow || statusBadgeWindow.isDestroyed() || !statusBadgeDidFinishLoad) return;
     const contents = statusBadgeWindow.webContents;
     if (!contents || contents.isDestroyed()) return;
-    contents.send("session-status-badge:snapshot", { kind: attention.current() });
+    const serialized = JSON.stringify(payload);
+    if (serialized === statusBadgeLastSnapshot) return;
+    contents.send("session-status-badge:snapshot", payload);
+    statusBadgeLastSnapshot = serialized;
+  }
+
+  function clearStatusBadgeTimer() {
+    if (!statusBadgeTimer) return;
+    clearTimeout(statusBadgeTimer);
+    statusBadgeTimer = null;
+  }
+
+  function scheduleStatusBadgeTimer(nextStageAt) {
+    clearStatusBadgeTimer();
+    if (!Number.isFinite(nextStageAt)) return;
+    statusBadgeTimer = setTimeout(() => {
+      statusBadgeTimer = null;
+      repositionSessionHud();
+    }, Math.max(0, nextStageAt - badgeClock()));
   }
 
   function ensureStatusBadge() {
@@ -805,9 +876,11 @@ module.exports = function initSessionHud(ctx) {
     if (typeof ctx.guardAlwaysOnTop === "function") ctx.guardAlwaysOnTop(statusBadgeWindow);
     const created = statusBadgeWindow;
     created.loadFile(path.join(__dirname, "session-status-badge.html"));
-    created.webContents.once("did-finish-load", () => {
+    created.webContents.on("did-finish-load", () => {
       if (created !== statusBadgeWindow || created.isDestroyed()) return;
       statusBadgeDidFinishLoad = true;
+      // A reloaded page starts with an empty DOM, so resend the current state.
+      statusBadgeLastSnapshot = null;
       applyZoomToWindow(statusBadgeWindow, getTextScale());
       sendI18n();
       syncSessionHud();
@@ -815,14 +888,18 @@ module.exports = function initSessionHud(ctx) {
     created.on("closed", () => {
       if (created !== statusBadgeWindow) return;
       cancelHiddenDestroy("badge");
+      clearStatusBadgeTimer();
       statusBadgeWindow = null;
       statusBadgeDidFinishLoad = false;
+      statusBadgeLastSnapshot = null;
       notifyStatusBadgeVisibilityChanged();
     });
     return statusBadgeWindow;
   }
 
   function hideStatusBadge() {
+    clearStatusBadgeTimer();
+    statusBadgeLastSnapshot = null;
     if (statusBadgeWindow && !statusBadgeWindow.isDestroyed()) statusBadgeWindow.hide();
     notifyStatusBadgeVisibilityChanged();
     scheduleHiddenDestroy("badge");
@@ -840,7 +917,7 @@ module.exports = function initSessionHud(ctx) {
     }
   }
 
-  function computeStatusBadgeBounds(snapshot, scale = getTextScale()) {
+  function computeStatusBadgeBounds(scale = getTextScale()) {
     if (!ctx.win || ctx.win.isDestroyed()) return null;
     const petBounds = typeof ctx.getPetWindowBounds === "function" ? ctx.getPetWindowBounds() : null;
     if (!petBounds) return null;
@@ -855,21 +932,56 @@ module.exports = function initSessionHud(ctx) {
     const workArea = typeof ctx.getNearestWorkArea === "function"
       ? ctx.getNearestWorkArea(cx, cy)
       : { x: 0, y: 0, width: 1280, height: 800 };
-    return statusBadgeGeom.computeStatusBadgeBounds({
+    const state = resolveStatusBadge();
+    if (!state) return null;
+    const input = {
       hitRect,
       anchorRect,
       bodyRect: getPetBodyRect(petBounds),
       workArea,
       scale,
-    });
+    };
+    if (state.kind === "attention") {
+      const result = statusBadgeGeom.computeStatusBadgeBounds({ ...input, kind: "attention" });
+      return result ? { ...result, nextStageAt: null, payload: { kind: "attention" } } : null;
+    }
+    const { done, stage, nextStageAt } = state;
+    const measuredWidth = statusBadgeWidth
+      && statusBadgeWidth.agentName === (done.agentName || "")
+      ? statusBadgeWidth.width
+      : null;
+    const wideWidth = measuredWidth
+      ?? statusBadgeGeom.constants.STATUS_BADGE_DONE_MAX_WIDTH;
+    if (stage !== "small" && ctx.doNotDisturb !== true) {
+      const wide = statusBadgeGeom.computeStatusBadgeBounds({
+        ...input,
+        kind: "done",
+        width: wideWidth,
+      });
+      if (wide && !statusBadgeOverlapsBubble(wide.bounds)) {
+        return {
+          ...wide,
+          nextStageAt,
+          payload: statusBadgeDonePayload(done, stage === "open", wide.side),
+        };
+      }
+    }
+    const narrow = statusBadgeGeom.computeStatusBadgeBounds({ ...input, kind: "done" });
+    if (!narrow) return null;
+    return {
+      ...narrow,
+      nextStageAt,
+      payload: statusBadgeDonePayload(done, false, narrow.side),
+    };
   }
 
-  function syncStatusBadge(snapshot, scale = getTextScale(), computed = null, options = {}) {
+  function syncStatusBadge(scale = getTextScale(), computed = null) {
+    clearStatusBadgeTimer();
     if (!statusBadgeEligible()) {
       hideStatusBadge();
       return null;
     }
-    const result = computed || computeStatusBadgeBounds(snapshot, scale);
+    const result = computed || computeStatusBadgeBounds(scale);
     if (!result) {
       hideStatusBadge();
       return null;
@@ -878,9 +990,28 @@ module.exports = function initSessionHud(ctx) {
     if (!win || win.isDestroyed()) return result;
     applyZoomToWindow(win, scale);
     win.setBounds(result.bounds);
-    if (options.sendSnapshot !== false || !win.isVisible()) sendStatusBadgeSnapshot();
+    sendStatusBadgeSnapshot(result.payload);
     showStatusBadge(win);
+    scheduleStatusBadgeTimer(result.nextStageAt);
     return result;
+  }
+
+  function reportStatusBadgeWidth(width) {
+    if (typeof width !== "number" || !Number.isFinite(width)) return false;
+    const { STATUS_BADGE_DONE_WIDTH, STATUS_BADGE_DONE_MAX_WIDTH } = statusBadgeGeom.constants;
+    if (width < STATUS_BADGE_DONE_WIDTH || width > STATUS_BADGE_DONE_MAX_WIDTH) return false;
+    const state = resolveStatusBadge();
+    if (!statusBadgeEligible() || !state || state.kind !== "done") return false;
+    const agentName = state.done.agentName || "";
+    const nextWidth = Math.round(width);
+    if (statusBadgeWidth
+        && statusBadgeWidth.agentName === agentName
+        && statusBadgeWidth.width === nextWidth) {
+      return true;
+    }
+    statusBadgeWidth = { agentName, width: nextWidth };
+    if (state.stage !== "small") repositionSessionHud();
+    return true;
   }
 
   function noteDashboardShown() {
@@ -1184,7 +1315,7 @@ module.exports = function initSessionHud(ctx) {
     const hasSessions = snapshotHasVisibleSessions(snapshot);
     const hudComputed = show && hudEnabled && hasSessions ? computeBounds(snapshot, scale) : null;
     if (ctx.sessionStatusBadgeEnabled && options.sendSnapshot !== false) {
-      attention.update(snapshot);
+      attention.update(snapshot, Date.now(), badgeClock());
     } else if (!ctx.sessionStatusBadgeEnabled) {
       attention.clear();
     }
@@ -1208,9 +1339,9 @@ module.exports = function initSessionHud(ctx) {
     }
 
     const statusBadgeComputed = statusBadgeEligible()
-      ? computeStatusBadgeBounds(snapshot, scale)
+      ? computeStatusBadgeBounds(scale)
       : null;
-    syncStatusBadge(snapshot, scale, statusBadgeComputed, options);
+    syncStatusBadge(scale, statusBadgeComputed);
 
     // ── Quota ring (quota only; attached beside the pet) ──
     syncQuotaRing(
@@ -1239,9 +1370,9 @@ module.exports = function initSessionHud(ctx) {
       ? computeBounds(snapshot, scale)
       : null;
     const statusBadgeComputed = statusBadgeEligible()
-      ? computeStatusBadgeBounds(snapshot, scale)
+      ? computeStatusBadgeBounds(scale)
       : null;
-    syncStatusBadge(snapshot, scale, statusBadgeComputed, { sendSnapshot: false });
+    syncStatusBadge(scale, statusBadgeComputed);
     syncQuotaRing(
       snapshot,
       scale,
@@ -1284,6 +1415,9 @@ module.exports = function initSessionHud(ctx) {
   function cleanup() {
     stopAutoHidePoll();
     cancelHiddenDestroy();
+    clearStatusBadgeTimer();
+    statusBadgeLastSnapshot = null;
+    statusBadgeWidth = null;
     attention.clear();
     if (hudWindow && !hudWindow.isDestroyed()) hudWindow.destroy();
     hudWindow = null;
@@ -1313,6 +1447,7 @@ module.exports = function initSessionHud(ctx) {
     getQuotaRingWindow: () => ringWindow,
     getStatusBadgeWindow: () => statusBadgeWindow,
     noteDashboardShown,
+    reportStatusBadgeWidth,
     // v5 three-state API
     revealFromPet,
     handlePinnedChanged,

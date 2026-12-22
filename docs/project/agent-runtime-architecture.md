@@ -234,7 +234,10 @@ HUD 原生几何、renderer、HUD 快捷导航和会话提醒标记统一消费�
 关闭相应选项立即恢复仍存活且不被另一个选项收起的行。老 hook 没有 typed 临时标记时维持原显示。
 
 会话提醒标记由默认关闭的 `sessionStatusBadgeEnabled` 独立控制。主进程按 HUD 可见会话和事件跟踪已查看状态，
-只发送等待输入或未查看完成的提醒类型，不向标记窗口发送会话数据。固定或展开 HUD 只覆盖可见行，普通
+只发送等待输入或未查看完成的提醒类型，不向标记窗口发送会话数据；完成提醒只附带来源工具名和图标（取自
+snapshot 的 `agentId`/`agentName`/`iconUrl`），从首次看到未查看完成的 `since` 起约 4000 ms 内展开显示工具，
+之后缩回为图标加小勾，同一完成的重复 Stop 沿用原 `since`。免打扰开启，或展开后的矩形会碰到当前可见的权限气泡
+或更新气泡时，只显示缩回后的样式。固定或展开 HUD 只覆盖可见行，普通
 Dashboard 打开时清除当前提醒。两者都不代替会话完成确认，也不影响权限请求。
 
 本机 Codex 会话标题：现有 JSONL monitor 每轮为已观察到生命周期的会话合并读取一次
@@ -639,7 +642,7 @@ opencode 托管 generation 注册（#1026）：
   （Expected object）都被宿主拒绝。因此解析器只认长度 2、首项 string、次项 plain object 的 tuple；其他 array
   归 malformed/foreign 原样保留。重写 tuple 只替换 `plugin[index][0]`，options 值级保留，绝不把
   `[canonical, options]` 写回造成嵌套。多个 safe-owned tuple options 冲突时 `tuple-options-conflict` 零 mutation。
-  MiMo（flag=false）继续 broad-basename register/unregister/Doctor，行为不变。
+  MiMo CLI 继续用宽规则；桌面端（`verifyPluginOwner`）遇到路径和当前安装不同的同名条目，还要求目录里 `package.json` 的 name 是 `clawd-mimocode-plugin`，或者目录已不存在且上一级是 `hooks`，其余同名条目视为第三方、原样保留，体检用同一条规则。
   卸载：只有 proven-owned entries 被移除；配置不再引用 targetRoot 后才清理 owned generation，再释放与本次
   source 匹配的 owner record。有效 generation 先原子改名到同级非 canonical `.cleanup-*` 再删除；文件占用使删除
   失败时，hash 槽仍已释放，residualPaths/warning 指向隔离目录，后续安装可重新物化。对旧版本已经留下的半残
@@ -667,9 +670,11 @@ opencode 托管 generation 注册（#1026）：
   modified/corrupt/unknown/owner-conflict needs-review 无 Fix，masked ambiguous 作为 supplementary warning
   只影响 modal attention，不改变 aggregate。
 
+MiMo Code CLI 与 Xiaomi MiMo Desktop 共用 `mimocode` 安装和启用状态。Desktop 有国内版（`Xiaomi MiMo`）和国际版（`Xiaomi MiMo AI`）两个独立数据目录，可同时安装。Desktop 的 Node 引擎按插件注册来源过滤，只保留 `MIMOCODE_CONFIG_DIR`（`Xiaomi MiMo/engine-config` 或 `Xiaomi MiMo AI/engine-config`）内的注册。Desktop 启动时重建 `mimocode.json`，再合并 `mimocode.jsonc` 的插件来源。安装器、Doctor 和清理流程将每个已初始化的桌面版作为独立目标，禁止对桌面端套用 CLI 的多文件候选和清理规则。国内版在 Windows 26.1209 上验证过；国际版在 macOS 26.1120 和 26.1218 上验证过登记和加载，状态事件在 26.1120 上验证过，工具调用和权限气泡未验证。其他组合仅按相同目录结构探测。
+
 MiMo Code 状态同步（in-process plugin，~0ms 延迟）：
   MiMo Code 触发事件（session.created / session.status / message.part.updated 等）
-    → hooks/mimocode-plugin/index.mjs（插件跑在 mimo.exe 进程内，共享 @mimo-ai/plugin SDK）
+    → hooks/mimocode-plugin/index.mjs（插件跑在 CLI 的 Bun 进程或桌面端的 Node 引擎内，共享 @mimo-ai/plugin SDK）
     → translateEvent 映射（与 opencode 同源的事件名 → PascalCase Clawd event 名）
     → session.created 的 event.properties.info.parentID 会被记录为 child → parent 映射，child 状态上报带 headless: true
     → fire-and-forget HTTP POST 127.0.0.1:23333/state
@@ -730,7 +735,7 @@ DeepSeek Harness 权限气泡（approval waterfall，阻塞）：
     → 独立 DSH adapter 创建仅 Allow Once / Deny 的 bubble（无 suggestions / Always / Go to Terminal）
     → allow / deny 分别映射为 allowed-once / rejected
     → 204、断连、DND、disabled 或所有审批通道无决定时 bridge 调 next()，交还 DSH 原生审批流程
-  ask_user_question 不进入 Clawd；DSH 原生 provider 始终是唯一 question owner。
+  问题仍只由 DSH 原生 provider 回答，桥接只上报 request / resolved 两个信号（不带正文），Clawd 弹只读提醒卡。
   web profile 与桌面版共用同一条 adapter；macOS 已真机验证开着 DND 时桌面版弹自己的原生审批框并能作答；Windows 上桌面版的会话已真机验证（宿主开着也能加载新加的插件），审批尚未真机验证（见 dsh-setup.md）。
 
 远程 SSH 状态同步（反向端口转发）：
@@ -1194,5 +1199,5 @@ Remote SSH 有两条明确分开的 transport 路径：
 
 - 会议模式（#1382，`src/meeting-mode.js`）不是新的隐藏层：它按时长（30/60/120 分钟）同时打开手动 petHidden 和 DND，记住进入前两者的状态，结束时只撤销自己打开的那一半。用户手动显示桌宠（快捷键 / 菜单 / Dock 点击 / 再次启动 / 移到主显示器）或唤醒会先结束会议模式；会议中退出迷你模式保留 DND，到点恢复不清全屏自动隐藏；计时器睡眠期间可能不走，`powerMonitor` resume / unlock-screen 时重查结束时间；不持久化。不要改用 `setContentProtection`：macOS 15 起 ScreenCaptureKit 截屏忽略它（electron/electron#48258）
 - Session HUD 默认显示所有非 headless、非 sleeping 的 live session，包括 badge=Done 的 idle session；不要按 `state !== "idle"` 过滤。两个独立、默认关闭的显示偏好为 `sessionHudHideCompletedCodexEphemeral` 与 `sessionHudHideActiveCodexEphemeral`：用 snapshot 字段 `hudHiddenByPreference` 分别收起明确的本机 Codex 临时完成行，或 thinking/working 行，均可能包含普通侧边聊天。活动偏好还通过只读投影排除该活动对宠物状态/SVG 的驱动；保留已识别子代理、pending 权限/原生问题、错误和完成确认提示。完成偏好不屏蔽完成动画；仅开活动偏好时，完成行会重新显示。两者都不是后台来源识别，不删除 canonical 会话、不结束任务、不改变 Dashboard、系统 keep-awake、审批或小结；见运行时架构。
-- 会话提醒标记由默认关闭的 `sessionStatusBadgeEnabled` 单独控制。只提示等待输入或未查看的完成事件，不显示计数。HUD 只消除实际显示的行，普通 Dashboard 可消除全部当前提醒。查看提醒不执行审批或完成确认，不清除 HUD 铃铛。
+- 会话提醒标记由默认关闭的 `sessionStatusBadgeEnabled` 单独控制。只提示等待输入或未查看的完成事件，不显示计数，完成时显示来源工具。HUD 只消除实际显示的行，普通 Dashboard 可消除全部当前提醒。查看提醒不执行审批或完成确认，不清除 HUD 铃铛。
 - 外部审查命令（#995，`permissionReviewCommand`，默认空数组 = 关闭）只能是 argv 数组、不经 shell，只在自动化即将自行 allow 的普通工具请求上运行；stdin 是 `{tool, toolInput, agent, sessionId, cwd}`，退出码 0 表示不反对，其余（含超时、找不到/不可执行、并发超限、payload 超限、设置读取失败）一律降级到人工卡片。它本质是 downgrade-only：不得升级 ask/deny、不得改写输入或授予 session trust；问题/计划审查不运行，`destructiveActionReminder` 已 hold 的请求也不运行。判定必须在路由接受请求时用 `src/permission-review.js` 一次性冻结成 `permissionReview`（异步 `spawn`，绝不 `execFileSync`），因为 `showPermissionBubble`/`canAutoResolvePendingPermission`/`sweep`/remote-only 都是同步调用；没有冻结戳的条目按“未审查”hold。进程有并发上限、超时与退出清理（`stopActivePermissionReviews`），输出与 stdin 都有界。该设置是 commandOnly，首个版本只允许手改 prefs，见 `docs/guides/permission-external-review.md`。

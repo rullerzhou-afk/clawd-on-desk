@@ -33,7 +33,7 @@ const fs = require("fs");
 const path = require("path");
 const { parse, parseTree, findNodeAtLocation, modify, applyEdits } = require("jsonc-parser");
 const {
-  readTextFileStripBom,
+  stripUtf8Bom,
   writeTextAtomic,
   writeTextAtomicWithBackup,
 } = require("./json-utils");
@@ -60,19 +60,50 @@ function entryIsExactManagedPlugin(entry, pluginDir) {
   return typeof entry === "string" && normalizePluginEntry(entry) === normalizePluginEntry(pluginDir);
 }
 
+// Mirrors hooks/mimocode-plugin/package.json. Kept as a literal here so the
+// hook module stays deployable without reading files beside it.
+const MIMOCODE_PLUGIN_PACKAGE_NAME = "clawd-mimocode-plugin";
+
+function pluginDirOwnedByClawd(entry, fsImpl) {
+  const dir = normalizePluginEntry(entry);
+  let stat;
+  try {
+    stat = fsImpl.statSync(dir);
+  } catch (err) {
+    if (err && err.code === "ENOENT") {
+      return path.posix.basename(path.posix.dirname(dir)) === "hooks";
+    }
+    return false;
+  }
+  if (!stat || typeof stat.isDirectory !== "function" || !stat.isDirectory()) return false;
+  try {
+    // Preserve the leading double slash of Windows UNC paths; posix.join collapses it.
+    const raw = fsImpl.readFileSync(`${dir}/package.json`, "utf8");
+    const pkg = JSON.parse(stripUtf8Bom(raw));
+    return !!pkg && pkg.name === MIMOCODE_PLUGIN_PACKAGE_NAME;
+  } catch {
+    return false;
+  }
+}
+
 // Ownership rule shared by register AND unregister: Clawd owns the exact
 // managed path plus any ABSOLUTE entry whose directory basename matches the
 // plugin dir (a stale install at another location). Register updates such
 // entries in place; unregister must remove them too — an asymmetric sweep
 // would leave a masked stale path in a lower-priority file to resurrect
 // once the higher-priority file goes away (#607 review R8). npm package
-// specifiers (never absolute) stay untouched.
-function isManagedEntry(entry, pluginDir, pluginDirName) {
+// specifiers (never absolute) stay untouched. Desktop installs turn on
+// verifyPluginOwner because another tool can have a same-basename directory:
+// then the directory must prove Clawd ownership via package.json, or be a
+// moved old path (missing dir directly under hooks).
+function isManagedEntry(entry, pluginDir, cfg = {}, fsImpl = fs) {
   if (typeof entry !== "string") return false;
   if (entryIsExactManagedPlugin(entry, pluginDir)) return true;
   const normalized = entry.replace(/\\/g, "/");
   const isAbsolute = path.posix.isAbsolute(normalized) || path.win32.isAbsolute(normalized);
-  return isAbsolute && path.posix.basename(normalized) === pluginDirName;
+  if (!isAbsolute || path.posix.basename(normalized) !== cfg.pluginDirName) return false;
+  if (cfg.verifyPluginOwner !== true) return true;
+  return pluginDirOwnedByClawd(normalized, fsImpl);
 }
 
 // Preserve the target's permission bits across the rename-into-place write:
@@ -143,11 +174,11 @@ function assertSinglePluginProperty(text, configPath) {
 // that exists but cannot be parsed or carries duplicate "plugin" keys —
 // editing around a file we cannot fully understand risks masking or
 // clobbering user content.
-function readCandidates(cfg, configPath) {
+function readCandidates(cfg, configPath, fsImpl = fs) {
   return candidatePaths(cfg, configPath).map((candidate) => {
     let text = null;
     try {
-      text = readTextFileStripBom(candidate, "utf-8");
+      text = stripUtf8Bom(fsImpl.readFileSync(candidate, "utf-8"));
     } catch (err) {
       if (err.code === "ENOENT") return { path: candidate, exists: false, text: null, tree: null };
       throw new Error(`Failed to read ${candidate}: ${err.message}`);
@@ -170,9 +201,9 @@ function declaresPlugin(state) {
 // directory basename on an ABSOLUTE-path entry (stale installs at another
 // location get updated in place; npm package specifiers — which can also
 // live in the plugin array — are never touched because they aren't absolute).
-function findManagedIndex(pluginArray, pluginDir, pluginDirName) {
+function findManagedIndex(pluginArray, pluginDir, cfg, fsImpl = fs) {
   for (let i = 0; i < pluginArray.length; i++) {
-    if (isManagedEntry(pluginArray[i], pluginDir, pluginDirName)) return i;
+    if (isManagedEntry(pluginArray[i], pluginDir, cfg, fsImpl)) return i;
   }
   return -1;
 }
@@ -266,7 +297,8 @@ function removeEntriesFromText(text, matches) {
 }
 
 function registerJsonc({ cfg, agentId, configPath, pluginDir, options = {} }) {
-  const states = readCandidates(cfg, configPath);
+  const fsImpl = options.fs || fs;
+  const states = readCandidates(cfg, configPath, fsImpl);
 
   // Write target: the file whose "plugin" is effectively live (highest
   // priority declaring it) → else the highest-priority existing file →
@@ -298,7 +330,7 @@ function registerJsonc({ cfg, agentId, configPath, pluginDir, options = {} }) {
       writeTextAtomic(target.path, text, { mode });
       added = true;
     } else {
-      const matchIndex = findManagedIndex(target.tree.plugin, pluginDir, cfg.pluginDirName);
+      const matchIndex = findManagedIndex(target.tree.plugin, pluginDir, cfg, fsImpl);
       if (matchIndex === -1) {
         text = applyEdits(text, modify(text, ["plugin", -1], pluginDir, { ...formattingFor(text), isArrayInsertion: true }));
         writeTextAtomic(target.path, text, { mode });
@@ -325,7 +357,8 @@ function registerJsonc({ cfg, agentId, configPath, pluginDir, options = {} }) {
 }
 
 function unregisterJsonc({ cfg, agentId, configPath, pluginDir, options = {} }) {
-  const states = readCandidates(cfg, configPath);
+  const fsImpl = options.fs || fs;
+  const states = readCandidates(cfg, configPath, fsImpl);
 
   // Sweep EVERY candidate: an exact managed entry left in a lower-priority
   // file is masked today but becomes live the moment the higher-priority
@@ -337,7 +370,7 @@ function unregisterJsonc({ cfg, agentId, configPath, pluginDir, options = {} }) 
 
     const matches = [];
     for (let i = 0; i < state.tree.plugin.length; i++) {
-      if (isManagedEntry(state.tree.plugin[i], pluginDir, cfg.pluginDirName)) matches.push(i);
+      if (isManagedEntry(state.tree.plugin[i], pluginDir, cfg, fsImpl)) matches.push(i);
     }
     if (!matches.length) continue;
 
@@ -877,6 +910,8 @@ module.exports = {
   registerJsonc,
   unregisterJsonc,
   readCandidates,
+  isManagedEntry,
+  MIMOCODE_PLUGIN_PACKAGE_NAME,
   inspectManagedRegister,
   inspectManagedUnregister,
   applyManagedRegister,

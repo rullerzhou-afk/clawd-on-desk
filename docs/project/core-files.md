@@ -18,7 +18,7 @@ This document holds the per-file responsibility table that was previously embedd
 | `src/dashboard-host.js` | Dashboard 普通宿主的平台封装：darwin/win32 用 `BaseWindow + WebContentsView`（无 `ready-to-show`），Linux 保留 `BrowserWindow` |
 | `src/dashboard-quick-mode.js` | 完整 Dashboard 的 1–9 键盘模式（**macOS/Windows only**）：quick 宿主、opacity/input parking、轮次栅栏与冻结数字映射；Windows 显式取消与页面失效的来源恢复在 `src/quick-select-origin-focus.js`，quick 宿主的退出清理挂在 `before-quit` |
 | `src/session-hud.js` + `src/session-hud-renderer.js` | 点击桌宠后展开的会话 HUD（可固定常显）、折叠行、点击跳转 |
-| `src/session-status-summary.js` + `src/session-status-badge-geometry.js` + `src/session-status-badge-renderer.js` | 按需显示等待输入或未查看完成的提醒标记 |
+| `src/session-status-summary.js` + `src/session-status-badge-geometry.js` + `src/session-status-badge-renderer.js` | 按需显示等待输入或未查看完成的提醒标记，完成时显示来源工具 |
 | `src/session-alias.js` | session alias key 规范化、TTL pruning、Kiro cwd scope |
 | `src/theme-loader.js` + `src/theme-runtime.js` | stateless 主题加载/消毒与唯一 active-theme owner；`waitForThemeReloadSettled` 完成信号 |
 | `src/official-theme-catalog.js` / `-download.js` / `-installer.js` / `-main.js` | 官方可下载主题：严格 catalog/cache、Electron `net.request` 流式下载、受限流式 ZIP 解压与 marker-before-rename、main owner/IPC/共享 `theme` lock |
@@ -69,7 +69,7 @@ This document holds the per-file responsibility table that was previously embedd
 | `hooks/cursor-install.js` / `gemini-install.js` / `antigravity-install.js` / `kiro-install.js` / `kimi-install.js` / `qwen-code-install.js` / `codewhale-install.js` / `codebuddy-install.js` / `workbuddy-install.js` / `opencode-install.js` / `pi-install.js` / `openclaw-install.js` / `hermes-install.js` / `qoder-install.js` / `qoderwork-install.js` / `reasonix-install.js` | 各 agent 集成安装逻辑 |
 | `hooks/opencode-family-managed-generation.js` | OpenCode 用户可写托管 generation（canonicalizer、bundle/manifest、stage/promote、target owner record、target-scoped lock）；纯 Node 内置依赖，不进入 Remote SSH `HOOK_FILES` |
 | `hooks/opencode-family-entry-ownership.js` | OpenCode-family plugin entry 的 string/tuple 解析、跨平台路径等价、所有权分类与重复/options 冲突规划（纯逻辑、可注入 fs） |
-| `hooks/opencode-family-install.js` / `hooks/opencode-family-jsonc.js` | 家族注册器：`managedMaterialization:true` 走托管 generation 事务 + 共享 entry planner；`false` 保持 legacy broad-basename register/unregister |
+| `hooks/opencode-family-install.js` / `hooks/opencode-family-jsonc.js` | 家族注册器：`managedMaterialization:true` 走托管 generation 事务 + 共享 entry planner；`false` 保持 legacy broad-basename register/unregister。MiMo 桌面端（`verifyPluginOwner`）遇到路径和当前安装不同的同名条目，还要核对归属：目录里 `package.json` 的 name 是 `clawd-mimocode-plugin`，或者目录已不存在且上一级是 `hooks`；其余同名条目视为第三方、原样保留，体检使用同一条规则 |
 | `src/doctor-detectors/opencode-managed-inspector.js` | managed OpenCode Doctor inspector（ownership/manifest/生成结构、Fix policy、masked supplementary warning）；接受注入 fs |
 | `hooks/workbuddy-hook.js` | WorkBuddy state + Notification command hook；无 session_id 时返回合法 stdout 后丢弃事件 |
 | `hooks/grok-hook.js` / `hooks/grok-install.js` | Grok Build state + Notification command hook；写入 `<GROK_HOME 或 ~/.grok>/hooks/clawd-on-desk.json`；`env` marker `CLAWD_GROK_HOOK=v1` 所有权；无 session id 时丢弃；不注册 `/permission` |

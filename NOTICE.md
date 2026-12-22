@@ -7,7 +7,7 @@ This project includes third-party materials.
 The Work outfit patterns in `themes/clawd/theme.json` are adapted from
 [rexxless’s Clawd Work generator](https://github.com/rexxless/clawd-work-theme/blob/539afbf89d577567df6947acc6a79deac0204e0e/tools/generate-clawd-work-theme.js).
 See the [original artwork terms](https://github.com/rexxless/clawd-work-theme/blob/539afbf89d577567df6947acc6a79deac0204e0e/LICENSE)
-and [Clawd artwork notice](assets/LICENSE).
+and [Clawd artwork notice](https://github.com/rullerzhou-afk/clawd-on-desk/blob/main/assets/LICENSE).
 
 ## Fluent Emoji palette and paintbrush
 

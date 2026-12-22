@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "catalogVersion": 13,
+  "catalogVersion": 14,
   "themes": [
     {
       "id": "hash-sage",
@@ -8,10 +8,6 @@
       "name": {
         "en": "Hash Sage",
         "zh": "哈希仙人"
-      },
-      "description": {
-        "en": "A cloud-riding pixel sage.",
-        "zh": "乘云而行的像素仙人。"
       },
       "minAppVersion": "1.0.0",
       "archive": {
@@ -43,10 +39,6 @@
       "name": {
         "en": "Whale-chan",
         "zh": "鲸鱼娘"
-      },
-      "description": {
-        "en": "A blue-haired desktop companion with a whale tail.",
-        "zh": "摇着鲸尾的蓝发桌面伙伴。"
       },
       "minAppVersion": "1.2.0",
       "archive": {

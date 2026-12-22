@@ -44,6 +44,12 @@ const { validateOpenClawEntry } = require("./openclaw-entry-validator");
 const { inspectGrokHookFile } = require("../../hooks/grok-install");
 const { hasIncludeDirective } = require("../../hooks/openclaw-install");
 const { inspectDshTargetsSync } = require("../../hooks/dsh-install");
+const {
+  resolveMimocodeConfigTargets,
+  readMimocodeDesktopConfig,
+  resolvePluginDir: resolveMimocodePluginDir,
+} = require("../../hooks/mimocode-install");
+const { isManagedEntry } = require("../../hooks/opencode-family-jsonc");
 const minimaxInstall = require("../../hooks/minimax-install");
 
 const REPAIRABLE_AGENT_STATUSES = new Set([
@@ -1591,7 +1597,9 @@ function checkMergedJsoncConfig(descriptor, options) {
     if (!fileExists(options.fs, candidate)) continue;
     let tree;
     try {
-      tree = readJsonc(options.fs, candidate);
+      tree = descriptor.mimocodeDesktop
+        ? readMimocodeDesktopConfig(candidate, options.fs)
+        : readJsonc(options.fs, candidate);
     } catch (err) {
       return makeDetail(descriptor, "config-corrupt", {
         level: "warning",
@@ -2515,6 +2523,17 @@ function findOpencodePluginEntry(pluginEntries, marker) {
   return null;
 }
 
+function findMimocodeDesktopPluginEntry(pluginEntries, marker, options) {
+  if (!Array.isArray(pluginEntries)) return null;
+  const cfg = { pluginDirName: marker, verifyPluginOwner: true };
+  const pluginDir = resolveMimocodePluginDir();
+  const fsImpl = options.fs || fs;
+  for (const entry of pluginEntries) {
+    if (isManagedEntry(entry, pluginDir, cfg, fsImpl)) return entry;
+  }
+  return null;
+}
+
 function findOpenClawPluginEntry(pluginPaths, marker) {
   if (!Array.isArray(pluginPaths)) return null;
   for (const entry of pluginPaths) {
@@ -2548,7 +2567,10 @@ function describeOpencodeEntryIssue(reason) {
 }
 
 function checkOpencodeSettings(descriptor, settings, options) {
-  const entry = findOpencodePluginEntry(settings && settings.plugin, descriptor.marker);
+  const entries = settings && settings.plugin;
+  const entry = descriptor.mimocodeDesktop
+    ? findMimocodeDesktopPluginEntry(entries, descriptor.marker, options)
+    : findOpencodePluginEntry(entries, descriptor.marker);
   if (!entry) {
     return makeDetail(descriptor, "not-connected", {
       level: "warning",
@@ -3035,24 +3057,31 @@ function checkAgent(descriptor, options) {
   // existing directory; WorkBuddy's legacy target requires a real config file,
   // while Reasonix mirrors its own compatibility loader by preferring an
   // existing current/legacy settings file before a bare home.
+  if (descriptor.agentId === "mimocode" && descriptor.managedHomeDir) {
+    const targets = resolveMimocodeConfigTargets({ ...options, homeDir: options.homeDir || descriptor.managedHomeDir });
+    descriptor = { ...descriptor, ...targets[0], configTargets: targets };
+  }
   const configTargets = Array.isArray(descriptor.configTargets) ? descriptor.configTargets : [];
-  if (descriptor.agentId === "qoder" && configTargets.length) {
-    // Both editions can be installed at once. A healthy international config
-    // must not hide missing/broken hooks in the CN config (or vice versa).
+  if ((descriptor.agentId === "qoder" || descriptor.agentId === "mimocode") && configTargets.length) {
+    // Both editions can be installed at once. A healthy profile must not
+    // hide a missing/broken registration in the other one.
     const checks = configTargets
       .filter((target) => dirExists(options.fs, target.parentDir))
       .map((target) => checkFileMode({ ...descriptor, ...target }, options));
     if (checks.length) {
-      const detail = checks.find((check) => check.status !== "ok") || checks[0];
-      const fixable = checks.map((check) => withAgentFixAction(check, descriptor))
+      // MiMo preflights all profiles. A parse failure blocks the entire repair.
+      const blocked = descriptor.agentId === "mimocode" && checks.find(check => check.status === "config-corrupt");
+      const detail = blocked || checks.find((check) => check.status !== "ok") || checks[0];
+      const fixable = !blocked && checks.map((check) => withAgentFixAction(check, descriptor))
         .find((check) => check.fixAction);
-      return {
+      const combined = {
         ...detail,
         detail: checks.map((check) => check.detail).join("; "),
         configTargets: checks.map(({ configPath, status }) => ({ configPath, status })),
         commandCount: checks.reduce((count, check) => count + (check.commandCount || 0), 0),
         ...(fixable ? { fixAction: fixable.fixAction } : {}),
       };
+      return withAgentBubbleNote(combined, prefs, descriptor.agentId);
     }
   }
   const activeTarget = descriptor.preferExistingConfigFile
