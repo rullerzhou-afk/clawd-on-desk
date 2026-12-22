@@ -18,8 +18,8 @@ const WAIT_MS = 580000;
 // call was already answered.
 const TRANSCRIPT_READ_ATTEMPTS = 3;
 const TRANSCRIPT_RETRY_MS = 20;
-// A CLI card stays up for this many polls (one per second) while the
-// transcript is caught mid-append every time.
+// A CLI card is withdrawn on this many polls in a row (one per second) that
+// all catch the transcript mid-append.
 const MAX_MID_WRITE_POLLS = 5;
 
 function nativeOrigin(value) {

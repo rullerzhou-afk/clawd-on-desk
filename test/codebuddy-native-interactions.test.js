@@ -231,8 +231,9 @@ test("a CLI with writerOccupied=false still reaches Clawd and confirms native de
 });
 
 for (const [name, damage, expected] of [
-  ["mid-append for a few polls keeps the card", { polls: 3 }, { delivered: true }],
-  ["mid-append on every poll withdraws the card", { polls: Infinity }, { delivered: false, results: [] }],
+  ["mid-append for a few polls keeps the card", { midWrite: poll => poll <= 4 }, { delivered: true }],
+  ["mid-append polls separated by a good read keep the card", { midWrite: poll => poll !== 3 && poll <= 6 }, { delivered: true }],
+  ["mid-append on every poll withdraws the card", { midWrite: () => true }, { delivered: false, results: [] }],
   ["mid-append after the choice reports unknown", { afterChoice: undefined }, { delivered: false, results: ["unknown"] }],
   ["an answer given elsewhere after the choice is reported as such", { afterChoice: null }, { delivered: false, results: ["resolved-elsewhere"] }],
 ]) {
@@ -257,12 +258,12 @@ for (const [name, damage, expected] of [
         decision: { behavior: "allow", answers: { "Language?": "中文" } } }) };
     };
     const readInteraction = () => {
-      if (waiting && ++polls <= (damage.polls || 0)) return undefined;
+      if (waiting && damage.midWrite?.(++polls)) return undefined;
       return chosen && "afterChoice" in damage ? damage.afterChoice : interaction;
     };
     assert.equal(await bridgeNativeInteraction(payload, {}, { port: 4445, pollMs: 5, readInteraction, requestFn,
       proxyUrl: "http://127.0.0.1:4444/internal/hooks/services/invoke" }), expected.delivered);
-    assert.equal(aborted, damage.polls === Infinity);
+    assert.equal(aborted, expected.results?.length === 0);
     assert.deepEqual(results, expected.results || ["accepted"]);
   });
 }
