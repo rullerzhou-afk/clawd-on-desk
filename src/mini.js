@@ -894,12 +894,19 @@ function handleDisplayChange() {
   // (已含 X offset),不读物理 ctx.win.getBounds()
   const start = ctx.getPetWindowBounds();
   const snapY = miniSnap ? miniSnap.y : start.y;
-  const wa = ctx.getNearestWorkArea(currentMiniX + size.width / 2, snapY + size.height / 2);
+  // Keep the attached display while it still exists: searching by window center
+  // can tie with a neighbor for tiny pets sitting exactly on a seam.
+  const attachedWorkArea = getAttachedMiniWorkArea();
+  const wa = attachedWorkArea
+    || ctx.getNearestWorkArea(currentMiniX + size.width / 2, snapY + size.height / 2);
   lastMiniWorkArea = wa;
   currentMiniX = calcMiniX(wa, size);
   // mini 的 y 必须在工作区内(逻辑坐标),加回两端 clamp
   const clampedY = clampY(snapY, wa, size.height);
   miniSnap = { y: clampedY, width: size.width, height: size.height };
+  // The seam must be current before syncHitWin(), which clips the hit rect
+  // against getContainedSeam().
+  refreshContainedBoundary(wa, clampedY + size.height / 2);
   ctx.applyPetWindowBounds({ x: currentMiniX, y: clampedY, width: size.width, height: size.height }, { workArea: wa });
   // §4.5 point 5 / §12.9: this write can be an offset-only change (physical
   // rect unchanged, only the logical/offset split shifted), which produces
@@ -907,7 +914,6 @@ function handleDisplayChange() {
   // async reconcile that may never fire (I6: "offset change is also a
   // window move").
   ctx.syncHitWin();
-  refreshContainedBoundary(wa, clampedY + size.height / 2);
   syncContainedClip();
   syncSessionHudVisibility();
 }
@@ -923,10 +929,11 @@ function handleResize(sizeKey) {
   currentMiniX = calcMiniX(wa, size);
   const clampedY = clampY(curY, wa, size.height);
   miniSnap = { y: clampedY, width: size.width, height: size.height };
+  // See handleDisplayChange(): compute the seam before syncHitWin() clips against it.
+  refreshContainedBoundary(wa, clampedY + size.height / 2);
   ctx.applyPetWindowBounds({ x: currentMiniX, y: clampedY, width: size.width, height: size.height }, { workArea: wa });
   // See handleDisplayChange() above — same offset-only-write hit sync gap.
   ctx.syncHitWin();
-  refreshContainedBoundary(wa, clampedY + size.height / 2);
   syncContainedClip();
   syncSessionHudVisibility();
   return true;

@@ -206,7 +206,6 @@ function createRuntime(overrides = {}) {
     flushRuntimeStateToPrefs: () => calls.push(["flushRuntimeStateToPrefs"]),
     handleMiniDisplayChange: () => calls.push(["handleMiniDisplayChange"]),
     notifyMiniTopologyChangedDuringTransition: overrides.notifyMiniTopologyChangedDuringTransition,
-    exitMiniMode: () => calls.push(["exitMiniMode"]),
     crashReloadLimit: overrides.crashReloadLimit,
     crashReloadWindowMs: overrides.crashReloadWindowMs,
     crashReloadLog: overrides.crashReloadLog,
@@ -4391,15 +4390,15 @@ describe("pet-window-runtime", () => {
   it("routes mini-mode display changes to mini handlers without writing pet bounds", () => {
     const harness = createRuntime({ miniMode: true });
 
-    harness.runtime.handleDisplayMetricsChanged();
-    harness.runtime.handleDisplayRemoved();
+    assert.equal(harness.runtime.handleDisplayMetricsChanged(), false);
+    assert.equal(harness.runtime.handleDisplayRemoved(), false);
 
     assert.deepStrictEqual(harness.renderWin.calls, []);
     assert.deepStrictEqual(harness.calls, [
       ["reapplyMacVisibility"],
       ["handleMiniDisplayChange"],
       ["reapplyMacVisibility"],
-      ["exitMiniMode"],
+      ["handleMiniDisplayChange"],
     ]);
   });
 

@@ -233,7 +233,6 @@ function createPetWindowRuntime(options = {}) {
   // idle / mouse-over resets) from each recovery entry instead of every
   // caller clearing main-side state on its own.
   const onStrandedDragLockReleased = options.onStrandedDragLockReleased || null;
-  const exitMiniMode = options.exitMiniMode || noop;
   const shouldReloadAfterRenderProcessGone = createRenderProcessGoneReloadGuard(options);
 
   function canRecoverPetAnimation() {
@@ -3001,7 +3000,9 @@ function createPetWindowRuntime(options = {}) {
       return false;
     }
     if (getMiniMode()) {
-      exitMiniMode();
+      // Stay in mini mode on display removal and re-snap to a remaining
+      // display's edge, same as added / metrics-changed (#1517).
+      handleMiniDisplayChange();
       return false;
     }
     const placed = rematerializePetAfterTopologyChange(display);
