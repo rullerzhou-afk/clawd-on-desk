@@ -121,8 +121,9 @@ jobs:
             test/win-hit-window-activation.test.js \
             test/topmost-runtime.test.js
       - name: Run TraeCode integration tests
+        # --no-sparkplug: see test/run-tests.js
         run: |
-          node --test \
+          node --no-sparkplug --test \
             test/traecode-hook.test.js \
             test/traecode-install.test.js \
             test/registry.test.js \
@@ -134,8 +135,9 @@ jobs:
             test/settings-renderer-browser-env.test.js \
             test/hook-adapter-offline-contract.test.js
       - name: Run MiniMax Code integration tests
+        # --no-sparkplug: see test/run-tests.js
         run: |
-          node --test \
+          node --no-sparkplug --test \
             test/minimax-hook.test.js \
             test/minimax-install.test.js \
             test/registry.test.js \
