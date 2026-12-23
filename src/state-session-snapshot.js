@@ -371,12 +371,44 @@ function sessionUpdatedAtComparator(a, b) {
   return String(a.id).localeCompare(String(b.id));
 }
 
-function sessionDashboardComparator(a, b) {
-  const orderTime = entry => entry.agentId === "codebuddy"
-    && Number.isFinite(entry.firstSeenAt) && entry.firstSeenAt > 0
-    ? entry.firstSeenAt : sessionUpdatedAt(entry);
-  const byTime = orderTime(b) - orderTime(a);
-  return byTime || String(a.id).localeCompare(String(b.id));
+// CodeBuddy sessions sort as one group by its latest activity so active work
+// does not sink below other sessions. Within the group, first-seen order is
+// fixed so parallel tasks alternating reports do not swap rows.
+function codebuddyFirstSeenAt(entry) {
+  return Number.isFinite(entry.firstSeenAt) && entry.firstSeenAt > 0
+    ? entry.firstSeenAt
+    : sessionUpdatedAt(entry);
+}
+
+function codebuddyDashboardUpdatedAt(entries) {
+  let latest = -Infinity;
+  for (const entry of entries) {
+    if (entry.agentId === "codebuddy") latest = Math.max(latest, sessionUpdatedAt(entry));
+  }
+  return latest;
+}
+
+function createSessionDashboardComparator(codebuddyUpdatedAt) {
+  return (a, b) => {
+    const aCodeBuddy = a.agentId === "codebuddy";
+    const bCodeBuddy = b.agentId === "codebuddy";
+    if (aCodeBuddy && bCodeBuddy) {
+      const byFirstSeen = codebuddyFirstSeenAt(b) - codebuddyFirstSeenAt(a);
+      return byFirstSeen || String(a.id).localeCompare(String(b.id));
+    }
+    if (aCodeBuddy !== bCodeBuddy) {
+      // Group members are ordered by firstSeenAt, not id, so falling through to
+      // id order against an outsider could make the comparator cyclic.
+      const otherUpdatedAt = sessionUpdatedAt(aCodeBuddy ? b : a);
+      const groupFirst = codebuddyUpdatedAt >= otherUpdatedAt;
+      return aCodeBuddy === groupFirst ? -1 : 1;
+    }
+    return sessionUpdatedAtComparator(a, b);
+  };
+}
+
+function sortForDashboard(entries) {
+  return entries.slice().sort(createSessionDashboardComparator(codebuddyDashboardUpdatedAt(entries)));
 }
 
 // Desktop apps can reopen a previous conversation on launch and report only a
@@ -726,7 +758,7 @@ function buildSessionSnapshot(sessions, options = {}) {
   }
 
   const activityEntries = entries.slice().sort(sessionUpdatedAtComparator);
-  const dashboardEntries = entries.slice().sort(sessionDashboardComparator);
+  const dashboardEntries = sortForDashboard(entries);
   const menuEntries = entries.slice().sort((a, b) => sessionMenuComparator(a, b, options.statePriority));
   const orderedIds = dashboardEntries.map((entry) => entry.id);
   const menuOrderedIds = menuEntries.map((entry) => entry.id);
@@ -734,28 +766,38 @@ function buildSessionSnapshot(sessions, options = {}) {
     !entry.headless && entry.state !== "sleeping" && !entry.hiddenFromHud && !entry.hudHiddenByPreference
   );
   // The summary's "last session" still follows live activity even though
-  // CodeBuddy list positions stay fixed while those tasks alternate tools.
+  // CodeBuddy rows move only as one group and keep their first-seen order
+  // within it while those tasks alternate tools.
   const lastHudSession = activityEntries.find(entry =>
     !entry.headless && entry.state !== "sleeping" && !entry.hiddenFromHud && !entry.hudHiddenByPreference
   ) || null;
 
   const groupMap = new Map();
-  for (const entry of dashboardEntries) {
+  // Activity order puts remote hosts by their own latest activity; local is pulled first below.
+  for (const entry of activityEntries) {
     const host = entry.host || "";
     if (!groupMap.has(host)) {
       const displayHost = entry.sourceDisplayLabel || host;
-      groupMap.set(host, { ids: [], displayHost });
+      groupMap.set(host, { entries: [], displayHost });
     }
-    groupMap.get(host).ids.push(entry.id);
+    groupMap.get(host).entries.push(entry);
   }
   const groups = [];
   if (groupMap.has("")) {
     const g = groupMap.get("");
-    groups.push({ host: "", ids: g.ids, displayHost: "" });
+    groups.push({
+      host: "",
+      ids: sortForDashboard(g.entries).map((entry) => entry.id),
+      displayHost: "",
+    });
   }
   for (const [host, g] of groupMap) {
     if (!host) continue;
-    groups.push({ host, ids: g.ids, displayHost: g.displayHost });
+    groups.push({
+      host,
+      ids: sortForDashboard(g.entries).map((entry) => entry.id),
+      displayHost: g.displayHost,
+    });
   }
 
   const lastSession = activityEntries[0] || null;
@@ -824,8 +866,15 @@ function getActiveSessionAliasKeys(sessions) {
 }
 
 function sessionSnapshotSignature(snapshot) {
+  // HUD picks expanded rows by recent activity, while CodeBuddy's orderedIds
+  // keeps a fixed first-seen order inside its group.
+  const activityOrderedIds = (snapshot.sessions || [])
+    .slice()
+    .sort(sessionUpdatedAtComparator)
+    .map((entry) => entry.id);
   return JSON.stringify({
     orderedIds: snapshot.orderedIds,
+    activityOrderedIds,
     menuOrderedIds: snapshot.menuOrderedIds,
     hudTotalNonIdle: snapshot.hudTotalNonIdle,
     hudLastSessionId: snapshot.hudLastSessionId,

@@ -724,14 +724,14 @@ describe("state-session-snapshot builder", () => {
     assert.match(sessionSnapshotSignature(snapshot), /g-orphan/);
   });
 
-  it("uses CodeBuddy first-seen times for list order while summary selection follows activity", () => {
+  it("PR #1454 follow-up: orders CodeBuddy rows by firstSeenAt within a group ranked by its latest activity", () => {
     const sessions = new Map([
       ["cb-ide", session("working", { agentId: "codebuddy", host: "CVM", firstSeenAt: 1000, updatedAt: 9000 })],
       ["cb-cli", session("idle", { agentId: "codebuddy", host: "CVM", firstSeenAt: 2000, updatedAt: 3000 })],
       ["other", session("working", { agentId: "claude-code", updatedAt: 4000 })],
     ]);
     const before = buildSessionSnapshot(sessions);
-    assert.deepEqual(before.orderedIds, ["other", "cb-cli", "cb-ide"]);
+    assert.deepEqual(before.orderedIds, ["cb-cli", "cb-ide", "other"]);
     assert.deepEqual(before.groups.find(g => g.host === "CVM").ids, ["cb-cli", "cb-ide"]);
     assert.equal(before.lastSessionId, "cb-ide");
     assert.equal(before.hudLastSessionId, "cb-ide");
@@ -740,8 +740,133 @@ describe("state-session-snapshot builder", () => {
     assert.deepEqual(after.orderedIds, before.orderedIds);
     assert.equal(after.lastSessionId, "cb-cli");
     assert.equal(after.hudLastSessionId, "cb-cli");
-    sessions.get("other").updatedAt = 1500;
-    assert.deepEqual(buildSessionSnapshot(sessions).orderedIds, ["cb-cli", "other", "cb-ide"], "other agents retain activity ordering");
+    sessions.get("other").updatedAt = 15000;
+    assert.deepEqual(buildSessionSnapshot(sessions).orderedIds, ["other", "cb-cli", "cb-ide"], "a newer agent moves ahead of the whole group");
+    sessions.get("other").updatedAt = 3000;
+    assert.deepEqual(buildSessionSnapshot(sessions).orderedIds, ["cb-cli", "cb-ide", "other"], "other agents retain activity ordering");
+  });
+
+  it("PR #1454 follow-up: keeps an active early CodeBuddy row above newer idle sessions", () => {
+    const sessions = new Map([
+      ["cb-old", session("working", { agentId: "codebuddy", firstSeenAt: 100, updatedAt: 6000 })],
+      ...Array.from({ length: 5 }, (_, index) => [
+        `claude-${index}`,
+        session("idle", { updatedAt: 5000 - index }),
+      ]),
+    ]);
+    const snapshot = buildSessionSnapshot(sessions);
+    assert.equal(snapshot.orderedIds[0], "cb-old");
+    assert.deepEqual(snapshot.orderedIds.slice(1), ["claude-0", "claude-1", "claude-2", "claude-3", "claude-4"]);
+  });
+
+  it("PR #1454 follow-up: keeps tied CodeBuddy entries adjacent regardless of input order", () => {
+    const entries = [
+      ["a", session("working", { agentId: "codebuddy", firstSeenAt: 1000, updatedAt: 5000 })],
+      ["z", session("working", { agentId: "codebuddy", firstSeenAt: 2000, updatedAt: 5000 })],
+      ["m", session("working", { agentId: "claude-code", updatedAt: 5000 })],
+    ];
+    for (const order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
+      const sessions = new Map(order.map((index) => entries[index]));
+      const snapshot = buildSessionSnapshot(sessions);
+      assert.deepEqual(snapshot.orderedIds, ["z", "a", "m"]);
+    }
+  });
+
+  it("PR #1454 follow-up: falls back to updatedAt when CodeBuddy firstSeenAt is missing or invalid", () => {
+    const sessions = new Map([
+      ["cb-missing", session("working", { agentId: "codebuddy", updatedAt: 5000 })],
+      ["cb-zero", session("working", { agentId: "codebuddy", firstSeenAt: 0, updatedAt: 4000 })],
+      ["cb-nan", session("working", { agentId: "codebuddy", firstSeenAt: NaN, updatedAt: 3000 })],
+      ["cb-seen", session("working", { agentId: "codebuddy", firstSeenAt: 1000, updatedAt: 2000 })],
+    ]);
+    assert.deepEqual(
+      buildSessionSnapshot(sessions).orderedIds,
+      ["cb-missing", "cb-zero", "cb-nan", "cb-seen"]
+    );
+  });
+
+  it("PR #1454 follow-up: changes the snapshot signature when only activity order changes", () => {
+    const sessions = new Map([
+      ["X", session("working", { agentId: "codex", updatedAt: 100 })],
+      ["C", session("idle", { agentId: "codebuddy", firstSeenAt: 200, updatedAt: 400 })],
+      ["B", session("idle", { agentId: "codebuddy", firstSeenAt: 225, updatedAt: 450 })],
+      ["A", session("idle", { agentId: "codebuddy", firstSeenAt: 250, updatedAt: 900 })],
+    ]);
+    const before = buildSessionSnapshot(sessions, { statePriority: STATE_PRIORITY });
+    assert.deepStrictEqual(before.orderedIds, ["A", "B", "C", "X"]);
+    assert.deepStrictEqual(before.menuOrderedIds, ["X", "A", "B", "C"]);
+    const beforeSignature = sessionSnapshotSignature(before);
+    sessions.get("X").updatedAt = 600;
+    const after = buildSessionSnapshot(sessions, { statePriority: STATE_PRIORITY });
+    assert.deepStrictEqual(after.orderedIds, before.orderedIds);
+    assert.deepStrictEqual(after.menuOrderedIds, before.menuOrderedIds);
+    assert.notStrictEqual(sessionSnapshotSignature(after), beforeSignature);
+  });
+
+  it("PR #1454 follow-up: keeps remote dashboard groups and their CodeBuddy ranking scoped to each host", () => {
+    const sessions = new Map([
+      ["local-claude", session("working", { agentId: "claude-code", updatedAt: 500 })],
+      ["remote-a-claude", session("working", { agentId: "claude-code", host: "A", updatedAt: 50 })],
+      ["remote-a-cb", session("working", { agentId: "codebuddy", host: "A", firstSeenAt: 10, updatedAt: 10 })],
+      ["remote-b-claude", session("working", { agentId: "claude-code", host: "B", updatedAt: 80 })],
+    ]);
+    const before = buildSessionSnapshot(sessions);
+    assert.deepStrictEqual(before.groups.map((group) => group.host), ["", "B", "A"]);
+    assert.deepStrictEqual(before.groups.find((group) => group.host === "A").ids,
+      ["remote-a-claude", "remote-a-cb"]);
+
+    sessions.set("local-cb", session("working", { agentId: "codebuddy", firstSeenAt: 1, updatedAt: 600 }));
+    const afterLocalCb = buildSessionSnapshot(sessions);
+    assert.deepStrictEqual(afterLocalCb.groups.map((group) => group.host), ["", "B", "A"]);
+    assert.deepStrictEqual(afterLocalCb.groups.find((group) => group.host === "A").ids,
+      ["remote-a-claude", "remote-a-cb"]);
+    assert.deepStrictEqual(afterLocalCb.groups.find((group) => group.host === "").ids,
+      ["local-cb", "local-claude"]);
+
+    sessions.get("remote-a-cb").updatedAt = 100;
+    const afterActiveA = buildSessionSnapshot(sessions);
+    assert.deepStrictEqual(afterActiveA.groups.map((group) => group.host), ["", "A", "B"]);
+    assert.deepStrictEqual(afterActiveA.groups.find((group) => group.host === "A").ids,
+      ["remote-a-cb", "remote-a-claude"]);
+  });
+
+  it("PR #1454 follow-up: keeps local CodeBuddy group order fixed by firstSeenAt", () => {
+    const sessions = new Map([
+      ["cb-old", session("working", { agentId: "codebuddy", firstSeenAt: 100, updatedAt: 900 })],
+      ["cb-new", session("working", { agentId: "codebuddy", firstSeenAt: 200, updatedAt: 300 })],
+      ["claude", session("working", { agentId: "claude-code", updatedAt: 500 })],
+    ]);
+    const localIds = () => buildSessionSnapshot(sessions)
+      .groups.find((group) => group.host === "").ids;
+    const first = localIds();
+    assert.deepStrictEqual(first, ["cb-new", "cb-old", "claude"]);
+    assert.strictEqual(Math.abs(first.indexOf("cb-new") - first.indexOf("cb-old")), 1);
+
+    sessions.get("cb-old").updatedAt = 300;
+    sessions.get("cb-new").updatedAt = 900;
+    const swapped = localIds();
+    assert.deepStrictEqual(swapped, first);
+    assert.strictEqual(Math.abs(swapped.indexOf("cb-new") - swapped.indexOf("cb-old")), 1);
+  });
+
+  it("PR #1454 follow-up: includes focusUnavailableReason in the snapshot signature", () => {
+    const make = (reason) => buildSessionSnapshot(new Map([
+      ["remote:cb", session("working", {
+        agentId: "codebuddy",
+        rawSessionId: "remote-conversation",
+        codebuddyClient: "CodeBuddyIDE",
+        host: "CVM",
+        profileId: "remote-profile",
+        sourcePid: null,
+      })],
+    ]), {
+      focusHostPlatform: "darwin",
+      getSessionFocusAvailability: () => ({ canFocus: false, reason }),
+    });
+    assert.notStrictEqual(
+      sessionSnapshotSignature(make("local-frontend-codebuddy-not-found")),
+      sessionSnapshotSignature(make("local-frontend-query-failed"))
+    );
   });
 
   it("builds ordered dashboard/menu groups and HUD summary with injected deps", () => {
