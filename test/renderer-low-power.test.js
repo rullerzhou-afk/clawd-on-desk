@@ -6177,9 +6177,9 @@ describe("renderer pet accessory wardrobe", () => {
       return { ...h, slot, root, frame, elements, anchor };
     }
 
-    it("shares the macOS follow frames without adding a timer or a second frame request", () => {
-      for (const hz of [24, 50, 60, 120, 144]) {
-        const h = followingSmoke();
+    it("shares the follow frames on every platform without adding a timer or a second frame request", () => {
+      for (const [isMac, hz] of [true, false].flatMap((mac) => [24, 50, 60, 120, 144].map((rate) => [mac, rate]))) {
+        const h = followingSmoke({ isMac });
         for (let i = 0; i < hz; i++) {
           h.frame(1000 / hz);
           assert.strictEqual(h.activeTimers().filter(t => t.raf || t.interval).length, 1);
@@ -6481,9 +6481,9 @@ describe("renderer pet accessory wardrobe", () => {
       assert.strictEqual(h.activeTimers().filter(t => t.interval || t.raf).length, 0);
     });
 
-    it("keeps one timer for slow themes, other platforms and a missing follow target", () => {
-      for (const options of [{ rate: 8 }, { isMac: false }]) {
-        const h = followingSmoke(options);
+    it("keeps one timer for slow themes and a missing follow target", () => {
+      for (const isMac of [true, false]) {
+        const h = followingSmoke({ rate: 8, isMac });
         h.frame(100);
         assert.deepStrictEqual(h.root.setTimeCalls, []);
         tick(h, 150);
@@ -6704,11 +6704,12 @@ describe("renderer pet accessory wardrobe", () => {
     });
 
     it("clears both slots' follow frames, follow timers and SMIL clocks before unloading", () => {
-      for (const phase of ["frame", "timer"]) {
+      // At 24 Hz the follow frames drive the SMIL clock; at 8 Hz it has its own timer.
+      for (const [phase, rate] of [["frame", 24], ["timer", 24], ["frame", 8], ["timer", 8]]) {
         const config = dualSlotConfig();
         config.rendering = {
           objectChannelFiles: ["first.svg"],
-          discreteSampling: { "first.svg": 24 },
+          discreteSampling: { "first.svg": rate },
         };
         for (const slotName of ["head", "mouth"]) {
           config.accessorySlots[slotName].attachments.files["first.svg"] = {
@@ -6735,7 +6736,8 @@ describe("renderer pet accessory wardrobe", () => {
           assert.ok(phase === "frame" ? slot.raf : slot.followTimer);
           assert.strictEqual(phase === "frame" ? slot.followTimer : slot.raf, null);
         }
-        assert.ok(harness.api.accessorySlots.mouth.smilTimer);
+        assert.strictEqual(typeof harness.api.accessorySlots.mouth.smilTick, "function");
+        assert.strictEqual(harness.api.accessorySlots.mouth.smilTimer != null, rate < 24);
         const queued = slots.flatMap((slot) => [slot.raf, slot.followTimer, slot.smilTimer]).filter(Boolean);
 
         harness.windowListeners.get("beforeunload")();
@@ -6744,6 +6746,7 @@ describe("renderer pet accessory wardrobe", () => {
           assert.strictEqual(slot.raf, null);
           assert.strictEqual(slot.followTimer, null);
           assert.strictEqual(slot.smilTimer, null);
+          assert.strictEqual(slot.smilTick, null);
         }
         assert.ok(queued.every((timer) => timer.cleared));
         assert.strictEqual(drainActiveTimers(harness, (timer) => queued.includes(timer)), 0);

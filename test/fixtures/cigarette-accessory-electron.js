@@ -159,6 +159,9 @@ async function assertProductionRendererBootsMouthObject() {
   });
   try {
     await win.loadFile(PRODUCTION_HTML);
+    // Follow frames drive the smoke, and a window that was never shown gets
+    // none on Linux. The real pet window is always shown.
+    win.showInactive();
     const result = await win.webContents.executeJavaScript(`new Promise((resolve, reject) => {
       const deadline = Date.now() + 5000;
       const check = () => {

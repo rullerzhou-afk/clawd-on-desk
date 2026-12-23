@@ -307,13 +307,14 @@ function stopAccessorySmilClock(slot) {
   slot.smilTimer = null;
 }
 
-// #1461: standalone SMIL updates between follow frames can interrupt
-// JS animation tracking on macOS. Reuse the slot's existing
-// frames when fast enough. Static and slow poses still need their own clock.
+// A standalone SMIL update between follow frames makes the page produce an
+// extra frame, and on macOS it can interrupt JS animation tracking (#1461).
+// Reuse the slot's existing frames when fast enough. Static and slow poses
+// still need their own clock.
 function syncAccessorySmilDriver(slot) {
   if (!slot.smilTick) return;
   const rate = _discreteSampling.get(currentDisplayedSvg);
-  if (window.electronAPI?.isMac === true && slot.followKey && (rate == null || rate >= 2 * ACCESSORY_SMIL_RATE)) {
+  if (slot.followKey && (rate == null || rate >= 2 * ACCESSORY_SMIL_RATE)) {
     if (slot.smilTimer != null) clearInterval(slot.smilTimer);
     slot.smilTimer = null;
   } else if (slot.smilTimer == null) {
