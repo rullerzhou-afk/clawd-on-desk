@@ -82,7 +82,7 @@ Download and smoke-test the draft release assets before publishing the draft.
 If the draft is wrong, fix the issue before publishing; do not publish a known
 bad draft release.
 
-### v1.8.0 Draft Smoke Checklist
+### v1.8.1 Draft Smoke Checklist
 
 Run checks from the draft release installer or package artifact. Record the
 platform, architecture, host version, and result for each check. The applicable
@@ -91,24 +91,44 @@ hardware as **Not tested** in the release notes.
 
 #### 本版必测（Required for this release）
 
-Run the recurring gates and the v1.8.0 behavior matrix on the draft packages.
+Run the recurring gates and the v1.8.1 behavior matrix on the draft packages.
 Use real hosts for checks that exercise host behavior.
 
 **Recurring release gates**
 
-- **All targets** — the packaged app shows `1.8.0` metadata, and About shows `v1.8.0` from `app.getVersion()`.
+- **All targets** — the packaged app shows `1.8.1` metadata, and About shows `v1.8.1` from `app.getVersion()`.
 - **All targets** — packaged resources contain the expected hooks, agents, extensions, themes, `NOTICE.md`, and the official catalog snapshot, with no retired Telegram sidecar or unshipped official-theme payload.
 - **All targets** — native-package/Koffi manifests show exactly one matching native addon, the packaged positive-call smoke passes, and no foreign native payload is present.
-- **All targets** — updater metadata versions and artifact names match `1.8.0` and the generated assets.
+- **All targets** — updater metadata versions and artifact names match `1.8.1` and the generated assets.
 - **Windows x64/arm64** — validate separate architecture-specific NSIS installers and the intended user/machine installation paths.
 - **macOS x64/arm64** — validate signing, quarantine, `codesign`, `spctl`, and notarization/stapler evidence when the signed assets are available. Otherwise record **Not tested**.
 - **Windows/macOS/Linux** — fresh-install and launch the packaged app with a visible pet and no error dialog.
-- **Windows/macOS/Linux** — upgrade a real v1.7.0 installation to v1.8.0 and confirm the app launches and preserves the documented v1.7.0 settings. Both versions use prefs schema 21.
-- **Windows and available macOS architectures after publishing** — use the updater for a real v1.7.0 → v1.8.0 upgrade, including Restart Now and Later/quit/reopen, and record versions and asset hashes. On Windows, use a real desktop session.
+- **Windows/macOS/Linux** — upgrade a real v1.8.0 installation to v1.8.1 and confirm the app launches and keeps the v1.8.0 settings. Both versions use prefs schema 21.
+- **Windows and available macOS architectures after publishing** — use the updater for a real v1.8.0 → v1.8.1 upgrade, including Restart Now and Later/quit/reopen, and record versions and asset hashes. On Windows, use a real desktop session.
 - **Packaged native update flows** — after a download finishes, let the bubble expire or choose Later and verify the tray retains Update Ready. Reopen the install choice from About or a manual check without another release lookup or download. Verify a scheduled check preserves progress or ready status and that a superseded bubble leaves newer UI visible. Cover Windows NSIS, available macOS architectures, and Linux AppImage separately.
 - **Packaged native update download progress** — during a real A→B updater download, confirm the bubble first shows preparing, then the percentage advances with a progress bar and the tray menu and Settings → About show the same percentage each time they are reopened. On Windows, record how long the menu stays at 100% before Update Ready. On Linux, check the tray does not flicker noticeably while the menu is rebuilt.
 - **Windows/macOS/Linux** — uninstall the draft and verify removal of Clawd-owned integrations while preserving third-party hooks and other agent settings.
 - **All supported permission hosts** — verify manual native Allow/Deny fallback after DND, disabled bubbles, disconnect, shutdown, or no-decision paths, and confirm timeouts and remote failures produce no automated decision.
+
+**v1.8.1 new behavior matrix**
+
+v1.8.1 only changes how themes from outside Clawd are cleaned and loaded. Use an isolated profile, and point test themes only at this computer.
+
+1. **macOS/Windows imported themes** — import and select a theme whose SVG contains a script, one whose SVG file has an upper-case extension, and one that refers to a local test server. Open the animation settings for each. No script runs, the server receives no request, and the rest of the drawing still shows.
+2. **Windows network share** — select a theme that refers to a file on this computer's own share (`\\localhost\...`). No connection to the share is opened.
+3. **macOS/Windows upgrade with a theme from outside Clawd in use** — select it in v1.8.0, then upgrade. Its cached SVGs are written again on the first start and the pet looks the same.
+4. **macOS/Windows existing themes** — a downloaded official theme, an imported Codex Pet and the built-in themes look and move as before.
+
+#### 老功能抽测（Regression sampling）
+
+Sample a few historical items on each release and record items not run as **Not tested**.
+The v1.8.0, v1.7.0, v1.6.0, v1.5.0, v1.4.0 and v1.3.0 matrices below preserve their release-time
+coverage. Keep the recurring release gates above required for v1.8.1.
+
+##### v1.8.0 historical required matrix
+
+These checks were required for v1.7.0 → v1.8.0 and now serve as regression
+sampling. The numbering and observations below are from the v1.8.0 checklist.
 
 **v1.8.0 new behavior matrix**
 
@@ -156,12 +176,6 @@ Record platform, architecture, host version and result for each item. Use the dr
 29. **Windows/macOS/Linux packaged update progress and retention (#1475)** — from a packaged A build with #1475, update to a newer B release on Windows NSIS, available macOS architectures and Linux AppImage. After choosing Download, confirm the bubble first shows "Preparing Update…" then the integer percentage with a thin progress bar, the tray/pet menus and Settings → About show the same percentage, and 100% becomes Update Ready. Cover differential and full downloads where offered, a cache hit going straight from preparing to ready, a failed download retry, and Linux menu rebuild without noticeable flicker; git-source updates keep their old display and `.deb` only guides APT. Reopen the ready prompt after Later and after the bubble times out and closes, without another lookup or download; record versions and asset hashes.
 30. **macOS/Windows/Linux downgrade and re-upgrade** — on a disposable profile, upgrade to v1.8.0, save the five new preferences (status badge, HUD label style, deep sleep on AC, gravity, outfit) and standalone configuration, downgrade v1.8.0 → v1.7.0, use and write settings, then upgrade v1.7.0 → v1.8.0 again. Verify expected resets, lease recovery, preserved third-party configuration and agent integration settings, and intact Claude hooks and encrypted DeepSeek key.
 31. **Release package contents** — extract each release package and verify it contains `assets/juggling/` (including `clawd-juggling-front.svg`) inside `app.asar` and not in `app.asar.unpacked`, the updated `NOTICE.md`, and the catalog 14 snapshot; start offline without a catalog cache and check its downloadable entries are listed.
-
-#### 老功能抽测（Regression sampling）
-
-Sample a few historical items on each release and record items not run as **Not tested**.
-The v1.7.0, v1.6.0, v1.5.0, v1.4.0 and v1.3.0 matrices below preserve their release-time
-coverage. Keep the recurring release gates above required for v1.8.0.
 
 ##### v1.7.0 historical required matrix
 

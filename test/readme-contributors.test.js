@@ -123,6 +123,7 @@ const VERIFIED_GITHUB_CONTRIBUTORS = [
   "PGTea",
   "wbluke",
   "HugeFanOfElon",
+  "yyanyan1211",
 ];
 
 const MAINTAINERS_SVG = path.join("assets", "readme", "maintainers.svg");
