@@ -112,7 +112,6 @@ test("sanitizeSvg rejects namespace-prefixed SMIL and obfuscated dynamic URLs", 
     '  <s:animate attributeName="href" values="#target;javascript:alert(1)"/>',
     '  <s:animate attributeName="x:href" values="#target;https://bad.example/aliased"/>',
     '  <animate attributeName="fill" values="#fff;url(h\\74tps://bad.example/escaped)"/>',
-    '  <animate attributeName="fill" values="#fff;url(h/**/ttps://bad.example/commented)"/>',
     '  <animate attributeName="fill" values="#fff;url(h\\9 ttps://bad.example/tab)"/>',
     '  <animate attributeName="fill" values="#fff;url(h\\a ttps://bad.example/newline)"/>',
     '  <animate attributeName="fill" values="#fff;url(h\\d ttps://bad.example/carriage-return)"/>',
@@ -267,4 +266,84 @@ test("sanitizeSvg still finds path traversal next to a malformed percent escape"
     const sanitized = sanitizeSvg(`<svg ${XML_NS}><use href="${href}"/><rect style="fill:url(${href})"/></svg>`);
     assert.strictEqual(sanitized, `<svg ${XML_NS}><use/><rect style="fill:url()"/></svg>`, href);
   }
+});
+
+const EXTERNAL_CSS = [
+  String.raw`@im\70ort "http://bad.example/a.css";`,
+  String.raw`a{font-family:"/*"} @im\70ort "http://bad.example/a.css"; b{font-family:"*/"}`,
+  String.raw`svg{background:u\72l(http://bad.example/a)}`,
+  String.raw`svg{background:url("\\\\bad.example\\a")}`,
+  String.raw`svg{background:url("ht\9 tp://bad.example/a")}`,
+  'svg{background:url("ht\\\ntp://bad.example/a")}',
+  'svg{background:url("ht\ttp://bad.example/a")}',
+  'svg{background:url("http://bad.example/a?(b)c")}',
+  "svg{background:url(http://bad.example/a",
+  "svg{background:url(wss://bad.example/a)}",
+  `a{font-family:"url('"} svg{background:url("http://bad.example/a)")} b{font-family:"')"}`,
+  String.raw`svg{background:u\72l("a\"/../../bad.example")}`,
+  'svg{background:src("http://bad.example/a")}',
+  'svg{background:image-set("http://bad.example/a" 1x)}',
+  'svg{--a:"http://bad.example/a";background:-webkit-image-set(var(--a) 1x)}',
+];
+
+test("sanitizeSvg removes every form of external address from CSS", () => {
+  for (const css of EXTERNAL_CSS) {
+    const attribute = css.replaceAll('"', "&quot;");
+    const sanitized = sanitizeSvg([
+      `<svg ${XML_NS}>`,
+      `<style>${css}</style>`,
+      `<rect style="${attribute}" mask="${attribute}"/>`,
+      `<rect><set attributeName="mask" to="${attribute}"/></rect>`,
+      "</svg>",
+    ].join(""));
+    assert.ok(!sanitized.includes("bad.example"), `${css}\n${sanitized}`);
+  }
+});
+
+test("sanitizeSvg keeps CSS that refers only to the theme's own files", () => {
+  const css = [
+    '@namespace "http://www.w3.org/2000/svg";',
+    String.raw`.icon\:on::before{content:"\201C http://not-loaded.example"}`,
+    "@font-face{font-family:x;src:local(x),url('fonts/x.woff2')}",
+    String.raw`.a{fill:url(#grad);mask:url("sub/m\61sk.svg#m")}`,
+    // Inside url() a comment is part of the path, so this is a relative path.
+    ".b{mask:url(h/**/ttp://sub/a.svg#m)}",
+  ].join("");
+  const svg = `<svg ${XML_NS}><style>${css}</style><rect style="filter:url(#f)" fill="url(p.svg#g)"/></svg>`;
+  assert.strictEqual(sanitizeSvg(svg), svg.replaceAll("'", "&apos;").replace(/(<style>)(.*)(<\/style>)/, (_m, open, body, close) => (
+    open + body.replaceAll('"', "&quot;") + close
+  )));
+});
+
+test("sanitizeSvg removes href targets that open another server", () => {
+  const targets = [
+    String.raw`\\bad.example\share\a.png`, String.raw`/\bad.example/a.png`, String.raw`\/bad.example/a.png`,
+    "/&#9;/bad.example/a.png", "ht&#10;tp://bad.example/a.png", "wss://bad.example/a", "%5c%5cbad.example/a.png",
+  ];
+  for (const href of targets) {
+    assert.strictEqual(sanitizeSvg(`<svg ${XML_NS}><image href="${href}"/></svg>`), `<svg ${XML_NS}><image/></svg>`, href);
+  }
+});
+
+test("sanitizeSvg removes XHTML elements under any prefix", () => {
+  const xhtml = "http://www.w3.org/1999/xhtml";
+  assert.strictEqual(
+    sanitizeSvg([
+      `<svg ${XML_NS} xmlns:h="${xhtml}" xmlns:s="http://www.w3.org/2000/svg">`,
+      `<h:img srcset="http://bad.example/a 1x"/><video xmlns="${xhtml}" poster="http://bad.example/a"/>`,
+      `<s:g><s:img xmlns:s="${xhtml}" srcset="http://bad.example/a 1x"/><s:rect/></s:g>`,
+      `<h:p><svg ${XML_NS}><rect/></svg></h:p>`,
+      "</svg>",
+    ].join("")),
+    `<svg ${XML_NS} xmlns:h="${xhtml}" xmlns:s="http://www.w3.org/2000/svg"><s:g><s:rect/></s:g></svg>`
+  );
+});
+
+test("sanitizeSvg stays fast on files written to slow it down", () => {
+  const css = ["url(".repeat(50_000), `url(${" ".repeat(200_000)}`, 'url("'.repeat(50_000)];
+  const bodies = css.map((text) => `<style>${text}</style>`);
+  bodies.push(`${"<g>".repeat(1000)}${"<g/>".repeat(200_000)}${"</g>".repeat(1000)}`);
+  const started = performance.now();
+  for (const body of bodies) sanitizeSvg(`<svg ${XML_NS}>${body}</svg>`);
+  assert.ok(performance.now() - started < 2000);
 });
