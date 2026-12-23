@@ -7,7 +7,7 @@
 | **Clawd 降级：hook 可能重复** | 降回 1.5.0 或更早的版本时，旧版不认识 exec 写法，会再加一份 hook，事件可能重复上报；再升回来会自动合并，因此卸载旧版前最好先升回来。 |
 | **macOS 桌宠置顶与全屏（#1275）** | 修改桌宠置顶需要重启 Clawd 后生效。自动隐藏只识别原生全屏 Space（分屏也算），无法识别播放器自行铺满普通窗口。多屏按活动 Space 判断，可能与桌宠所在屏不同。 |
 | **动态本地端口与已运行的 CLI 会话** | 常规的 23333–23337 范围不可用时，Clawd 会使用已保存的动态端口提示，或由系统分配端口。新启动的原生客户端通过 `~/.clawd/runtime.json` 发现它。Claude / CodeBuddy 的 HTTP hook 写的是固定 URL，端口变化后，已在运行的 CLI 可能需要新开会话或重新加载 hook。已保存的端口提示能减少漂移，但无法杜绝。runtime 文件写入失败会关闭动态监听；请检查 runtime 目录的权限后重启。 |
-| **CodeBuddy 原生交互范围** | 已审阅的本机合约接受 2.188 族从 2.188.1 起、2.189 族，以及仅限 IDE 的 2.185.0、2.190.0 和仅限 CLI 的 2.191.3。macOS CLI/IDE、Windows CLI/IDE 与 Linux CLI 已做真实消费者验证；Windows UserCN 新包实测 hook runtime 2.188.1 已完成指定的冻结源码回归。本次官方 Linux IDE 缺少已审阅的桥接，原生交互与 Linux 会话跳转尚未验收。未知版本、Remote SSH/WSL 原生交互留在 CodeBuddy。原生卡不提供旧 Telegram/飞书决定；送达未确认时为只读卡，不自动重发。见 [CodeBuddy 原生交互](codebuddy-native-interactions.md)。 |
+| **CodeBuddy 原生交互范围** | Clawd 分别核对客户端和 hook 上报版本。版本不支持、本机 IDE 缺少会话桥接（如 Linux IDE 4.12）、Remote SSH 或 WSL 环境下，原生交互留在 CodeBuddy。原生卡不提供旧 Telegram/飞书决定；送达未确认时为只读卡，不自动重发。见[支持范围和实测记录](codebuddy-native-interactions.md#support-and-verification)。 |
 | **CodeBuddy IDE worker 交接中断** | 死进程、损坏或半发布的 worker claim，以及孤立的 ready 确认文件，不会被自动回收后重试同一精确回合；该回合可能继续在 CodeBuddy 原生控件处理。新 generation 或 runtime 使用独立命名空间，Clawd 不会重发送达不确定的决定。 |
 | **CodeBuddy IDE 进程退出与信任** | 若记录的终端/App 来源仍存活，IDE 会话行可能按现有空闲超时保留；native worker 退出仍立即撤销信任并收起原生未决卡，死进程不能消费旧 grant。Windows 实验性 b1a-authoritative 模式要求对应的已接受权威 state 交接，证据缺失或不可用仍留原生；新增交接已做代码合约测试，未新增 Windows GUI 实测。 |
 | **CodeBuddy IDE：原生卡片约在一轮开始 10 分钟后失效** | 承载提问、计划反馈和批准的原生 worker 最长运行 595 秒，IDE 桥接在一轮开始后最多等待 580 秒（约 10 分钟）。超过后，同一轮里的提问、计划和批准要在 CodeBuddy 里处理；下一轮会重新启动 worker，恢复 Clawd 卡片。 |

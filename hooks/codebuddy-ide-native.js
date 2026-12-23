@@ -4,6 +4,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const net = require("net");
+const { isDeepStrictEqual } = require("util");
 const { execFileSync } = require("child_process");
 const { withNativeFile } = require("./codebuddy-native-file");
 const { processAlive, createPidResolver, getPlatformConfig } = require("./shared-process");
@@ -50,7 +51,7 @@ function findIdeEndpoints(metadata, options = {}) {
   const direct = readIdeEndpoint(metadata, options);
   options.trace?.({ stage: "direct", matched: !!direct });
   const endpoints = direct ? [direct] : [];
-  if (direct || !["darwin", "win32"].includes(platform)) return endpoints;
+  if (direct || !["darwin", "win32", "linux"].includes(platform)) return endpoints;
   // New IDEs launch one shared harness from the main app. The native-chat
   // worker, which owns the interaction ledger, is its sibling rather than its
   // parent. Verify the common CodeBuddy main app before consulting the private
@@ -68,7 +69,10 @@ function findIdeEndpoints(metadata, options = {}) {
       { encoding: "utf8", windowsHide: true, timeout: 1500, maxBuffer: 16384 })
       : execFileSync("ps", ["-o", "comm=", "-p", String(pid)],
         { encoding: "utf8", timeout: 500, maxBuffer: 16384 }));
-    const image = readImage(anchor).trim();
+    // Linux ps comm is a short process name, not the installed executable path.
+    const linux = platform === "linux";
+    const linuxImage = pid => fsApi.readlinkSync("/proc/" + pid + "/exe");
+    const image = linux ? linuxImage(anchor) : readImage(anchor).trim();
     options.trace?.({ stage: "anchor", pid: anchor, image });
     // 5.1.0 is named "WorkBuddy Code" on both platforms, but its product.json
     // still says CodeBuddy, and that decides below. WorkBuddy is another product.
@@ -77,12 +81,16 @@ function findIdeEndpoints(metadata, options = {}) {
       if (!/^[A-Za-z]:\\/.test(image) || path.win32.normalize(image) !== image
         || !/^(codebuddy[^\\]*|workbuddy code)\.exe$/i.test(path.win32.basename(image))) return endpoints;
       productFile = path.win32.join(path.win32.dirname(image), "resources", "app", "product.json");
+    } else if (linux) {
+      if (!path.isAbsolute(image) || path.normalize(image) !== image) return endpoints;
+      productFile = path.join(path.dirname(image), "resources/app/product.json");
     } else {
       const match = /^(\/.*\.app)\/Contents\/MacOS\/[^/]+$/.exec(image);
       if (!match || path.normalize(image) !== image) return endpoints;
       productFile = path.join(match[1], "Contents/Resources/app/product.json");
     }
     const product = JSON.parse(fsApi.readFileSync(productFile, "utf8"));
+    if (linux && product.applicationName !== path.basename(image)) return endpoints;
     if (![product.nameShort, product.applicationName, product.urlProtocol]
       .some(value => /codebuddy/i.test(value || ""))) return endpoints;
     // On Windows, 5.1.0 starts agent-harness.exe through a launcher that runs the
@@ -100,12 +108,18 @@ function findIdeEndpoints(metadata, options = {}) {
     for (const filename of candidates) {
       const pid = Number(filename.slice(0, -5));
       if (!alive(pid)) continue;
+      // Both Linux channels run the chat worker as a direct child of the
+      // same executable. A stale registry entry must not hide later workers.
+      if (linux) {
+        try { if (linuxImage(pid) !== image) continue; } catch { continue; }
+      }
       const endpoint = readIdeEndpoint({ pid_chain: [pid] }, options);
       if (!endpoint) continue;
       const candidateChain = options.readChain ? options.readChain(pid)
-        : createPidResolver({ startPid: pid, maxDepth: 12, platformConfig: getPlatformConfig() })().pidChain;
+        : createPidResolver({ startPid: pid, maxDepth: linux ? 2 : 12, platformConfig: getPlatformConfig() })().pidChain;
       options.trace?.({ stage: "candidate", pid, chain: candidateChain });
-      if (Array.isArray(candidateChain) && candidateChain.includes(mainApp)) endpoints.push(endpoint);
+      if (!Array.isArray(candidateChain)) continue;
+      if (linux ? candidateChain[1] === mainApp : candidateChain.includes(mainApp)) endpoints.push(endpoint);
       if (endpoints.length >= 16) break;
     }
   } catch {}
@@ -170,14 +184,50 @@ function connectIdeBridge(endpoint, { connect = net.connect, onUpdate = () => {}
   });
 }
 
-function nativePending(state, interaction, turnId) {
+// Recent 5.2 builds expose an approval UUID, not a tool call ID. Only bind
+// the two when a single live snapshot proves the exact transcript call.
+function splitApproval(state, interaction, turnId) {
+  if (state?.activityState !== "waiting_user_input" || state.hasInflight !== true
+    || state.currentRequestId !== turnId || state.streamingMessageId !== "acp-asst-" + turnId
+    || state.pendingQuestion || !Array.isArray(state.pendingPermissions) || state.pendingPermissions.length !== 1
+    || interaction.toolName === "AskUserQuestion") return null;
+  const permission = state.pendingPermissions[0];
+  if (typeof permission?.requestId !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(permission.requestId)
+    || permission.requestId === interaction.toolUseId || permission.title !== interaction.toolName
+    || Object.keys(permission).some(key => !["requestId", "title", "options"].includes(key))) return null;
+  return permission;
+}
+
+// Read a fresh projection only for a split approval, not for every state
+// event. Do not retain message contents or replace the live subscription.
+async function verifySplitApproval(bridge, subscription, payload, interaction, permission) {
+  const { subscriptionId, snapshot } = await bridge.rpc("conversation/attach", { conversationId: payload.session_id });
+  if (typeof subscriptionId !== "string" || !subscriptionId || subscriptionId === subscription) throw Error("Invalid approval subscription");
+  try {
+    if (snapshot?.conversationId !== payload.session_id || !Array.isArray(snapshot.messages)
+      || !isDeepStrictEqual(splitApproval(snapshot.state, interaction, payload.generation_id), permission)) return false;
+    const current = snapshot.messages.filter(message => message?.id === snapshot.state.streamingMessageId);
+    if (current.length !== 1 || current[0].messageType !== "assistant" || !Array.isArray(current[0].content)) return false;
+    const calls = current[0].content.filter(part => part?.type === "tool-call" && part.tool?.status !== "executed");
+    const tool = calls[0]?.tool;
+    return calls.length === 1 && tool?.status === "pending" && tool.id === interaction.toolUseId
+      && tool.name === interaction.toolName && isDeepStrictEqual(tool.args, interaction.toolInput);
+  } finally {
+    await bridge.rpc("conversation/detach", { subscriptionId });
+  }
+}
+
+function nativePending(state, interaction, turnId, verified = null) {
   if (!state || typeof state.currentRequestId !== "string"
     || state.currentRequestId.replace(/-/g, "") !== turnId) return null;
   if (interaction.toolName === "AskUserQuestion") {
     const question = state.pendingQuestion;
     return question?.requestId === interaction.toolUseId ? question : null;
   }
-  const permission = state.pendingPermissions?.find(item => item.requestId === interaction.toolUseId);
+  const permission = verified
+    ? splitApproval(state, interaction, turnId)
+    : state.pendingPermissions?.find(item => item.requestId === interaction.toolUseId);
+  if (verified && !isDeepStrictEqual(verified, permission)) return null;
   if (!permission || !Array.isArray(permission.options)) return null;
   const ids = permission.options.map(option => option.id);
   // One ordinary approval restores the host's previous mode. Never choose
@@ -200,7 +250,8 @@ function pendingRequestIds(state) {
 }
 
 function sameNativePending(left, right) {
-  return !!left && !!right && left.allow === right.allow && left.deny === right.deny
+  return !!left && !!right && left.requestId === right.requestId && left.allow === right.allow && left.deny === right.deny
+    && isDeepStrictEqual(left.options, right.options)
     && left.approvalLabel === right.approvalLabel
     && JSON.stringify(left.questions) === JSON.stringify(right.questions);
 }
@@ -227,6 +278,8 @@ async function bridgeIdeNative(payload, metadata, { readInteraction, readRecords
   const controllers = new Set();
   const tasks = new Set();
   const submitted = new Set();
+  const offeredCalls = new Set();
+  let messageRevision = 0;
   let acted = false;
   let seenTurn = false;
   let idleSince = null;
@@ -247,7 +300,10 @@ async function bridgeIdeNative(payload, metadata, { readInteraction, readRecords
         if (!updates.active || value?.conversationId !== payload.session_id
           || !validSubscription(value.subscriptionId) || !validState(value.state)) return;
         if (updates.subscription) {
-          if (updates === selectedUpdates && value.subscriptionId === updates.subscription) state = value.state;
+          if (updates === selectedUpdates && value.subscriptionId === updates.subscription) {
+            if (value.ops || value.reset || value.messages || !isDeepStrictEqual(state, value.state)) messageRevision++;
+            state = value.state;
+          }
           return;
         }
         if (!updates.attaching) return;
@@ -311,24 +367,36 @@ async function bridgeIdeNative(payload, metadata, { readInteraction, readRecords
       // answers in CodeBuddy; there is nothing left to read for it.
       const needsRead = (waiting && !waiting.done) || pendingRequestIds(state).some(id => !submitted.has(id));
       const interaction = seenTurn && hasNativePending && needsRead ? readInteraction() : null;
-      const pending = interaction && nativePending(state, interaction, ownerTurn);
+      const split = interaction && payload.version?.startsWith("5.") ? splitApproval(state, interaction, ownerTurn) : null;
+      const pending = interaction && nativePending(state, interaction, ownerTurn, split);
       const signature = JSON.stringify(state);
       if (signature !== previousState) {
         previousState = signature;
         trace?.({ stage: "state", state, tool: interaction?.toolName, callId: interaction?.toolUseId, pending: !!pending });
       }
-      if (waiting && (!pending || waiting.toolUseId !== interaction?.toolUseId || waiting.done)) {
+      if (waiting && (!pending || waiting.toolUseId !== interaction?.toolUseId || waiting.done
+        || waiting.requestId !== pending.requestId)) {
         if (!waiting.done && !waiting.nativeCommitted) {
           waiting.controller.abort();
           // Withdrawn by us, not answered: offer it again if it is still open.
           // Once Clawd has decided, the card reports "unconfirmed" instead. A
           // second offer could approve again what the user took to CodeBuddy.
-          if (!waiting.decided) submitted.delete(waiting.toolUseId);
+          if (!waiting.decided) {
+            submitted.delete(waiting.requestId);
+            offeredCalls.delete(waiting.toolUseId);
+          }
         }
         waiting = null;
       }
-      if (pending && !submitted.has(interaction.toolUseId) && !waiting) {
-        submitted.add(interaction.toolUseId);
+      if (pending && !submitted.has(pending.requestId) && !waiting) {
+        submitted.add(pending.requestId);
+        if (offeredCalls.has(interaction.toolUseId)) continue;
+        if (split) {
+          const revision = messageRevision;
+          if (!await verifySplitApproval(bridge, subscription, payload, interaction, split)
+            || revision !== messageRevision || bridge.closed || !sameNativeInteraction(readInteraction(), interaction)) continue;
+        }
+        offeredCalls.add(interaction.toolUseId);
         const controller = new AbortController(); controllers.add(controller);
         const body = { ...metadata, ...identity,
           ...(metadata.orca_pane_key ? { orca_pane_key: metadata.orca_pane_key } : {}),
@@ -336,7 +404,7 @@ async function bridgeIdeNative(payload, metadata, { readInteraction, readRecords
           ...(pending.approvalLabel ? { approval_label: pending.approvalLabel } : {}),
           ...(interaction.plan ? { plan_preview: interaction.plan } : {}) };
         if (Buffer.byteLength(JSON.stringify(body), "utf8") > MAX_BODY_BYTES) break;
-        const active = { controller, toolUseId: interaction.toolUseId,
+        const active = { controller, toolUseId: interaction.toolUseId, requestId: pending.requestId,
           done: false, decided: false, nativeCommitted: false };
         const task = async () => {
           let confirmation;
@@ -352,17 +420,20 @@ async function bridgeIdeNative(payload, metadata, { readInteraction, readRecords
             // Both CodeBuddy's prompt and the transcript can change while Clawd
             // is answering, so compare them with the card again afterwards.
             const unchangedNative = () => {
-              const native = nativePending(state, interaction, ownerTurn);
+              const native = nativePending(state, interaction, ownerTurn, split);
               return sameNativePending(native, pending) && sameNativeInteraction(readInteraction(), interaction)
                 ? native : null;
             };
             if (!decision || !unchangedNative()) return;
+            const revision = messageRevision;
+            if (split && (!await verifySplitApproval(bridge, subscription, payload, interaction, split)
+              || revision !== messageRevision || !unchangedNative())) return;
             if (!await authorizeNativeDecision(port, body, confirmation, requestFn, controller.signal)) return;
             const native = unchangedNative();
-            if (!native || controller.signal.aborted || bridge.closed) return;
+            if (!native || controller.signal.aborted || bridge.closed || (split && revision !== messageRevision)) return;
             active.nativeCommitted = true;
             controllers.delete(controller);
-            const params = { conversationId: payload.session_id, requestId: interaction.toolUseId };
+            const params = { conversationId: payload.session_id, requestId: native.requestId };
             if (decision.answers) {
               // The IDE question schema owns its field ids; map in order after
               // checking the exact tool call, rather than guessing from labels.
@@ -399,7 +470,7 @@ async function bridgeIdeNative(payload, metadata, { readInteraction, readRecords
               if (decision.behavior === "allow" && NATIVE_TOOL_APPROVAL_NAMES.has(interaction.toolName)
                 && !bridge.closed && state?.currentRequestId?.replace(/-/g, "") === ownerTurn
                 && ["running", "waiting_user_input"].includes(state.activityState)
-                && !pendingRequestIds(state).includes(interaction.toolUseId)) {
+                && !pendingRequestIds(state).includes(native.requestId)) {
                 accepted = true; break;
               }
               // The IDE's explicit plan rejection ends the turn without a
@@ -409,7 +480,7 @@ async function bridgeIdeNative(payload, metadata, { readInteraction, readRecords
               if (interaction.toolName === "ExitPlanMode" && decision.behavior === "deny"
                 && state?.currentRequestId?.replace(/-/g, "") === ownerTurn
                 && state.hasInflight !== true && ["idle", "completed"].includes(state.activityState)
-                && !state.pendingPermissions?.some(item => item.requestId === interaction.toolUseId)) {
+                && !state.pendingPermissions?.some(item => item.requestId === native.requestId)) {
                 accepted = true; break;
               }
               await new Promise(resolve => setTimeout(resolve, 100));

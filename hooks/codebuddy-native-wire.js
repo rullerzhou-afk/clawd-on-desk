@@ -35,11 +35,19 @@ function sameNativeInteraction(left, right) {
 }
 
 function supportedVersion(version, client) {
-  // Independently reviewed runtimes only authorize their own carrier, not
-  // the other client or adjacent patches.
-  return typeof version === "string" && (/^2\.(188\.[1-9]\d*|189\.(0|[1-9]\d*))$/.test(version)
-    || (client === "CLI" && version === "2.191.3")
-    || (client === "CodeBuddyIDE" && (version === "2.185.0" || version === "2.190.0")));
+  if (typeof version !== "string" || (client !== "CLI" && client !== "CodeBuddyIDE")) return false;
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(version);
+  if (!match) return false;
+  const [major, minor, patch] = match.slice(1).map(Number);
+  if (![major, minor, patch].every(Number.isSafeInteger)) return false;
+
+  // Keep the shared runtime ranges and the IDE-only exceptions. IDE 5.1.0
+  // still sends 2.190.0; from 5.2.0 the hook reports the IDE version instead.
+  if (major === 2 && ((minor === 188 && patch >= 1) || minor === 189)) return true;
+  if (client === "CodeBuddyIDE") {
+    return version === "2.185.0" || version === "2.190.0" || (major === 5 && minor >= 2);
+  }
+  return major === 2 && (minor > 191 || (minor === 191 && patch >= 3));
 }
 
 function prepareNativeRequest(data) {
