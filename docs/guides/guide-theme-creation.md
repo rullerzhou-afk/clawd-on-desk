@@ -121,6 +121,8 @@ Skip the template entirely. Author all animations as SVG with CSS `@keyframes`:
 External themes are treated as untrusted input. SVG files in user themes are sanitized before rendering:
 
 - `<script>`, event handler attributes such as `onclick`, `javascript:` URLs, external resource URLs, absolute paths, and path traversal references are removed
+- Comments, `<!DOCTYPE>` declarations (including the entities they define), and processing instructions such as `<?xml-stylesheet?>` are removed, and an XML declaration that names an encoding other than UTF-8 is replaced. Save SVG files as UTF-8
+- Elements and attributes whose names contain non-ASCII characters are removed. IDs, text, and attribute values may use any characters
 - CSS animation in `<style>` is allowed, but `@import` and unsafe `url(...)` references are stripped
 - `url(#local-id)` fragment references for filters, masks, gradients, and markers are allowed
 

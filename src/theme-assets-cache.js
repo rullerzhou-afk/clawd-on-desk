@@ -31,8 +31,8 @@ function externalAssetsSourceDir(themeDir) {
 // v3: the XML declaration keeps its closing "?" (v2 caches wrote `<?xml ...>`).
 // v4: only a leading XML declaration survives; other processing instructions
 // are removed from cached SVGs.
-// v5: DOCTYPE declarations and non-UTF-8 encodings are removed, and SVG
-// extensions match in any letter case.
+// v5: only elements, text and a UTF-8 declaration survive, and SVG extensions
+// match in any letter case.
 const CACHE_META_VERSION = 5;
 const MIGRATABLE_CACHE_META_VERSIONS = new Set([2, 3, 4, CACHE_META_VERSION]);
 
@@ -63,6 +63,25 @@ function normalizeCacheMeta(value) {
     return { meta: { version: CACHE_META_VERSION, svgs, rasters: {} }, changed: true, invalidateSvgs: true };
   }
   return { meta: emptyCacheMeta(), changed: true, invalidateSvgs: true };
+}
+
+// Without an entry, nothing shows that this sanitizer version wrote a cached
+// SVG; its source may no longer be readable or cleanable. This runs on every
+// load, so a file that is in use now is removed later. Names are compared
+// without letter case because the disk may keep an old spelling.
+function removeOutdatedSvgs(cacheDir, currentSvgs) {
+  const current = new Set(Object.keys(currentSvgs).map((file) => file.toLowerCase()));
+  let files = [];
+  try { files = fs.readdirSync(cacheDir); } catch {}
+  for (const file of files) {
+    const name = file.toLowerCase();
+    if (!name.endsWith(".svg") || current.has(name)) continue;
+    try {
+      fs.rmSync(path.join(cacheDir, file), { force: true });
+    } catch (e) {
+      console.error(`[theme-loader] Failed to remove outdated ${file}:`, e.message);
+    }
+  }
 }
 
 function removeCachedRaster(cacheDir, relPath) {
@@ -187,13 +206,12 @@ function resolveExternalAssetsDir(themeId, themeDir, opts = {}) {
 
   let cacheMeta = emptyCacheMeta();
   let metaChanged = false;
-  let forceSvgRefresh = false;
   try {
     const rawMeta = JSON.parse(fs.readFileSync(cacheMetaPath, "utf8"));
     const normalized = normalizeCacheMeta(rawMeta);
     cacheMeta = normalized.meta;
+    if (normalized.invalidateSvgs) cacheMeta.svgs = {};
     metaChanged = normalized.changed;
-    forceSvgRefresh = normalized.invalidateSvgs;
   } catch { /* no cache yet */ }
 
   fs.mkdirSync(cacheDir, { recursive: true });
@@ -219,7 +237,7 @@ function resolveExternalAssetsDir(themeId, themeDir, opts = {}) {
         const cachedSvgPath = path.join(cacheDir, file);
         const cached = cacheMeta.svgs[file];
         let sanitized = null;
-        if (!forceSvgRefresh && cached && cached.mtime === stat.mtimeMs && cached.size === stat.size && fs.existsSync(cachedSvgPath)) {
+        if (cached && cached.mtime === stat.mtimeMs && cached.size === stat.size && fs.existsSync(cachedSvgPath)) {
           try {
             sanitized = fs.readFileSync(cachedSvgPath, "utf8");
           } catch {
@@ -252,6 +270,8 @@ function resolveExternalAssetsDir(themeId, themeDir, opts = {}) {
     if (requireCompleteAssets) throw e;
     console.error(`[theme-loader] Failed to scan assets for theme "${themeId}":`, e.message);
   }
+
+  removeOutdatedSvgs(cacheDir, cacheMeta.svgs);
 
   const rasterCopyResult = syncRasterCache(themeId, cacheDir, cacheMeta, rasterRefs, requireCompleteAssets);
   if (rasterCopyResult.changed) metaChanged = true;

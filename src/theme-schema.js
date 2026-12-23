@@ -1479,7 +1479,9 @@ function deepMergeObject(base, patch) {
 }
 
 function basenameOnly(value) {
-  return typeof value === "string" ? value.replace(/^.*[\/\\]/, "") : value;
+  // The "s" flag lets "." match line breaks; without it a name that starts with
+  // one keeps its whole path.
+  return typeof value === "string" ? value.replace(/^.*[\/\\]/s, "") : value;
 }
 
 function normalizeViewBox(value) {

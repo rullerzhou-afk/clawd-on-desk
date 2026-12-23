@@ -3,7 +3,7 @@
 const path = require("path");
 
 const DANGEROUS_TAGS = new Set([
-  "script", "foreignobject", "iframe", "embed", "object", "applet",
+  "script", "foreignobject", "iframe", "frame", "frameset", "embed", "object", "applet",
   "meta", "link", "base", "form", "input", "textarea", "button",
 ]);
 const DANGEROUS_ATTR_RE = /^on/i;
@@ -35,11 +35,11 @@ const DYNAMIC_JAVASCRIPT_RE = /javascript\s*:/i;
 const SAFE_XML_DECLARATION_RE = /^\?xml\s+version\s*=\s*(["'])1\.[01]\1(?:\s+encoding\s*=\s*(["'])utf-8\2)?(?:\s+standalone\s*=\s*(["'])(?:yes|no)\3)?\s*\?$/i;
 const CANONICAL_XML_DECLARATION = '?xml version="1.0" encoding="UTF-8"?';
 
-function isMarkupDeclaration(node) {
-  return node.type === "directive"
-    && typeof node.data === "string"
-    && node.data.startsWith("!");
-}
+// Element and attribute names are written back unescaped, so only plain ASCII
+// names (with an optional prefix, such as xlink:href) are accepted. XML itself
+// allows more, but SVG needs no others.
+const SAFE_XML_NAME_RE = /^[A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?$/;
+const XML_WHITESPACE_RE = /^[ \t\r\n]*$/;
 
 function xmlLocalName(name) {
   const qualified = typeof name === "string" ? name.toLowerCase() : "";
@@ -107,50 +107,63 @@ function sanitizeSvg(svgContent) {
   const render = require("dom-serializer");
 
   const doc = parseDocument(svgContent, { xmlMode: true });
-  sanitizeNode(doc);
-  restoreProcessingInstructionEnds(doc);
+  const declaration = readXmlDeclaration(doc);
+  keepOnlyElementsAndText(doc);
   removeTopLevelText(doc);
-  return render.default(doc, { xmlMode: true });
+  sanitizeNode(doc);
+  return declaration + render.default(doc, { xmlMode: true });
 }
 
-// htmlparser2 12 drops the closing "?" from processing-instruction data
-// ("?xml version=\"1.0\"" instead of "?xml version=\"1.0\"?"), and
-// dom-serializer writes the data back verbatim. Keep only a declaration in the
-// document's first non-whitespace position; stylesheet and other processing
-// instructions are not part of a trusted theme SVG.
-function restoreProcessingInstructionEnds(doc) {
-  let firstNonWhitespaceSeen = false;
-  const children = doc.children || [];
-  for (let i = 0; i < children.length; i++) {
-    const child = children[i];
-    if (!firstNonWhitespaceSeen && child.type === "text" && /^\s*$/.test(child.data || "")) {
-      continue;
-    }
+// Returns the declaration to write at the start of the output, or "" when the
+// source has none. htmlparser2 12 drops the closing "?" from its data.
+function readXmlDeclaration(doc) {
+  const first = doc.children.find((child) => child.type !== "text" || child.data.trim());
+  if (!first || first.type !== "directive" || !/^\?xml(?:\s|$)/.test(first.data)) return "";
+  const data = first.data.endsWith("?") ? first.data : `${first.data}?`;
+  return `<${SAFE_XML_DECLARATION_RE.test(data) ? data : CANONICAL_XML_DECLARATION}>`;
+}
 
-    const data = typeof child.data === "string" ? child.data : "";
-    const isXmlDeclaration = !firstNonWhitespaceSeen
-      && child.type === "directive"
-      && /^\?xml(?:\s|$)/.test(data);
-    firstNonWhitespaceSeen = true;
+function isElement(node) {
+  return node.type === "tag" || node.type === "script" || node.type === "style";
+}
 
-    if (isXmlDeclaration) {
-      if (!data.endsWith("?")) child.data += "?";
-      if (!SAFE_XML_DECLARATION_RE.test(child.data)) child.data = CANONICAL_XML_DECLARATION;
-      continue;
-    }
-    if (child.type === "directive" && data.startsWith("?")) {
-      children.splice(i, 1);
-      i--;
+// dom-serializer escapes text and attribute values, but writes comments,
+// DOCTYPEs, processing instructions, CDATA and names back unchanged. Chromium
+// may see different boundaries in those than htmlparser2 did, and then run
+// markup that was never checked. So keep only elements and text.
+function keepOnlyElementsAndText(node) {
+  const insideStyle = isElement(node) && xmlLocalName(node.name) === "style";
+  const kept = [];
+  // Neighbouring text becomes one node, so a URL that was split by a comment is
+  // still checked as a whole.
+  const keepText = (data) => {
+    const last = kept[kept.length - 1];
+    if (last && last.type === "text") last.data += data;
+    else kept.push({ type: "text", data });
+  };
+
+  for (const child of node.children) {
+    if (child.type === "text") {
+      keepText(child.data);
+    } else if (child.type === "cdata") {
+      for (const textNode of child.children) keepText(textNode.data);
+    } else if (isElement(child) && !insideStyle && SAFE_XML_NAME_RE.test(child.name)) {
+      for (const name of Object.keys(child.attribs)) {
+        if (!SAFE_XML_NAME_RE.test(name)) delete child.attribs[name];
+      }
+      keepOnlyElementsAndText(child);
+      kept.push(child);
     }
   }
+  node.children = kept;
 }
 
 // XML allows only whitespace outside the root element. Removing a DOCTYPE with
 // an internal subset can leave its tail ("]>") behind as text, which would make
 // the whole document malformed.
 function removeTopLevelText(doc) {
-  doc.children = (doc.children || []).filter(
-    (child) => child.type !== "text" || /^\s*$/.test(child.data || "")
+  doc.children = doc.children.filter(
+    (child) => child.type !== "text" || XML_WHITESPACE_RE.test(child.data)
   );
 }
 
@@ -208,7 +221,8 @@ function decodeResourceTarget(target) {
   try {
     return decodeURIComponent(target);
   } catch {
-    return target;
+    // One malformed escape must not hide the others, such as %2e%2e for "..".
+    return target.replace(/%([0-7][0-9a-f])/gi, (_match, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
   }
 }
 
@@ -305,13 +319,6 @@ function sanitizeNode(node) {
 
   for (let i = node.children.length - 1; i >= 0; i--) {
     const child = node.children[i];
-
-    // A DOCTYPE can declare default attributes (<!ATTLIST svg onload ...>) that
-    // Chromium applies but that never appear on the parsed elements.
-    if (isMarkupDeclaration(child)) {
-      node.children.splice(i, 1);
-      continue;
-    }
 
     if (child.type === "tag" || child.type === "script" || child.type === "style") {
       const tagName = xmlLocalName(child.name);

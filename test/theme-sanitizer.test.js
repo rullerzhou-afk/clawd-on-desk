@@ -205,3 +205,66 @@ test("sanitizeSvg leaves no text outside the root after removing a DOCTYPE", () 
     '<svg xmlns="http://www.w3.org/2000/svg"><text>ok</text></svg>'
   );
 });
+
+const XML_NS = 'xmlns="http://www.w3.org/2000/svg"';
+
+// These inputs keep a <script> inside something htmlparser2 reads as one opaque
+// node, while Chromium ends that node earlier and runs the script.
+test("sanitizeSvg removes markup that only Chromium would see as a script", () => {
+  const utf16 = (text) => [...text].map((char) => `${char}\0`).join("");
+  const cases = {
+    "comment after a nested processing instruction":
+      `<svg ${XML_NS}><?x ?><!-- ?><script>alert(1)</script><!-- --><rect/></svg>`,
+    "comment holding UTF-16 text behind a UTF-16 looking start tag":
+      `<\0?\0x\0 \0?\0><!--${utf16(`?><svg ${XML_NS}><script>alert(1)</script></svg><?y `)}--></\0?\0x\0>`,
+    "comment hidden by an ISO-2022-JP escape":
+      `<?xml version="1.0" encoding="ISO-2022-JP"?><svg ${XML_NS}>\x1b$B;<!--a\x1b(B<script>alert(1)</script>\x1b$B-->b\x1b(B<rect/></svg>`,
+  };
+  for (const [name, svg] of Object.entries(cases)) {
+    const sanitized = sanitizeSvg(svg);
+    assert.ok(!sanitized.replace(/\0/g, "").includes("script"), `${name}: ${JSON.stringify(sanitized)}`);
+    assert.ok(!/<[!?](?!xml version="1\.0" encoding="UTF-8"\?>)/.test(sanitized), `${name}: ${JSON.stringify(sanitized)}`);
+  }
+});
+
+test("sanitizeSvg drops elements and attributes whose names are not plain XML names", () => {
+  assert.strictEqual(
+    sanitizeSvg(`<svg ${XML_NS}><g\0x><rect/></g\0x><rect a"b="1" xlink:href="#a" data-part="x"/></svg>`),
+    `<svg ${XML_NS}><rect xlink:href="#a" data-part="x"/></svg>`
+  );
+});
+
+test("sanitizeSvg checks CDATA and comment-split CSS like any other CSS", () => {
+  const sanitized = sanitizeSvg([
+    `<svg ${XML_NS}>`,
+    "<style><![CDATA[.a > .b { fill: url(https://bad.example/a.svg#p); }]]></style>",
+    "<style>.c { fill: url(htt<!-- -->ps://bad.example/b.svg#p); }</style>",
+    "<style>.d { fill: url(htt<g/>ps://bad.example/c.svg#p); }</style>",
+    "</svg>",
+  ].join(""));
+
+  assert.ok(!sanitized.includes("bad.example"), sanitized);
+  assert.ok(sanitized.includes("<style>.a &gt; .b { fill: url(); }</style>"), sanitized);
+});
+
+test("sanitizeSvg writes a file that starts with a byte order mark as well-formed XML", () => {
+  assert.strictEqual(
+    sanitizeSvg(`\uFEFF<?xml version="1.0"?>\n<svg ${XML_NS}><rect/></svg>`),
+    `<?xml version="1.0"?><svg ${XML_NS}><rect/></svg>`
+  );
+});
+
+test("sanitizeSvg removes XHTML frames, which would open another file as a document", () => {
+  const sanitized = sanitizeSvg(
+    `<svg ${XML_NS} xmlns:h="http://www.w3.org/1999/xhtml"><h:frameset><h:frame src="other.svg"/></h:frameset><h:frame src="other.svg"/><rect/></svg>`
+  );
+  assert.ok(!sanitized.includes("frame"), sanitized);
+  assert.ok(sanitized.includes("<rect/>"), sanitized);
+});
+
+test("sanitizeSvg still finds path traversal next to a malformed percent escape", () => {
+  for (const href of ["%2e%2e/a.svg?%ff", "%2E%2E%2Fa.svg#%zz", "h%74tps://bad.example/%", "%2e%2e/%ff/a.png"]) {
+    const sanitized = sanitizeSvg(`<svg ${XML_NS}><use href="${href}"/><rect style="fill:url(${href})"/></svg>`);
+    assert.strictEqual(sanitized, `<svg ${XML_NS}><use/><rect style="fill:url()"/></svg>`, href);
+  }
+});

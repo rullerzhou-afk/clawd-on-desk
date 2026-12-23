@@ -155,6 +155,56 @@ describe("theme-assets-cache SVG and raster sync", () => {
     assert.strictEqual(readCacheMeta(fixture.themeCacheDir, fixture.themeId).version, 5);
   });
 
+  it("removes SVGs of an older sanitizer that this version did not rewrite", () => {
+    const clean = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+    const fixture = makeFixture("outdated-cache", { "idle.svg": clean, "broken.svg": clean });
+    const cacheDir = path.join(fixture.themeCacheDir, fixture.themeId, "assets");
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const svgs = {};
+    for (const file of ["idle.svg", "broken.svg", "no-source.svg"]) {
+      fs.writeFileSync(path.join(cacheDir, file), "<svg><script>alert(1)</script></svg>", "utf8");
+      svgs[file] = { mtime: 1, size: 1 };
+    }
+    fs.writeFileSync(
+      path.join(fixture.themeCacheDir, fixture.themeId, ".cache-meta.json"),
+      JSON.stringify({ version: 4, svgs, rasters: {} }),
+      "utf8"
+    );
+    const readFileSync = fs.readFileSync;
+    mock.method(console, "error", () => {});
+    mock.method(fs, "readFileSync", (file, ...args) => {
+      if (file === path.join(fixture.assetsDir, "broken.svg")) throw new Error("unreadable");
+      return readFileSync(file, ...args);
+    });
+
+    resolveExternalAssetsDir(fixture.themeId, fixture.themeDir, { themeCacheDir: fixture.themeCacheDir });
+
+    assert.deepStrictEqual(fs.readdirSync(cacheDir), ["idle.svg"]);
+    assert.strictEqual(readFileSync(path.join(cacheDir, "idle.svg"), "utf8"), clean);
+    assert.deepStrictEqual(Object.keys(readCacheMeta(fixture.themeCacheDir, fixture.themeId).svgs), ["idle.svg"]);
+  });
+
+  it("removes a cached SVG without an entry on a later load when it was in use before", () => {
+    const fixture = makeFixture("busy-cache", { "idle.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>' });
+    const cacheDir = path.join(fixture.themeCacheDir, fixture.themeId, "assets");
+    const load = () => resolveExternalAssetsDir(fixture.themeId, fixture.themeDir, { themeCacheDir: fixture.themeCacheDir });
+    fs.mkdirSync(cacheDir, { recursive: true });
+    // No meta file at all, and an extension the lower-case check would miss.
+    fs.writeFileSync(path.join(cacheDir, "old.SVG"), "<svg><script>alert(1)</script></svg>", "utf8");
+    mock.method(console, "error", () => {});
+    const busy = mock.method(fs, "rmSync", () => {
+      throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    });
+
+    load();
+    assert.ok(busy.mock.calls.some((call) => call.arguments[0] === path.join(cacheDir, "old.SVG")));
+    assert.ok(fs.existsSync(path.join(cacheDir, "old.SVG")));
+
+    busy.mock.restore();
+    load();
+    assert.deepStrictEqual(fs.readdirSync(cacheDir), ["idle.svg"]);
+  });
+
   it("rejects missing SVG raster dependencies in strict mode", () => {
     const fixture = makeFixture("missing-raster-ref", {
       "idle.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"missing.webp\"/></svg>",
