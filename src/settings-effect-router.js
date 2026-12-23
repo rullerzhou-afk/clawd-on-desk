@@ -22,6 +22,7 @@ const MENU_AFFECTING_KEYS = new Set([
   "soundMuted",
   "bubbleFollowPet",
   "hideBubbles",
+  "bubblesOnlyMode",
   "permissionBubblesEnabled",
   "permissionAutomationMode",
   "notificationBubbleAutoCloseSeconds",

@@ -663,6 +663,7 @@ const updateRegistry = {
   },
   fullscreenOverlay: requireBoolean("fullscreenOverlay"),
   fullscreenAutoHide: requireBoolean("fullscreenAutoHide"),
+  bubblesOnlyMode: requireBoolean("bubblesOnlyMode"),
   petAlwaysOnTop: requireBoolean("petAlwaysOnTop"),
   disableHardwareAcceleration: requireBoolean("disableHardwareAcceleration"),
   mobilePreviewEnabled: {

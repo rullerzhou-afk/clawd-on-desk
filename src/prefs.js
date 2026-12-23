@@ -423,6 +423,9 @@ const SCHEMA = {
   // Windows and macOS only. Default OFF preserves the existing overlay;
   // a non-topmost Mac pet also auto-hides, but leaves approvals visible.
   fullscreenAutoHide: { type: "boolean", default: false },
+  // Keep the pet hidden, across restarts too, and show only bubbles. Any
+  // explicit "show the pet" action turns it off again.
+  bubblesOnlyMode: { type: "boolean", default: false },
   // #1275: controls the pet body (render + hit windows). Default ON keeps
   // it above normal windows and macOS fullscreen apps. OFF lets windows cover
   // it; Mac also hides it and adjacent surfaces in native fullscreen while

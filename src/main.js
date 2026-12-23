@@ -1340,7 +1340,10 @@ const petWindowRuntime = createPetWindowRuntime({
   // Lazy-bound like isMiniAnimating below — topmostRuntime is constructed
   // after petWindowRuntime, but this closure only fires on a user gesture,
   // well after module load finishes. (#935 override latch)
-  noteManualPetShow: () => topmostRuntime.noteFullscreenAutoHideOverride(),
+  noteManualPetShow: () => {
+    topmostRuntime.noteFullscreenAutoHideOverride();
+    if (bubblesOnlyModeCached) _settingsController.applyUpdate("bubblesOnlyMode", false);
+  },
   syncSessionHudVisibilityAndBubbles: () => syncSessionHudVisibilityAndBubbles(),
   syncPermissionShortcuts: () => syncPermissionShortcuts(),
   buildTrayMenu: () => buildTrayMenu(),
@@ -1550,6 +1553,7 @@ let eyeTrackingEnabledCached = _settingsController.get("eyeTrackingEnabled");
 let keepSizeAcrossDisplaysCached = _settingsController.get("keepSizeAcrossDisplays");
 let fullscreenOverlayCached = _settingsController.get("fullscreenOverlay");
 let fullscreenAutoHideCached = _settingsController.get("fullscreenAutoHide");
+let bubblesOnlyModeCached = _settingsController.get("bubblesOnlyMode");
 // #1275: master always-on-top preference for the pet body.
 let petAlwaysOnTopCached = _settingsController.get("petAlwaysOnTop");
 const petAlwaysOnTopAtStartup = petAlwaysOnTopCached;
@@ -1694,6 +1698,13 @@ function setPetVisibility(visible) {
   prepManualPetVisibility();
   if (visible) meetingMode.noteUserOverride("pet-shown");
   return petWindowRuntime.setPetHidden(!visible);
+}
+// Hides the pet but keeps bubbles that are already open, including ones an
+// earlier Hide Pet collapsed.
+function enterBubblesOnlyMode() {
+  prepManualPetVisibility();
+  petWindowRuntime.setPetHidden(true);
+  if (petWindowRuntime.isPetHidden()) floatingWindowRuntime.hideFloatingSurfacesForPet({ keepPending: true });
 }
 function bringPetToPrimaryDisplay() {
   if (petWindowRuntime.isPetEffectivelyHidden() && !_mini.getMiniMode() && !_mini.getMiniTransitioning()) {
@@ -2678,7 +2689,7 @@ floatingWindowRuntime = createFloatingWindowRuntime({
   resumeUpdateBubbleFromFullscreen: () => _updateBubble.resumeFromFullscreen(),
   keepOutOfTaskbar,
   showPermissionSurfacesForPet: () => _perm.showPermissionSurfacesForPet(),
-  hidePermissionSurfacesForPet: () => _perm.hidePermissionSurfacesForPet(),
+  hidePermissionSurfacesForPet: (options) => _perm.hidePermissionSurfacesForPet(options),
   setPermissionSurfacesFullscreenSuppressed: (suppressed) => (
     _perm.setPermissionSurfacesFullscreenSuppressed(suppressed)
   ),
@@ -3023,6 +3034,7 @@ const meetingMode = createMeetingModeController({
     petWindowRuntime.setPetHidden(true);
   },
   showPet: () => {
+    if (bubblesOnlyModeCached) return;
     prepManualPetVisibility();
     petWindowRuntime.setPetHidden(false, { keepFullscreenAutoHide: true });
   },
@@ -5253,6 +5265,8 @@ const _menuCtx = {
   repositionBubbles: () => repositionFloatingBubbles(),
   get petHidden() { return petWindowRuntime.isPetEffectivelyHidden(); },
   setPetVisibility: (visible) => setPetVisibility(visible),
+  get bubblesOnlyMode() { return bubblesOnlyModeCached; },
+  set bubblesOnlyMode(v) { _settingsController.applyUpdate("bubblesOnlyMode", v); },
   bringPetToPrimaryDisplay: () => bringPetToPrimaryDisplay(),
   get isQuitting() { return isQuitting; },
   set isQuitting(v) { isQuitting = v; },
@@ -5426,6 +5440,11 @@ const SETTINGS_MIRROR_SETTERS = {
   petTint: (v) => { petTint = v; },
   allowEdgePinning: (v) => { allowEdgePinningCached = v; companionPets?.sync(); }, disableMiniMode: (v) => { disableMiniModeCached = v; }, eyeTrackingEnabled: (v) => { eyeTrackingEnabledCached = v; }, keepSizeAcrossDisplays: (v) => { keepSizeAcrossDisplaysCached = v; resetKeepSizeFrozen(); },
   fullscreenOverlay: (v) => { fullscreenOverlayCached = v; },
+  bubblesOnlyMode: (v) => {
+    bubblesOnlyModeCached = v;
+    if (v) enterBubblesOnlyMode();
+    else setPetVisibility(true);
+  },
   fullscreenAutoHide: (v) => {
     fullscreenAutoHideCached = v;
     if (!v) {
@@ -6110,6 +6129,7 @@ function createWindow() {
   hitWin.webContents.on("did-start-loading", () => {
     hitLoadStartedHolderPress = petInteractionIpc.currentDragLockHolderPress();
   });
+  if (bubblesOnlyModeCached) enterBubblesOnlyMode();
 
   // Issue #690 plan §4.3.9: these replace (not supplement) the previous
   // synchronous "move"/"resize" -> syncFloatingWindowsAfterPetBoundsChange()

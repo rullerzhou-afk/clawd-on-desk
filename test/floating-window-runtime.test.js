@@ -130,6 +130,18 @@ describe("floating-window-runtime", () => {
     ]);
   });
 
+  it("passes keepPending through and leaves open bubbles alone without an owner", () => {
+    const calls = [];
+    createFloatingWindowRuntime({
+      hidePermissionSurfacesForPet: (options) => calls.push(options),
+    }).hideFloatingSurfacesForPet({ keepPending: true });
+    createFloatingWindowRuntime({
+      getPendingPermissions: () => [{ bubble: makeWindow("live", calls) }],
+    }).hideFloatingSurfacesForPet({ keepPending: true });
+
+    assert.deepStrictEqual(calls, [{ keepPending: true }]);
+  });
+
   it("coordinates fullscreen suppression without dismissing floating content", () => {
     const calls = [];
     const runtime = createFloatingWindowRuntime({

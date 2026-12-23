@@ -1373,9 +1373,10 @@ function hasVisiblePermissionBubbles() {
   return getPermissionPresentationWindows().length > 0;
 }
 
-function hidePermissionSurfacesForPet() {
+// keepPending leaves bubbles that are already open on screen (bubbles-only mode).
+function hidePermissionSurfacesForPet({ keepPending = false } = {}) {
   let cutoff = 0;
-  for (const entry of pendingPermissions) {
+  for (const entry of keepPending ? [] : pendingPermissions) {
     if (!entry || entry.remoteOnly) continue;
     ensurePermissionUiIdentity(entry);
     cutoff = Math.max(cutoff, entry.uiOrdinal);
