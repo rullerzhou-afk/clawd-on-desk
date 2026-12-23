@@ -74,7 +74,7 @@ Claude Code 只有一个用户级 statusline 槽位，因此 Clawd 绝不会静�
 
 Clawd 可以在 Node 的 SQLite 模块可用时读取 Cursor 标准桌面配置中的聊天名称（Node 22.13+、23.4+ 或 24+；Node 22.12 需开启实验性 SQLite 模块）。名称不可用时会使用经过敏感信息过滤的 prompt 首行；疑似含密钥的首行不显示。标题读取失败不影响状态追踪。使用自定义 `--user-data-dir` 的 Cursor 同样采用首行回退。
 
-**CodeBuddy** — 使用与 Claude Code 兼容的 hooks，配置写入 `~/.codebuddy/settings.json`。需要本机 CodeBuddy 追踪时，先到 **Settings → AI 编程工具** 安装；安装且启用后，Clawd 才会在启动时继续同步 hooks。PermissionRequest 条目使用版本化 marker `clawd-on-desk.permission.v1`；注册和卸载不会碰其他 HTTP hook，包括仅仅叫 `clawd` 的第三方条目。裸跑 `node hooks/codebuddy-install.js` 会保留已有、由该 marker 管理的自定义权限 URL；用 `--permission-url local` 可明确恢复本机 Clawd 地址，用 `--permission-url https://example/permission` 可明确设置自定义 HTTP(S) 地址。
+**CodeBuddy** — 使用与 Claude Code 兼容的 hooks，配置写入 `~/.codebuddy/settings.json`。需要本机 CodeBuddy 追踪时，先到 **Settings → AI 编程工具** 安装；安装且启用后，Clawd 才会在启动时继续同步 hooks。PermissionRequest 条目使用版本化 marker `clawd-on-desk.permission.v1`；注册和卸载不会碰其他 HTTP hook，包括仅仅叫 `clawd` 的第三方条目。指向 Clawd 时，该条目还会带 `X-Clawd-Agent-Id: codebuddy` 请求头，让审批按 CodeBuddy 的开关走，而不是 Claude Code 的。裸跑 `node hooks/codebuddy-install.js` 会保留已有、由该 marker 管理的自定义权限 URL；用 `--permission-url local` 可明确恢复本机 Clawd 地址，用 `--permission-url https://example/permission` 可明确设置自定义 HTTP(S) 地址。
 
 在已审阅的本机 hook runtime 中，CodeBuddy 原生问题支持单选、多选和自定义答案；计划卡支持正文预览、原生批准与修改反馈，IDE 按钮保留原生权限模式文案。普通工具卡可通过现有二次确认开启本会话信任，问题和计划继续等待人工选择。提交后卡片等待 CodeBuddy 确认送达；未知版本、Remote SSH/WSL 的原生交互以及送达不确定的情况回到 CodeBuddy 处理。支持的 runtime 版本、平台实测范围和生命周期细节见 [CodeBuddy 原生交互](codebuddy-native-interactions.md)。
 

@@ -2,6 +2,22 @@
 
 const { CODEX_THREAD_ID_RE, getCodexThreadId } = require("./codex-thread-id");
 const { isCodexDesktopOriginator } = require("../hooks/codex-originator");
+const CODEBUDDY_CONVERSATION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+function isRemoteCodeBuddyIdeSession(entry) {
+  return entry?.agentId === "codebuddy" && entry.codebuddyClient === "CodeBuddyIDE"
+    && !!(entry.host || (entry.profileId && entry.profileId !== "local"))
+    && !entry.headless && !entry.wslDistro && entry.platform !== "wsl" && entry.platform !== "webui"
+    && !(typeof entry.host === "string" && entry.host.startsWith("wsl:"))
+    && typeof entry.rawSessionId === "string" && entry.rawSessionId.toLowerCase() !== "default"
+    && CODEBUDDY_CONVERSATION_ID_RE.test(entry.rawSessionId);
+}
+
+function needsSessionFocusAvailability(entry, options = {}) {
+  if (!isRemoteCodeBuddyIdeSession(entry) || entry.startupRecovered || entry.state === "sleeping") return false;
+  const platform = normalizeOsPlatform(options) || process.platform;
+  return platform === "darwin" || platform === "win32";
+}
 
 function normalizeString(value) {
   return typeof value === "string" ? value.trim() : "";
@@ -103,13 +119,22 @@ function getSessionFocusTarget(entry, options = {}) {
   }
   if (entry.platform === "webui") return { canFocus: false, type: null, url: null };
 
+  if (needsSessionFocusAvailability(entry, options)) {
+    const availability = options.getSessionFocusAvailability?.(entry);
+    return availability?.canFocus === true ? { canFocus: true, type: "codebuddy-ide", url: null }
+      : { canFocus: false, type: null, url: null, reason: availability?.reason || "local-frontend-unconfirmed" };
+  }
+
   // Orca forwards its local pane identity into managed SSH PTYs. That key can
   // target the local Orca UI without treating the remote process PID as local.
   // Keep the exception narrow: supported host OS, strict pane-key shape, and
-  // terminal focus only. Every other remote session remains unfocusable.
+  // terminal focus only. Never use a remote CodeBuddy PID as a local one.
   const hasOrcaPaneTarget = hasSupportedOrcaPaneTarget(entry, options);
   if (entry.host && !hasOrcaPaneTarget) return { canFocus: false, type: null, url: null };
   if (hasOrcaPaneTarget) return { canFocus: true, type: "terminal", url: null };
+  if (entry.agentId === "codebuddy" && entry.profileId && entry.profileId !== "local") {
+    return { canFocus: false, type: null, url: null };
+  }
 
   // Ahead of the Codex Desktop deep link for the same reason as Orca: the pane id
   // comes from the agent process's own environment, while the Desktop originator
@@ -231,6 +256,9 @@ function getFocusableLocalHudSessionIds(snapshot, options = {}) {
 }
 
 function mergeSessionFocusEntry(session, fallback, id) {
+  // An approval can supply a missing terminal PID, but it cannot change which
+  // remote conversation a live IDE row opens.
+  if (isRemoteCodeBuddyIdeSession(session)) return { ...session, id };
   const entry = { ...(session || {}), ...(fallback || {}), id };
   // A stale permission/notification snapshot cannot undo live persistence facts.
   if (session && typeof session.codexClientEphemeral === "boolean") {
@@ -245,6 +273,9 @@ function mergeSessionFocusEntry(session, fallback, id) {
 }
 
 module.exports = {
+  CODEBUDDY_CONVERSATION_ID_RE,
+  isRemoteCodeBuddyIdeSession,
+  needsSessionFocusAvailability,
   mergeSessionFocusEntry,
   getCodexThreadId,
   getCodexThreadUrl,

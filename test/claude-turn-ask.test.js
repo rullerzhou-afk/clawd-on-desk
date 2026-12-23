@@ -642,7 +642,7 @@ describe("DSH ask_user_question shares the read-only HUD rules", () => {
     const main = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
     assert.match(
       main,
-      /onSessionDeleted: \(sessionId, reason\) => \{\s*agentRuntime\?\.clearKiroDesktopSession\(sessionId\);\s*agentRuntime\?\.clearCopilotTerminalWaitSession\(sessionId\);\s*claudeTurnAskReminder\.resolve\(sessionId\);\s*(?:\/\/[^\n]*\s*)*if \(reason !== "max-sessions-evict"\) clearDshUserInputBubbles\(sessionId, "dsh-session-ended"\);\s*\}/,
+      /onSessionDeleted: \(sessionId, reason\) => \{\s*_sessionFocusRuntime\?\.forget\(sessionId\);\s*agentRuntime\?\.clearKiroDesktopSession\(sessionId\);\s*agentRuntime\?\.clearCopilotTerminalWaitSession\(sessionId\);\s*claudeTurnAskReminder\.resolve\(sessionId\);\s*(?:\/\/[^\n]*\s*)*if \(reason !== "max-sessions-evict"\) clearDshUserInputBubbles\(sessionId, "dsh-session-ended"\);\s*\}/,
     );
   });
 

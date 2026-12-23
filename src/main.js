@@ -234,6 +234,7 @@ const {
   isKdeWaylandSession,
 } = require("./session-focus");
 const { focusCodexThreadTarget, focusDshDesktopTarget, focusCodeBuddyIdeTarget } = require("./session-focus-handoff");
+const { createSessionFocusRuntime } = require("./session-focus-runtime");
 const { publishDshFocus } = require("./dsh-focus-stream");
 const { isSessionInProgress } = require("./state-session-snapshot");
 const { restoreSessionsFromRecoveryLeases } = require("./session-recovery-loader");
@@ -2777,6 +2778,7 @@ const recapRuntime = createRecapRuntime({
 });
 
 const codexProfiles = loadCodexProfiles({ logWarn: console.warn });
+let _sessionFocusRuntime = null;
 const _stateCtx = {
   onCompanionActivityChanged: () => companionPets?.scheduleSync(),
   get isAgentDisplayedOnMainPet() { return companionPets?.snapshot().enabled ? companionPets.isDisplayedOnMain : undefined; },
@@ -2809,6 +2811,7 @@ const _stateCtx = {
   // Wake poll (#1410): called from timers only, after _kwinCursor is set up.
   getVisualCursorPoint: () => (_kwinCursor ? _kwinCursor.getPoint() : null),
   get pendingPermissions() { return pendingPermissions; },
+  getSessionFocusAvailability: entry => _sessionFocusRuntime?.getAvailability(entry),
   notifyUpdaterSilentExit: () => notifyUpdaterSilentExit(),
   sendToRenderer,
   sendToHitWin,
@@ -2914,6 +2917,7 @@ const _stateCtx = {
   getCopilotTerminalWaitSessionIds: () => agentRuntime?.getCopilotTerminalWaitSessionIds() || new Set(),
   hasPendingClaudeTurnAskReminder: (sessionId) => claudeTurnAskReminder.isPending(sessionId),
   onSessionDeleted: (sessionId, reason) => {
+    _sessionFocusRuntime?.forget(sessionId);
     agentRuntime?.clearKiroDesktopSession(sessionId);
     agentRuntime?.clearCopilotTerminalWaitSession(sessionId);
     claudeTurnAskReminder.resolve(sessionId);
@@ -3218,11 +3222,20 @@ const {
   findCodeBuddyMacApp,
   findCodeBuddyWindowsApp,
   openCodeBuddyMacApp,
+  findRunningCodeBuddyMacApp,
+  findRunningCodeBuddyWindowsApp,
   captureGhosttyTerminalId,
   clearMacFocusCooldownTimer,
 } = _focus;
 const { startAfterPendingLoads } = require("./start-after-pending-loads");
 const { webContents: electronWebContents } = require("electron");
+
+_sessionFocusRuntime = createSessionFocusRuntime({
+  getSessions: () => sessions,
+  findRunningCodeBuddyApp: process.platform === "win32" ? findRunningCodeBuddyWindowsApp : findRunningCodeBuddyMacApp,
+  onChange: () => _state.emitSessionSnapshot(),
+});
+app.on("before-quit", () => _sessionFocusRuntime.dispose());
 
 function getFocusableLocalHudSessionIds() {
   if (!_state || typeof _state.buildSessionSnapshot !== "function") return [];
@@ -3265,7 +3278,10 @@ function focusDashboardSession(sessionId, options = {}) {
   }
 
   const focusEntry = mergeSessionFocusEntry(session, fallbackEntry, id);
-  const focusTarget = getSessionFocusTarget(focusEntry, { osPlatform: process.platform });
+  const focusTarget = getSessionFocusTarget(focusEntry, {
+    osPlatform: process.platform,
+    getSessionFocusAvailability: entry => _sessionFocusRuntime.getAvailability(entry),
+  });
   if (focusTarget.type === "codex-app") {
     // Existing local process activation only: no protocol, resume or launcher.
     Promise.resolve(focusProcessAppWindow({ sourcePid: focusEntry.sourcePid, agentPid: focusEntry.agentPid }))
@@ -3297,6 +3313,7 @@ function focusDashboardSession(sessionId, options = {}) {
       focusTerminalSession,
       platform: process.platform,
       findApp: isWindowsHost ? findCodeBuddyWindowsApp : findCodeBuddyMacApp,
+      findRunningApp: () => _sessionFocusRuntime.verify(focusEntry),
       // Windows has no bundle activation; leaving openApp unset makes a build
       // without the route (or a failed deep link) use the window focus below.
       ...(isWindowsHost ? {} : { openApp: openCodeBuddyMacApp }),

@@ -102,6 +102,22 @@ function registerRemoteSshIpc(options = {}) {
   const finalizeRetiredRemoteLayoutFn = options.finalizeRetiredRemoteLayoutFn || finalizeRetiredRemoteLayout;
   const bootstrapIsolatedRuntimeFn = options.bootstrapIsolatedRuntimeFn || bootstrapIsolatedRuntime;
 
+  async function enableDeployedAgent(agentId, label, transportContext) {
+    let result;
+    try {
+      result = await settingsController.applyCommand("setAgentFlag", { agentId, flag: "enabled", value: true });
+    } catch (err) {
+      result = { status: "error", message: (err && err.message) || "setAgentFlag threw" };
+    }
+    // A failed local toggle is nonfatal; losing transport ownership still
+    // aborts the operation before any following agent or profile refresh.
+    if (transportContext) transportContext.assertActive();
+    if (!result || result.status !== "ok") {
+      log("remote-ssh: " + label + " deployed remotely but could not be enabled locally:",
+        (result && result.message) || "setAgentFlag returned non-ok");
+    }
+  }
+
   const disposers = [];
   const runtimeModeSwitches = new Set();
   const destructiveProfileOperations = new Map();
@@ -1663,49 +1679,27 @@ function registerRemoteSshIpc(options = {}) {
         // the local flag is logged, not fatal: the remote side is already
         // verified and the user can still toggle Hermes in Settings.
         if (result.hermes && (result.hermes.status === "ok" || result.hermes.status === "warning")) {
-          let localEnable = null;
-          try {
-            localEnable = await settingsController.applyCommand("setAgentFlag", {
-              agentId: "hermes",
-              flag: "enabled",
-              value: true,
-            });
-          } catch (err) {
-            localEnable = { status: "error", message: (err && err.message) || "setAgentFlag threw" };
-          }
-          if (transportContext) transportContext.assertActive();
-          if (!localEnable || localEnable.status !== "ok") {
-            log(
-              "remote-ssh: Hermes deployed remotely but could not be enabled locally:",
-              (localEnable && localEnable.message) || "setAgentFlag returned non-ok",
-            );
-          }
+          await enableDeployedAgent("hermes", "Hermes", transportContext);
+        }
+        if (result.codebuddy && result.codebuddy.status === "ok") {
+          // CodeBuddy is off by default on a fresh desktop install. A
+          // remote-only user would otherwise lose every remote event at the
+          // local gate, so open it the same way Hermes does. Never touch
+          // integrationInstalled: nothing was installed on this machine.
+          await enableDeployedAgent("codebuddy", "CodeBuddy", transportContext);
         }
         if (result.dshBridgeInstalled === true) {
           // Same Settings → Agents path as Hermes: open the local gate so the
           // remote bridge's state and approvals are accepted. Never touch
           // integrationInstalled.
-          let localDshEnable = null;
-          try {
-            localDshEnable = await settingsController.applyCommand("setAgentFlag", {
-              agentId: "deepseek-harness",
-              flag: "enabled",
-              value: true,
-            });
-          } catch (err) {
-            localDshEnable = { status: "error", message: (err && err.message) || "setAgentFlag threw" };
-          }
-          if (transportContext) transportContext.assertActive();
-          if (!localDshEnable || localDshEnable.status !== "ok") {
-            log("remote-ssh: DSH deployed remotely but could not be enabled locally:",
-              (localDshEnable && localDshEnable.message) || "setAgentFlag returned non-ok");
-          }
+          await enableDeployedAgent("deepseek-harness", "DSH", transportContext);
         }
         refreshRuntimeProfile(profile.id);
         return {
           status: "ok",
           codexHooksInstalled: result.codexHooksInstalled === true,
           hermes: result.hermes || null,
+          codebuddy: result.codebuddy || null,
           dshBridgeInstalled: result.dshBridgeInstalled === true,
           dshRestartRequired: result.dshRestartRequired === true,
           ...(result.dshDiscoveryWarning ? { dshDiscoveryWarning: result.dshDiscoveryWarning } : {}),

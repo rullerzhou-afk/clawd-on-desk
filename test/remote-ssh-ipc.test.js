@@ -4324,3 +4324,42 @@ test("PR #1366 follow-up: deploy IPC preserves the original error and additive h
     ipc.dispose();
   }
 });
+
+test("CodeBuddy remote: a verified deploy enables CodeBuddy locally without marking it installed", async () => {
+  const ipcMain = mockIpcMain();
+  const { BrowserWindow } = mockBrowserWindow();
+  const settingsController = mockSettingsController([baseProfile]);
+  const ipc = registerRemoteSshIpc({
+    ipcMain,
+    settingsController,
+    remoteSshRuntime: mockRuntime(),
+    BrowserWindow,
+    spawn: makeSucceedingSpawn().spawn,
+    deployFn: async () => ({ ok: true, codebuddy: { status: "ok", permission: "managed" } }),
+  });
+  const result = await ipcMain.invoke("remoteSsh:deploy", "p1");
+  assert.equal(result.status, "ok");
+  assert.deepEqual(result.codebuddy, { status: "ok", permission: "managed" });
+  const flags = settingsController._commandCalls.filter((call) => call.action === "setAgentFlag");
+  assert.deepEqual(flags.map((call) => call.args), [{ agentId: "codebuddy", flag: "enabled", value: true }]);
+  ipc.dispose();
+});
+
+test("CodeBuddy remote: a deploy without CodeBuddy does not touch the local CodeBuddy gate", async () => {
+  const ipcMain = mockIpcMain();
+  const { BrowserWindow } = mockBrowserWindow();
+  const settingsController = mockSettingsController([baseProfile]);
+  const ipc = registerRemoteSshIpc({
+    ipcMain,
+    settingsController,
+    remoteSshRuntime: mockRuntime(),
+    BrowserWindow,
+    spawn: makeSucceedingSpawn().spawn,
+    deployFn: async () => ({ ok: true, codebuddy: null }),
+  });
+  const result = await ipcMain.invoke("remoteSsh:deploy", "p1");
+  assert.equal(result.status, "ok");
+  assert.equal(result.codebuddy, null);
+  assert.equal(settingsController._commandCalls.some((call) => call.action === "setAgentFlag"), false);
+  ipc.dispose();
+});

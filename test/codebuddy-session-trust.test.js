@@ -316,7 +316,9 @@ test("CodeBuddy deletion cancels Dashboard warnings and grants before same-PID s
       } else if (removal === "ended") {
         h.update("SessionEnd");
       } else {
-        h.state.sessions.get(canonical(sid)).updatedAt = 1;
+        // Keep the target oldest but within the working timeout. Otherwise the
+        // first filler can idle it and stamp it newer than the filler itself.
+        h.state.sessions.get(canonical(sid)).updatedAt = Date.now() - 10_000;
         for (let i = 0; i < 20; i++) h.state.updateSession("capacity-control-" + i,
           "working", "PreToolUse", { agentId: "claude-code", sourcePid: process.pid, agentPid: process.pid });
       }
@@ -325,6 +327,7 @@ test("CodeBuddy deletion cancels Dashboard warnings and grants before same-PID s
       const endEvents = h.lifecycle.filter(event => event.sessionId === canonical(sid));
       assert.equal(endEvents.length, 1, removal + " reports one actual session deletion");
       assert.equal(endEvents[0].rawSessionId, sid);
+      if (removal === "capacity") assert.equal(endEvents[0].reason, "max-sessions-evict");
       h.update("UserPromptSubmit");
       assert.equal(h.state.sessions.get(canonical(sid)).agentPid, process.pid);
       h.warnings.shift()({ confirmed: true });

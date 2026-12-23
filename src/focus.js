@@ -2822,6 +2822,8 @@ return {
   openCodeBuddyMacApp: bundlePath => require("./process-app-focus").openCodeBuddyMacApp(bundlePath, {
     execFile,
   }),
+  findRunningCodeBuddyMacApp: options => require("./process-app-focus").findRunningCodeBuddyMacApp({ ...options, execFile, fs }),
+  findRunningCodeBuddyWindowsApp: options => require("./process-app-focus").findRunningCodeBuddyWindowsApp({ ...options, fs }),
   captureGhosttyTerminalId,
   clearMacFocusCooldownTimer,
   cleanup,
