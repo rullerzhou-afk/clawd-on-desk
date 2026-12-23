@@ -56,6 +56,11 @@ function resolveTestRunnerInvocation(env = process.env) {
   // would also execute helper scripts under test/fixtures/.
   return {
     args: [
+      // Node 24's V8 13.6 can segfault in a GC on entry to baseline code, likely when
+      // that code is reused across vm contexts; tests that churn vm contexts hit it most.
+      // The symptom is a whole-file "test failed" with no failing assertion. Drop this
+      // once .nvmrc moves to a Node with V8 14.1 or newer.
+      "--no-sparkplug",
       "--test",
       ...resolveTimeoutArgs(env),
       ...resolveConcurrencyArgs(env),

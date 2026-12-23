@@ -27,6 +27,7 @@ test("CI test report: no override keeps the default invocation untouched", () =>
   for (const env of [{}, { [REPORT_VAR]: "" }, { [REPORT_VAR]: "   " }, { [REPORT_VAR]: "\t\n" }]) {
     assert.deepStrictEqual(resolveReporterArgs(env), [], `env ${JSON.stringify(env)} must not add reporters`);
     assert.deepStrictEqual(resolveTestRunnerInvocation(env).args, [
+      "--no-sparkplug",
       "--test",
       `--test-timeout=${DEFAULT_TEST_TIMEOUT_MS}`,
       ...(process.platform === "win32" ? ["--test-concurrency=2"] : []),
@@ -56,10 +57,11 @@ test("CI test report: a configured path tees spec plus a resolved TAP file", () 
 
 test("CI test report: report args sit before the glob and keep the timeout", () => {
   const { args } = resolveTestRunnerInvocation({ [REPORT_VAR]: "r.tap" });
-  assert.strictEqual(args[0], "--test");
+  assert.strictEqual(args[0], "--no-sparkplug");
+  assert.strictEqual(args[1], "--test");
   assert.ok(args.includes(`--test-timeout=${DEFAULT_TEST_TIMEOUT_MS}`), "timeout must survive");
   assert.strictEqual(args[args.length - 1], "test/*.test.js", "the glob stays last");
-  assert.deepStrictEqual(args.slice(2, args.length - 1), [
+  assert.deepStrictEqual(args.slice(3, args.length - 1), [
     ...(process.platform === "win32" ? ["--test-concurrency=2"] : []),
     "--test-reporter=spec",
     "--test-reporter-destination=stdout",
