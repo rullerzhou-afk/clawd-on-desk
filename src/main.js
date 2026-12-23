@@ -1365,7 +1365,6 @@ const petWindowRuntime = createPetWindowRuntime({
   // and does exactly one final re-materialize against fresh topology at
   // whichever of its own three transition-end points comes next.
   notifyMiniTopologyChangedDuringTransition: () => _mini.notifyTopologyChangedDuringTransition(),
-  exitMiniMode: () => exitMiniMode(),
 });
 
 const dragWatchdog = createWinDragWatchdog({

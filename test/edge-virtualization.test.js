@@ -15,6 +15,7 @@ const assert = require("node:assert/strict");
 
 const createPetWindowRuntime = require("../src/pet-window-runtime");
 const { registerPetInteractionIpc } = require("../src/pet-interaction-ipc");
+const { findNearestWorkArea } = require("../src/work-area");
 
 // ── makeWindow/FakeIpcMain — copied from test/pet-window-runtime.test.js and
 // test/pet-interaction-ipc.test.js. Test files in this codebase are
@@ -229,6 +230,10 @@ function createEdgeVirtualizationHarness(overrides = {}) {
   // them at the fixed single-display default is a no-op for them.
   let displays = overrides.displays || ISSUE_690_DISPLAYS;
   let workArea = overrides.workArea || ISSUE_690_WORK_AREA;
+  const windowSize = overrides.windowSize || ISSUE_690_WINDOW_SIZE;
+  const nearestWorkArea = overrides.useRealNearestWorkArea
+    ? (cx, cy) => findNearestWorkArea(displays, workArea, cx, cy)
+    : () => workArea;
   // PR #751 Codex review #10 (rework batch B-5): mini.js and
   // pet-window-runtime.js each hold their OWN separate reference to
   // `screen`, so they need separate counters, not one shared one. mini.js's
@@ -276,16 +281,20 @@ function createEdgeVirtualizationHarness(overrides = {}) {
   // (1 per write, from the runtime's own tail-end call only) — a robust
   // ratio assertion instead of guessing an animation's exact frame count.
   let miniApplyPetWindowBoundsCallCount = 0;
+  // issue #1517: records getContainedSeam() at every mini-initiated
+  // syncHitWin(), so a test can tell whether the seam was refreshed before
+  // the hit window was clipped.
+  const miniSyncHitWinSeams = [];
 
   // PR #751 third-review D-2: getWorkArea reads the SAME mutable `workArea`
   // binding setTopology() below reassigns — so a test that widens the
   // workArea mid-run now also moves this mock's own physical clamp
   // boundary, instead of leaving it hardcoded to the original topology.
   const renderWin = overrides.renderWin || makeMutterClampedWindow({
-    x: 0, y: 721, width: ISSUE_690_WINDOW_SIZE.width, height: ISSUE_690_WINDOW_SIZE.height,
+    x: 0, y: 721, width: windowSize.width, height: windowSize.height,
   }, { getWorkArea: () => workArea });
   const hitWin = overrides.hitWin || makeWindow({
-    x: 0, y: 721, width: ISSUE_690_WINDOW_SIZE.width, height: ISSUE_690_WINDOW_SIZE.height,
+    x: 0, y: 721, width: windowSize.width, height: windowSize.height,
   });
 
   const loader = loadMiniWithElectron({ getAllDisplays: () => countedMiniGetAllDisplays() });
@@ -338,11 +347,11 @@ function createEdgeVirtualizationHarness(overrides = {}) {
     getMiniContainedSeam: () => mini.getContainedSeam(),
     getMiniPeekOffset: () => 0,
     isMiniAnimating: () => mini.getIsAnimating(),
-    getCurrentPixelSize: () => ISSUE_690_WINDOW_SIZE,
-    getEffectiveCurrentPixelSize: () => ISSUE_690_WINDOW_SIZE,
+    getCurrentPixelSize: () => windowSize,
+    getEffectiveCurrentPixelSize: () => windowSize,
     getAllowEdgePinning: () => false,
     getPrimaryWorkAreaSafe: () => workArea,
-    getNearestWorkArea: () => workArea,
+    getNearestWorkArea: nearestWorkArea,
     sendToRenderer: () => {},
     keepOutOfTaskbar: () => {},
     repositionSessionHud: () => countedRepositionSessionHud(),
@@ -372,9 +381,9 @@ function createEdgeVirtualizationHarness(overrides = {}) {
     doNotDisturb: false,
     bubbleFollowPet: false,
     pendingPermissions: [],
-    SIZES: { m: ISSUE_690_WINDOW_SIZE },
-    getCurrentPixelSize: () => ISSUE_690_WINDOW_SIZE,
-    getEffectiveCurrentPixelSize: () => ISSUE_690_WINDOW_SIZE,
+    SIZES: { m: windowSize },
+    getCurrentPixelSize: () => windowSize,
+    getEffectiveCurrentPixelSize: () => windowSize,
     getPetWindowBounds: () => runtime.getPetWindowBounds(),
     applyPetWindowBounds: (bounds, opts) => {
       miniApplyPetWindowBoundsCallCount++;
@@ -387,10 +396,13 @@ function createEdgeVirtualizationHarness(overrides = {}) {
     sendToHitWin: () => {},
     buildContextMenu: () => {},
     buildTrayMenu: () => {},
-    syncHitWin: () => runtime.syncHitWin(),
+    syncHitWin: () => {
+      miniSyncHitWinSeams.push(mini.getContainedSeam());
+      return runtime.syncHitWin();
+    },
     repositionBubbles: () => {},
     repositionSessionHud: () => countedRepositionSessionHud(),
-    getNearestWorkArea: () => workArea,
+    getNearestWorkArea: nearestWorkArea,
     clampToScreenVisual: (x, y, w, h, opts) => runtime.clampToScreenVisual(x, y, w, h, opts),
     resolveDisplayState: () => "idle",
     getSvgOverride: () => null,
@@ -424,8 +436,8 @@ function createEdgeVirtualizationHarness(overrides = {}) {
     hasPetWindow: () => true,
     getPetWindowBounds: () => runtime.getPetWindowBounds(),
     getKeepSizeAcrossDisplays: () => false,
-    getCurrentPixelSize: () => ISSUE_690_WINDOW_SIZE,
-    getEffectiveCurrentPixelSize: () => ISSUE_690_WINDOW_SIZE,
+    getCurrentPixelSize: () => windowSize,
+    getEffectiveCurrentPixelSize: () => windowSize,
     computeDragEndBounds: (bounds, size) => runtime.computeFinalDragBounds(bounds, size, runtime.clampToScreenVisual),
     applyPetWindowBounds: (bounds) => runtime.applyPetWindowBounds(bounds),
     flushRuntimeStateToPrefs: flushPrefs,
@@ -461,6 +473,9 @@ function createEdgeVirtualizationHarness(overrides = {}) {
     getMiniGetAllDisplaysCallCount: () => miniGetAllDisplaysCallCount,
     getRepositionSessionHudCallCount: () => repositionSessionHudCallCount,
     getMiniApplyPetWindowBoundsCallCount: () => miniApplyPetWindowBoundsCallCount,
+    getMiniSyncHitWinSeams: () => miniSyncHitWinSeams,
+    setDoNotDisturb: (enabled) => { miniCtx.doNotDisturb = enabled; },
+    getDoNotDisturb: () => miniCtx.doNotDisturb,
     // Batch 3 follow-up: lets a test change the effective topology mid-run,
     // to prove pendingTopologyMaterialize's eventual re-materialize actually
     // reflects the NEW displays/workArea rather than the one captured when
@@ -795,7 +810,7 @@ describe("edge virtualization cross-module integration (#690 §6.7)", () => {
     h.dispose();
   });
 
-  it("handleDisplayRemoved() during mini transitioning defers via pendingTopologyMaterialize and re-materializes against the NEW (narrower) topology once settled, without exiting mini early", () => {
+  it("handleDisplayRemoved() during mini transitioning defers via pendingTopologyMaterialize and re-materializes against the NEW (narrower) topology once settled, without exiting mini", () => {
     const widerWorkArea = { x: 0, y: 0, width: 2400, height: 1080 };
     const h = createEdgeVirtualizationHarness({
       displays: [{ id: 1, bounds: widerWorkArea, workArea: widerWorkArea }],
@@ -817,16 +832,219 @@ describe("edge virtualization cross-module integration (#690 §6.7)", () => {
     h.runtime.handleDisplayRemoved();
 
     assert.equal(h.mini.getMiniTransitioning(), true, "must still be deferred, not consumed synchronously");
-    assert.equal(h.mini.getMiniMode(), true, "handleDisplayRemoved()'s normal exitMiniMode() must not fire while transitioning");
+    assert.equal(h.mini.getMiniMode(), true, "handleDisplayRemoved() must not exit mini mode while transitioning");
 
     for (let i = 0; i < 40 && h.mini.getMiniTransitioning(); i++) mock.timers.tick(100);
     assert.equal(h.mini.getMiniTransitioning(), false, "the settle timer must have fully completed");
+    assert.equal(h.mini.getMiniMode(), true, "must remain in mini mode after the deferred topology change settles");
 
     // calcMiniX() against the NEW (narrower) workArea: 1920 - round(203*(1-0.486)) = 1816.
     assert.equal(
       h.runtime.getPetWindowBounds().x, 1816,
       "the deferred topology change must be consumed exactly once at settle, re-materializing against the NEW (narrower) workArea"
     );
+    h.dispose();
+  });
+
+  // issue #1517: unplugging a display (or the OS treating a sleeping/lid-closed
+  // one as removed) must leave mini mode active and re-snap the pet to the
+  // current / remaining display's edge, matching display-added/metrics-changed.
+  const displayA = {
+    id: 1,
+    bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+    workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+  };
+  const displayB = {
+    id: 2,
+    bounds: { x: 1920, y: 0, width: 2400, height: 1080 },
+    workArea: { x: 1920, y: 0, width: 2400, height: 1080 },
+  };
+
+  function enterSettledMini(h, wa, edge) {
+    h.runtime.applyPetWindowBounds(
+      { x: 1000, y: 721, width: ISSUE_690_WINDOW_SIZE.width, height: ISSUE_690_WINDOW_SIZE.height },
+      { force: true }
+    );
+    h.mini.enterMiniMode(wa, false, edge);
+    for (let i = 0; i < 40 && h.mini.getMiniTransitioning(); i++) mock.timers.tick(100);
+    assert.equal(h.mini.getMiniTransitioning(), false, "the settle timer must have fully completed");
+  }
+
+  it("issue #1517: handleDisplayRemoved() stays in mini mode when a different display is removed", () => {
+    const h = createEdgeVirtualizationHarness({ displays: [displayA, displayB], workArea: displayA.workArea });
+    enterSettledMini(h, displayA.workArea, "right");
+    const before = h.runtime.getPetWindowBounds();
+
+    h.setTopology({ displays: [displayA], workArea: displayA.workArea });
+    h.runtime.handleDisplayRemoved();
+
+    assert.equal(h.mini.getMiniMode(), true);
+    assert.equal(h.mini.getMiniTransitioning(), false);
+    assert.equal(h.runtime.getPetWindowBounds().x, before.x);
+    assert.equal(h.mini.getMiniEdge(), "right");
+    h.dispose();
+  });
+
+  it("issue #1517: handleDisplayRemoved() re-snaps mini mode onto the remaining display (right edge)", () => {
+    const h = createEdgeVirtualizationHarness({ displays: [displayA, displayB], workArea: displayA.workArea });
+    enterSettledMini(h, displayA.workArea, "right");
+
+    h.setTopology({ displays: [displayB], workArea: displayB.workArea });
+    h.runtime.handleDisplayRemoved();
+
+    assert.equal(h.mini.getMiniMode(), true);
+    assert.equal(h.mini.getMiniTransitioning(), false);
+    // calcMiniX() on the remaining workArea's right edge:
+    // 1920 + 2400 - round(203 * (1 - 0.486)) = 4320 - 104 = 4216.
+    assert.equal(h.runtime.getPetWindowBounds().x, 4216);
+    const bounds = h.runtime.getPetWindowBounds();
+    assert.ok(
+      bounds.y >= displayB.workArea.y &&
+      bounds.y + bounds.height <= displayB.workArea.y + displayB.workArea.height,
+      "y must stay within the remaining display's workArea"
+    );
+    assert.equal(h.mini.getMiniEdge(), "right");
+    h.dispose();
+  });
+
+  it("issue #1517: handleDisplayRemoved() re-snaps mini mode onto the remaining display (left edge)", () => {
+    const h = createEdgeVirtualizationHarness({ displays: [displayA, displayB], workArea: displayA.workArea });
+    enterSettledMini(h, displayA.workArea, "left");
+
+    h.setTopology({ displays: [displayB], workArea: displayB.workArea });
+    h.runtime.handleDisplayRemoved();
+
+    assert.equal(h.mini.getMiniMode(), true);
+    assert.equal(h.mini.getMiniTransitioning(), false);
+    // calcMiniX() on the remaining workArea's left edge:
+    // 1920 - round(203 * 0.486) = 1920 - 99 = 1821.
+    assert.equal(h.runtime.getPetWindowBounds().x, 1821);
+    const bounds = h.runtime.getPetWindowBounds();
+    assert.ok(
+      bounds.y >= displayB.workArea.y &&
+      bounds.y + bounds.height <= displayB.workArea.y + displayB.workArea.height,
+      "y must stay within the remaining display's workArea"
+    );
+    assert.equal(h.mini.getMiniEdge(), "left");
+    h.dispose();
+  });
+
+  it("issue #1517: handleDisplayRemoved() refreshes the contained seam before mini syncs the hit window", () => {
+    const h = createEdgeVirtualizationHarness({ displays: [displayA, displayB], workArea: displayA.workArea });
+    enterSettledMini(h, displayA.workArea, "right");
+    assert.deepEqual(h.mini.getContainedSeam(), { boundary: 1920, edge: "right" });
+
+    // Removing displayB turns displayA's right edge back into an outer edge,
+    // so the seam must be cleared before the hit window is clipped against it.
+    const recordedBefore = h.getMiniSyncHitWinSeams().length;
+    h.setTopology({ displays: [displayA], workArea: displayA.workArea });
+    h.runtime.handleDisplayRemoved();
+
+    const recorded = h.getMiniSyncHitWinSeams().slice(recordedBefore);
+    assert.ok(recorded.length >= 1, "handleDisplayRemoved() must sync the hit window");
+    assert.equal(recorded[0], null, "the seam must already be cleared when the first hit sync runs");
+    assert.equal(h.mini.getContainedSeam(), null);
+    assert.equal(h.mini.getMiniMode(), true);
+    h.dispose();
+  });
+
+  it("issue #1517: handleDisplayRemoved() leaves do-not-disturb enabled", () => {
+    const h = createEdgeVirtualizationHarness({ displays: [displayA, displayB], workArea: displayA.workArea });
+    enterSettledMini(h, displayA.workArea, "right");
+    h.setDoNotDisturb(true);
+
+    h.setTopology({ displays: [displayA], workArea: displayA.workArea });
+    h.runtime.handleDisplayRemoved();
+    mock.timers.tick(400);
+
+    assert.equal(h.mini.getMiniMode(), true);
+    assert.equal(h.mini.getMiniTransitioning(), false);
+    assert.equal(h.getDoNotDisturb(), true, "display removal must not run mini exit's DND cleanup");
+    h.dispose();
+  });
+
+  // issue #1517: with the real findNearestWorkArea(), a 30px-wide pet on a
+  // display's left edge has its center exactly on the neighbouring display's
+  // boundary; display removal must keep it on its own display while it exists.
+  const tripleA = {
+    id: 1,
+    bounds: { x: 0, y: 0, width: 1440, height: 1080 },
+    workArea: { x: 0, y: 0, width: 1440, height: 1080 },
+  };
+  const tripleB = {
+    id: 2,
+    bounds: { x: 1440, y: 0, width: 1440, height: 1080 },
+    workArea: { x: 1440, y: 0, width: 1440, height: 1080 },
+  };
+  const tripleC = {
+    id: 3,
+    bounds: { x: 2880, y: 0, width: 1440, height: 1080 },
+    workArea: { x: 2880, y: 0, width: 1440, height: 1080 },
+  };
+  const TINY_PET_SIZE = { width: 30, height: 30 };
+
+  function enterTinyPetOnBLeftEdge() {
+    // A plain window, not the single-workArea Mutter mock: a real compositor
+    // allows X=1425 straddling the A/B seam while A is still attached, but the
+    // mock would clamp it to B.x=1440 and reconcile would then rebase it.
+    const renderWin = makeWindow({
+      x: 2000, y: 500, width: TINY_PET_SIZE.width, height: TINY_PET_SIZE.height,
+    });
+    const h = createEdgeVirtualizationHarness({
+      displays: [tripleA, tripleB, tripleC],
+      workArea: tripleB.workArea,
+      windowSize: TINY_PET_SIZE,
+      useRealNearestWorkArea: true,
+      renderWin,
+    });
+    h.runtime.applyPetWindowBounds(
+      { x: 2000, y: 500, width: TINY_PET_SIZE.width, height: TINY_PET_SIZE.height },
+      { force: true }
+    );
+    h.mini.enterMiniMode(tripleB.workArea, false, "left");
+    for (let i = 0; i < 40 && h.mini.getMiniTransitioning(); i++) mock.timers.tick(100);
+    assert.equal(h.mini.getMiniTransitioning(), false, "the settle timer must have fully completed");
+    // calcMiniX() on B's left edge: 1440 - round(30 * 0.486) = 1425, so the
+    // 30px window's center (1425 + 15 = 1440) sits exactly on the A/B seam.
+    assert.equal(h.runtime.getPetWindowBounds().x, 1425, "sanity: settled on B's left edge");
+    return h;
+  }
+
+  it("issue #1517: handleDisplayRemoved() keeps a tiny pet on its display when its center sits on a seam", () => {
+    const h = enterTinyPetOnBLeftEdge();
+
+    h.setTopology({ displays: [tripleA, tripleB], workArea: tripleB.workArea });
+    h.runtime.handleDisplayRemoved();
+    mock.timers.tick(1000);
+
+    assert.equal(h.mini.getMiniMode(), true);
+    assert.equal(h.mini.getMiniTransitioning(), false);
+    assert.equal(h.runtime.getPetWindowBounds().x, 1425);
+    assert.equal(h.mini.getMiniEdge(), "left");
+    h.dispose();
+  });
+
+  it("issue #1517: handleDisplayRemoved() re-snaps a tiny pet when its own display is removed", () => {
+    const h = enterTinyPetOnBLeftEdge();
+
+    h.setTopology({ displays: [tripleA, tripleC], workArea: tripleA.workArea });
+    h.runtime.handleDisplayRemoved();
+    mock.timers.tick(1000);
+
+    assert.equal(h.mini.getMiniMode(), true);
+    assert.equal(h.mini.getMiniTransitioning(), false);
+    // The window center is (1440, 515): findNearestWorkArea() gives A
+    // distance 0 (it ends at x=1440) and C distance 1440, so it picks A.
+    // calcMiniX() on A's left edge: 0 - round(30 * 0.486) = -15.
+    assert.equal(h.runtime.getPetWindowBounds().x, -15);
+    const bounds = h.runtime.getPetWindowBounds();
+    assert.equal(bounds.y, 500);
+    assert.ok(
+      bounds.y >= tripleA.workArea.y &&
+      bounds.y + bounds.height <= tripleA.workArea.y + tripleA.workArea.height,
+      "y must stay within the selected display's workArea"
+    );
+    assert.equal(h.mini.getMiniEdge(), "left");
     h.dispose();
   });
 
@@ -1052,8 +1270,13 @@ describe("edge virtualization cross-module integration (#690 §6.7)", () => {
     mock.timers.tick(50); // mid-peek, still animating
 
     // A display is added, widening the workArea from 1920 to 2500 — landing
-    // WHILE the peek's own write is still in flight.
-    h.setTopology({ workArea: { x: 0, y: 0, width: 2500, height: 1080 } });
+    // WHILE the peek's own write is still in flight. The display list must
+    // change too, or getAttachedMiniWorkArea() still sees the old 1920 display.
+    const widenedWorkArea = { x: 0, y: 0, width: 2500, height: 1080 };
+    h.setTopology({
+      displays: [{ id: 1, bounds: widenedWorkArea, workArea: widenedWorkArea }],
+      workArea: widenedWorkArea,
+    });
     h.runtime.handleDisplayAdded();
 
     mock.timers.tick(300); // past the peek's own 200ms — it settles and exits
@@ -1118,7 +1341,11 @@ describe("edge virtualization cross-module integration (#690 §6.7)", () => {
     assert.equal(h.mini.getIsAnimating(), true, "sanity: peek-out is a real, in-flight animation");
     mock.timers.tick(50); // mid-peek-out, still animating
 
-    h.setTopology({ workArea: { x: 0, y: 0, width: 2500, height: 1080 } });
+    const widenedWorkArea = { x: 0, y: 0, width: 2500, height: 1080 };
+    h.setTopology({
+      displays: [{ id: 1, bounds: widenedWorkArea, workArea: widenedWorkArea }],
+      workArea: widenedWorkArea,
+    });
     h.runtime.handleDisplayAdded();
 
     mock.timers.tick(300); // past the peek-out's own 200ms -- it settles and exits
