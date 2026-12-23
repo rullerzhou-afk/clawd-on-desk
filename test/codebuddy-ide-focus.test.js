@@ -1743,9 +1743,12 @@ describe("Remote SSH local CodeBuddy app discovery", () => {
     assert.equal(await findRunningCodeBuddyMacApp({ execFile, fs: makeFs(noRoute, codeBuddyStats(stable, 998)) }), null);
   });
 
-  it("returns no Windows target without complete native reader results", async () => {
-    assert.equal(await findRunningCodeBuddyWindowsApp({ readProcessIds: null }), null);
-    assert.equal(await findRunningCodeBuddyWindowsApp({ readProcessIds: () => null, readImagePath: () => null }), null);
+  it("PR #1454 follow-up: reports incomplete Windows readers as a query error", async () => {
+    await assert.rejects(findRunningCodeBuddyWindowsApp({ readProcessIds: null }), /unavailable/);
+    await assert.rejects(findRunningCodeBuddyWindowsApp({ readProcessIds: () => null, readImagePath: () => null }), /unavailable/);
+    await assert.rejects(findRunningCodeBuddyWindowsApp({
+      readProcessIds: () => new Array(16385).fill(1), readImagePath: () => null,
+    }), /too large/);
   });
 
   it("native Windows availability still rejects ambiguous editions", async () => {
@@ -1772,10 +1775,15 @@ describe("Remote SSH local CodeBuddy app discovery", () => {
     assert.equal(createWindowsProcessIdReader({ koffi: { load: () => { throw new Error("no native reader"); } } }), null);
   });
 
-  it("process discovery failures produce no target", async () => {
+  it("PR #1454 follow-up: reports process discovery failures as query errors", async () => {
     const execFile = makeExecFile({ error: new Error("failed"), stdout: psLine(20, stable + "/Contents/MacOS/Electron") });
-    assert.equal(await findRunningCodeBuddyMacApp({ execFile, fs: makeFs(files, stats) }), null);
-    assert.equal(await findRunningCodeBuddyWindowsApp({ readProcessIds: () => { throw new Error("unavailable"); }, readImagePath: () => null }), null);
+    await assert.rejects(findRunningCodeBuddyMacApp({ execFile, fs: makeFs(files, stats) }), /failed/);
+    await assert.rejects(findRunningCodeBuddyWindowsApp({ readProcessIds: () => { throw new Error("unavailable"); }, readImagePath: () => null }), /unavailable/);
+    const controller = new AbortController();
+    controller.abort();
+    assert.equal(await findRunningCodeBuddyWindowsApp({
+      readProcessIds: () => { throw new Error("should not run"); }, readImagePath: () => null, signal: controller.signal,
+    }), null);
   });
 });
 

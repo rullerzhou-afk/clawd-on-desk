@@ -70,7 +70,7 @@ async function main() {
       getI18n: async () => ({ lang: "en", translations: ${JSON.stringify(i18n.en)} }),
       focusSession() {}, setPinned() {}, openDashboard() {}, ackCompletion: async () => {},
     }; window.settleLayout = () => new Promise(resolve => setTimeout(resolve, 75)); void 0;`);
-    for (const file of ["session-focus-unavailable.js", "session-hud-tagged-fallback.js", "session-hud-renderer.js"]) {
+    for (const file of ["session-focus-unavailable.js", "session-hud-tagged-fallback.js", "session-hud-expanded.js", "session-hud-renderer.js"]) {
       await win.webContents.executeJavaScript(`${fs.readFileSync(path.join(SRC, file), "utf8")}\nvoid 0;`);
     }
     for (const language of SUPPORTED_LANGS) {

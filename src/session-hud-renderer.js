@@ -2,6 +2,7 @@
 
 const { canOfferLocalFolder, focusUnavailableReasonKey } = globalThis.ClawdSessionFocusUnavailable;
 const { taggedFallbackTag } = globalThis.ClawdSessionHudTaggedFallback;
+const { splitHudExpandedRows } = globalThis.ClawdSessionHudExpanded;
 
 const HUD_MAX_EXPANDED_ROWS = 3;
 const HUD_MAX_EXPANDED_ROWS_LABELS = 5;
@@ -246,9 +247,7 @@ function splitHudLayout(sessions) {
   const maxRows = snapshot.hudShowStateLabels === false
     ? HUD_MAX_EXPANDED_ROWS
     : HUD_MAX_EXPANDED_ROWS_LABELS;
-  const expanded = sessions.slice(0, maxRows);
-  const folded = sessions.slice(maxRows);
-  return { expanded, folded };
+  return splitHudExpandedRows(sessions, maxRows);
 }
 
 function focusUnavailableTooltip(session) {

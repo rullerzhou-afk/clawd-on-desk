@@ -4536,6 +4536,32 @@ describe("updateSession()", () => {
     assert.strictEqual(JSON.stringify(session.recentEvents), recentEventsBefore);
   });
 
+  it("PR #1454 follow-up: touchSessionActivity broadcasts when only the activity order changes", () => {
+    const broadcasts = [];
+    const localApi = require("../src/state")(makeCtx({
+      broadcastSessionSnapshot: (snapshot) => broadcasts.push(snapshot),
+    }));
+    const codebuddy = (id, firstSeenAt, updatedAt) => ({
+      ...rawSession("idle", { updatedAt, cwd: `/tmp/${id}`, agentId: "codebuddy" }),
+      firstSeenAt,
+    });
+    try {
+      localApi.sessions.set("X", rawSession("working", { updatedAt: 100, cwd: "/tmp/X", agentId: "codex" }));
+      localApi.sessions.set("C", codebuddy("C", 200, 400));
+      localApi.sessions.set("B", codebuddy("B", 225, 450));
+      localApi.sessions.set("A", codebuddy("A", 250, 900));
+      assert.strictEqual(localApi.emitSessionSnapshot().changed, true);
+      const before = broadcasts.length;
+      assert.deepStrictEqual(broadcasts.at(-1).orderedIds, ["A", "B", "C", "X"]);
+
+      assert.strictEqual(localApi.touchSessionActivity("X", { agentId: "codex", now: 600 }), true);
+      assert.strictEqual(broadcasts.length, before + 1);
+      assert.deepStrictEqual(broadcasts.at(-1).orderedIds, ["A", "B", "C", "X"]);
+    } finally {
+      localApi.cleanup();
+    }
+  });
+
   it("touchSessionActivity does not extend a completed session awaiting acknowledgement", () => {
     update(api, { id: "codex:done", state: "idle", agentId: "codex", profileId: "local" });
     const session = api.sessions.get("codex:done");

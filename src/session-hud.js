@@ -4,6 +4,7 @@ const { BrowserWindow, screen } = require("electron");
 const path = require("path");
 const { keepOutOfTaskbar } = require("./taskbar");
 const { hasTaggedFallbackRow } = require("./session-hud-tagged-fallback");
+const { splitHudExpandedRows } = require("./session-hud-expanded");
 const { clampTextScale, scaleHeight, applyZoomToWindow } = require("./text-scale");
 const ringGeom = require("./quota-ring-geometry");
 const statusSummary = require("./session-status-summary");
@@ -212,8 +213,7 @@ function computeHudLayout(snapshot, options = {}) {
   const missing = sessions.filter((s) => !orderedSet.has(s.id));
   const visible = ordered.concat(missing).filter(isHudSession);
   const maxExpandedRows = getHudMaxExpandedRows(options.showStateLabels);
-  const expanded = visible.slice(0, maxExpandedRows);
-  const folded = visible.slice(maxExpandedRows);
+  const { expanded, folded } = splitHudExpandedRows(visible, maxExpandedRows);
   const rowCount = expanded.length + (folded.length > 0 ? 1 : 0);
   return { expanded, folded, rowCount };
 }

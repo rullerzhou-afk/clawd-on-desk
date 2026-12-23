@@ -6,6 +6,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const test = require("node:test");
 const { i18n, SUPPORTED_LANGS } = require("../src/i18n");
+const { computeHudLayout } = require("../src/session-hud").__test;
 
 class FakeClassList {
   constructor(element) { this.element = element; }
@@ -309,6 +310,7 @@ async function loadHud(sessions, openResult = { status: "ok" }) {
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "src", "session-focus-unavailable.js"), "utf8"), context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "src", "session-hud-tagged-fallback.js"), "utf8"), context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "src", "session-hud-expanded.js"), "utf8"), context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "src", "session-hud-renderer.js"), "utf8"), context);
   await flush();
   snapshotListener({ sessions, orderedIds: sessions.map((entry) => entry.id) });
@@ -774,13 +776,13 @@ test("HUD status styles update live without rearming the completion bell", async
 
 test("HUD full labels preserve attention, subagent and interruption priority and row folding", async () => {
   const rows = [
-    session("hidden", { hudHiddenByPreference: true }),
-    session("waiting", { badge: "done", pendingAttention: true }),
-    session("child", { badge: "done", activeSubagentCount: 1 }),
-    session("cancelled", { badge: "interrupted", pendingAttention: true }),
-    session("thinking", { badge: "running", state: "thinking" }),
-    session("executing", { badge: "running", state: "executing" }),
-    session("working", { badge: "running", state: "working" }),
+    session("hidden", { hudHiddenByPreference: true, updatedAt: 100 }),
+    session("waiting", { badge: "done", pendingAttention: true, updatedAt: 100 }),
+    session("child", { badge: "done", activeSubagentCount: 1, updatedAt: 100 }),
+    session("cancelled", { badge: "interrupted", pendingAttention: true, updatedAt: 100 }),
+    session("thinking", { badge: "running", state: "thinking", updatedAt: 100 }),
+    session("executing", { badge: "running", state: "executing", updatedAt: 100 }),
+    session("working", { badge: "running", state: "working", updatedAt: 100 }),
   ];
   const { root, pushSnapshot } = await loadHud(rows);
   for (const hudStateLabelStyle of ["text", "dot-text"]) {
@@ -791,6 +793,50 @@ test("HUD full labels preserve attention, subagent and interruption priority and
     assert.strictEqual(byClass(root, "row-folded").length, 1);
     assert.strictEqual(byClass(root, "dot").length, hudStateLabelStyle === "text" ? 0 : 6);
   }
+});
+
+function renderedHudRowTitles(root) {
+  return byClass(root, "row")
+    .filter((row) => !row.classList.contains("row-folded"))
+    .map((row) => byClass(row, "title")[0].textContent);
+}
+
+test("PR #1454 follow-up: HUD expands the most recently active CodeBuddy rows and matches computeHudLayout", async () => {
+  const orderedIds = ["cb5", "cb4", "cb3", "cb2", "cb1", "cb0"];
+  const updatedAt = { cb5: 500, cb4: 400, cb3: 300, cb2: 200, cb1: 100, cb0: 600 };
+  const rows = orderedIds.map((id) => session(id, { agentId: "codebuddy", updatedAt: updatedAt[id] }));
+  const snapshot = { sessions: rows, orderedIds };
+  const expected = computeHudLayout(snapshot);
+  assert.deepStrictEqual(expected.expanded.map((row) => row.id), ["cb5", "cb4", "cb3", "cb2", "cb0"]);
+  assert.deepStrictEqual(expected.folded.map((row) => row.id), ["cb1"]);
+  const hud = await loadHud(rows);
+  assert.deepStrictEqual(renderedHudRowTitles(hud.root), expected.expanded.map((row) => row.id));
+  assert.strictEqual(byClass(hud.root, "row-folded").length, 1);
+
+  const compact = computeHudLayout(snapshot, { showStateLabels: false });
+  assert.deepStrictEqual(compact.expanded.map((row) => row.id), ["cb5", "cb4", "cb0"]);
+  hud.pushSnapshot(rows, { hudShowStateLabels: false });
+  assert.deepStrictEqual(renderedHudRowTitles(hud.root), compact.expanded.map((row) => row.id));
+  assert.strictEqual(byClass(hud.root, "row-folded").length, 1);
+});
+
+test("PR #1454 follow-up: HUD expands the first rows when no CodeBuddy session exists", async () => {
+  const rows = Array.from({ length: 6 }, (_, index) => session(`s${index}`, { updatedAt: 600 - index }));
+  const snapshot = { sessions: rows, orderedIds: rows.map((row) => row.id) };
+  const hud = await loadHud(rows);
+  assert.deepStrictEqual(
+    renderedHudRowTitles(hud.root),
+    computeHudLayout(snapshot).expanded.map((row) => row.id)
+  );
+  assert.deepStrictEqual(renderedHudRowTitles(hud.root), ["s0", "s1", "s2", "s3", "s4"]);
+  assert.strictEqual(byClass(hud.root, "row-folded").length, 1);
+
+  hud.pushSnapshot(rows, { hudShowStateLabels: false });
+  assert.deepStrictEqual(
+    renderedHudRowTitles(hud.root),
+    computeHudLayout(snapshot, { showStateLabels: false }).expanded.map((row) => row.id)
+  );
+  assert.deepStrictEqual(renderedHudRowTitles(hud.root), ["s0", "s1", "s2"]);
 });
 
 test("completed temporary chat preference changes HUD rows while Dashboard keeps the same sessions", async () => {

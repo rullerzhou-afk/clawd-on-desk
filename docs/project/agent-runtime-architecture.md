@@ -435,11 +435,18 @@ Bash/Read 等工具审批。主会话结束覆盖该会话全部子代理，子�
 由原生流程接管，既不发送 allow/deny，也不等客户端的 600 秒 hook 超时。迟到按钮、
 热键与自动化回调不能重新决定已退出 pending 的请求。
 
-CodeBuddy 卡片顺序使用状态机记录的 firstSeenAt（首次接受真实生命周期事件），后续
-工具、提示、完成、通知不改变该时间；Dashboard/HUD 因而不会随并行任务交替上报而交换
-位置。其他 agent 仍按 updatedAt 排序，菜单仍按状态优先级；最近会话摘要、时间显示、
-超时清理继续使用 updatedAt。firstSeenAt 是主进程生成的显示顺序，不接受 hook 输入，
-SessionEnd 删除后重新观察才分配新值。
+CodeBuddy 卡片连成一组参与排序：整组的时间取组内最大的 updatedAt（最近活动），再与其他
+会话的 updatedAt 比较，新的在前，时间相同时 CodeBuddy 组在前；组内按状态机记录的
+firstSeenAt（首次接受真实生命周期事件）从新到旧固定，firstSeenAt 缺失或非正时回退
+updatedAt，再相同按 id。后续工具、提示、完成、通知不改变 firstSeenAt，Dashboard 列表
+中的组内先后不随并行任务交替上报而交换，但整组会随组内最近活动移动。Dashboard 按主机
+分区，本机在最前，远程主机按各自最近活动新的在前；每台主机内部沿用同一组规则，整组时间
+只取该主机自己的 CodeBuddy。HUD 展开行取可见会话里最近活动的若干行（不超过行数上限），
+时间相同时列表靠前的优先，展开/折叠内保持列表顺序，主进程与界面共用同一选择规则；快照
+签名包含活动顺序，展开行变化时也会刷新，所以打开得早但正在干活的 CodeBuddy 会话仍会展开。
+其他 agent 仍按 updatedAt 排序，菜单仍按状态优先级；最近会话摘要、时间显示、超时清理继续
+使用 updatedAt。firstSeenAt 是主进程生成的显示顺序，不接受 hook 输入，SessionEnd 删除后
+重新观察才分配新值。
 
 只有 macOS / Windows 上的远程 CodeBuddy IDE 会话需要 session-focus-runtime.js 查询本机应用。
 多个会话共享查询结果，应用打开或关闭时只刷新快照；普通终端与审批卡片仍走原有跳转路径。

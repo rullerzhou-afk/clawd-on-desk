@@ -385,17 +385,49 @@ describe("session HUD layout", () => {
     assert.strictEqual(rowCount, constants.HUD_MAX_EXPANDED_ROWS + 1);
   });
 
-  it("respects orderedIds for picking the expanded set (most recent first)", () => {
+  it("keeps orderedIds order for the expanded rows and folds the least recent", () => {
     const sessions = [
-      mkSession("old"),
-      mkSession("newest"),
-      mkSession("middle"),
-      mkSession("oldest"),
+      mkSession("old", { updatedAt: 2000 }),
+      mkSession("newest", { updatedAt: 4000 }),
+      mkSession("middle", { updatedAt: 3000 }),
+      mkSession("oldest", { updatedAt: 1000 }),
     ];
     const orderedIds = ["newest", "middle", "old", "oldest"];
     const { expanded, folded } = computeHudLayout({ sessions, orderedIds }, { showStateLabels: false });
     assert.deepStrictEqual(expanded.map((s) => s.id), ["newest", "middle", "old"]);
     assert.deepStrictEqual(folded.map((s) => s.id), ["oldest"]);
+  });
+
+  it("PR #1454 follow-up: expands the most recently active CodeBuddy rows while preserving list order", () => {
+    const orderedIds = ["cb5", "cb4", "cb3", "cb2", "cb1", "cb0"];
+    const updatedAt = { cb5: 500, cb4: 400, cb3: 300, cb2: 200, cb1: 100, cb0: 600 };
+    const sessions = orderedIds.slice().reverse().map((id) =>
+      mkSession(id, { agentId: "codebuddy", updatedAt: updatedAt[id] }));
+    const snapshot = { sessions, orderedIds };
+    const labeled = computeHudLayout(snapshot);
+    assert.deepStrictEqual(labeled.expanded.map((s) => s.id), ["cb5", "cb4", "cb3", "cb2", "cb0"]);
+    assert.deepStrictEqual(labeled.folded.map((s) => s.id), ["cb1"]);
+    assert.strictEqual(labeled.rowCount, constants.HUD_MAX_EXPANDED_ROWS_LABELS + 1);
+
+    const compact = computeHudLayout(snapshot, { showStateLabels: false });
+    assert.deepStrictEqual(compact.expanded.map((s) => s.id), ["cb5", "cb4", "cb0"]);
+    assert.deepStrictEqual(compact.folded.map((s) => s.id), ["cb3", "cb2", "cb1"]);
+    assert.strictEqual(compact.rowCount, constants.HUD_MAX_EXPANDED_ROWS + 1);
+  });
+
+  it("PR #1454 follow-up: expands the first rows unchanged when no CodeBuddy session exists", () => {
+    const orderedIds = ["s0", "s1", "s2", "s3", "s4", "s5"];
+    const sessions = orderedIds.map((id, index) =>
+      mkSession(id, { updatedAt: 600 - index }));
+    const snapshot = { sessions, orderedIds };
+    assert.deepStrictEqual(
+      computeHudLayout(snapshot).expanded.map((s) => s.id),
+      orderedIds.slice(0, constants.HUD_MAX_EXPANDED_ROWS_LABELS)
+    );
+    assert.deepStrictEqual(
+      computeHudLayout(snapshot, { showStateLabels: false }).expanded.map((s) => s.id),
+      orderedIds.slice(0, constants.HUD_MAX_EXPANDED_ROWS)
+    );
   });
 
   it("excludes headless sessions from both expanded and folded counts", () => {

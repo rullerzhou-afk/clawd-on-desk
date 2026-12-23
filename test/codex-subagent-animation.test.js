@@ -763,6 +763,7 @@ it("HUD shows effective busy state and postpones its unread bell while preservin
   const context = vm.createContext({ document: { getElementById: () => ({}) },
     ClawdSessionFocusUnavailable: { canOfferLocalFolder() {}, focusUnavailableReasonKey() {} },
     ClawdSessionHudTaggedFallback: { taggedFallbackTag() {} },
+    ClawdSessionHudExpanded: { splitHudExpandedRows() { return { expanded: [], folded: [] }; } },
   });
   vm.runInContext(source.slice(0, source.lastIndexOf("init().catch")), context);
   const session = { id: key("parent"), state: "idle", badge: "done", effectiveState: "juggling",

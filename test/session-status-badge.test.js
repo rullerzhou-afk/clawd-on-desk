@@ -431,7 +431,7 @@ describe("attention marker window", () => {
   it("loads its own page and clears only visible rows, leaving a folded event until Dashboard opens", () => {
     const { hud } = createMarkerHarness();
     const sessions = Array.from({ length: 6 }, (_, i) => ({
-      id: String(i), state: "working", badge: "running",
+      id: String(i), state: "working", badge: "running", updatedAt: 100,
     }));
     hud.syncSessionHud({ sessions });
     assert.strictEqual(hud.getStatusBadgeWindow(), null);
@@ -440,7 +440,7 @@ describe("attention marker window", () => {
     hud.broadcastSessionSnapshot({ sessions });
     assert.strictEqual(hud.getStatusBadgeWindow(), null);
 
-    const done = { id: "5", state: "idle", badge: "done", updatedAt: Date.now(), requiresCompletionAck: true };
+    const done = { id: "5", state: "idle", badge: "done", updatedAt: 50, requiresCompletionAck: true };
     sessions[5] = done;
     hud.broadcastSessionSnapshot({ sessions });
     const marker = hud.getStatusBadgeWindow();
@@ -456,6 +456,21 @@ describe("attention marker window", () => {
     assert.strictEqual(sessions[0].pendingAttention, true);
     hud.broadcastSessionSnapshot({ sessions });
     assert.strictEqual(marker.isVisible(), false);
+    hud.cleanup();
+  });
+
+  it("PR #1454 follow-up: keeps the marker hidden when the completed row expands as the most recent", () => {
+    const { hud } = createMarkerHarness();
+    const sessions = Array.from({ length: 6 }, (_, i) => ({
+      id: String(i), state: "working", badge: "running", updatedAt: 100,
+    }));
+    hud.syncSessionHud({ sessions });
+    hud.getWindow().webContents.emit("did-finish-load");
+    const done = { id: "5", state: "idle", badge: "done", updatedAt: 300, requiresCompletionAck: true };
+    sessions[5] = done;
+    hud.syncSessionHud({ sessions });
+    assert.strictEqual(hud.getStatusBadgeWindow(), null);
+    assert.strictEqual(done.requiresCompletionAck, true);
     hud.cleanup();
   });
 

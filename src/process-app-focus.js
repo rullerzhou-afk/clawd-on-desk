@@ -494,13 +494,13 @@ function uniqueCodeBuddyConversationApp(apps) {
   return capable.length > 1 ? { ambiguous: true } : capable[0] || null;
 }
 
+// Keep a query failure distinct from "not running"; otherwise the user is told
+// to open an app that is already running.
 function findRunningCodeBuddyMacApp({ execFile, fs: fsApi = fs, signal } = {}) {
-  const output = new Promise(resolve => {
-    try {
-      execFile("ps", ["-ww", "-axo", "pid=,comm="],
-        { timeout: 1000, encoding: "utf8", maxBuffer: 2 * 1024 * 1024, env: { ...process.env, LC_ALL: "C" }, signal },
-        (error, stdout) => resolve(error ? "" : stdout));
-    } catch { resolve(""); }
+  const output = new Promise((resolve, reject) => {
+    execFile("ps", ["-ww", "-axo", "pid=,comm="],
+      { timeout: 1000, encoding: "utf8", maxBuffer: 2 * 1024 * 1024, env: { ...process.env, LC_ALL: "C" }, signal },
+      (error, stdout) => (error ? reject(error) : resolve(stdout)));
   });
   return output.then(async stdout => {
     const bundles = new Set();
@@ -520,10 +520,17 @@ function findRunningCodeBuddyMacApp({ execFile, fs: fsApi = fs, signal } = {}) {
 async function findRunningCodeBuddyWindowsApp({ fs: fsApi = fs, signal,
   readProcessIds = getWindowsProcessIdReader(), readImagePath = getWindowsImagePathReader() } = {}) {
   // Poll in-process only. Spawning PowerShell can flash a console on Windows.
-  if (!readProcessIds || !readImagePath || signal?.aborted) return null;
-  let processIds;
-  try { processIds = readProcessIds(); } catch { return null; }
-  if (!Array.isArray(processIds) || processIds.length > 16384) return null;
+  if (signal?.aborted) return null;
+  if (!readProcessIds || !readImagePath) {
+    throw new Error("CodeBuddy process enumeration is unavailable");
+  }
+  const processIds = readProcessIds();
+  if (!Array.isArray(processIds)) {
+    throw new Error("CodeBuddy process enumeration is unavailable");
+  }
+  if (processIds.length > 16384) {
+    throw new Error("CodeBuddy process enumeration is too large");
+  }
   const directories = new Map();
   for (const value of processIds) {
     const processId = pid(value);
