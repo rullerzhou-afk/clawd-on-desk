@@ -2186,7 +2186,8 @@ function clearCloudlingPointerBridge(objectEl = clawdEl) {
  */
 function getAssetUrl(file) {
   if (!file) return "";
-  if (file.endsWith(".svg") || !_sourceAssetsPath) {
+  // Any letter case: an SVG must always come from the sanitized directory.
+  if (file.toLowerCase().endsWith(".svg") || !_sourceAssetsPath) {
     return `${_assetsPath}/${file}`;
   }
   return `${_sourceAssetsPath}/${file}`;

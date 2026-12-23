@@ -159,3 +159,49 @@ test("collectSafeRasterRefs collects only safe relative png and webp dependencie
   assert.ok(!refs.has("../outside.png"));
   assert.ok(!refs.has("pattern.svg"));
 });
+
+test("sanitizeSvg never keeps an XML declaration that names another charset", () => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>';
+  for (const declaration of [
+    '<?xml version="1.0" encoding="ISO-2022-JP"?>',
+    "<?xml version='1.0' encoding='UTF-7'?>",
+    '<?xml version="1.0" encoding = "utf-16" standalone="yes"?>',
+    '<?xml version="1.0" encoding="UTF-8" encoding="ISO-2022-JP"?>',
+  ]) {
+    assert.strictEqual(
+      sanitizeSvg(`${declaration}\n${svg}`),
+      `<?xml version="1.0" encoding="UTF-8"?>\n${svg}`,
+      declaration
+    );
+  }
+});
+
+test("sanitizeSvg keeps common UTF-8 declarations unchanged", () => {
+  for (const declaration of [
+    '<?xml version="1.0"?>',
+    "<?xml version='1.0' encoding='utf-8'?>",
+    '<?xml version="1.0" encoding="UTF-8" standalone="no"?>',
+  ]) {
+    const svg = `${declaration}\n<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>`;
+    assert.strictEqual(sanitizeSvg(svg), svg);
+  }
+});
+
+test("sanitizeSvg removes a DOCTYPE and every declaration in its internal subset", () => {
+  const sanitized = sanitizeSvg([
+    '<?xml version="1.0"?>',
+    '<!DOCTYPE svg [<!ATTLIST svg onload CDATA "alert(1)" ><!ENTITY junk "x><!--" >]><!-- -->',
+    '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>',
+  ].join("\n"));
+
+  assert.ok(!/<!(?!--)/.test(sanitized), sanitized);
+  assert.ok(!sanitized.includes("onload"), sanitized);
+  assert.ok(sanitized.includes("<rect/>"), sanitized);
+});
+
+test("sanitizeSvg leaves no text outside the root after removing a DOCTYPE", () => {
+  assert.strictEqual(
+    sanitizeSvg('<!DOCTYPE svg [<!ENTITY a "b">]><svg xmlns="http://www.w3.org/2000/svg"><text>ok</text></svg>'),
+    '<svg xmlns="http://www.w3.org/2000/svg"><text>ok</text></svg>'
+  );
+});

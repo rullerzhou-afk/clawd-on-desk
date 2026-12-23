@@ -31,14 +31,17 @@ function externalAssetsSourceDir(themeDir) {
 // v3: the XML declaration keeps its closing "?" (v2 caches wrote `<?xml ...>`).
 // v4: only a leading XML declaration survives; other processing instructions
 // are removed from cached SVGs.
-const CACHE_META_VERSION = 4;
+// v5: DOCTYPE declarations and non-UTF-8 encodings are removed, and SVG
+// extensions match in any letter case.
+const CACHE_META_VERSION = 5;
+const MIGRATABLE_CACHE_META_VERSIONS = new Set([2, 3, 4, CACHE_META_VERSION]);
 
 function emptyCacheMeta() {
   return { version: CACHE_META_VERSION, svgs: {}, rasters: {} };
 }
 
 function normalizeCacheMeta(value) {
-  if (value && (value.version === CACHE_META_VERSION || value.version === 3 || value.version === 2)) {
+  if (value && MIGRATABLE_CACHE_META_VERSIONS.has(value.version)) {
     const stale = value.version !== CACHE_META_VERSION;
     return {
       meta: {
@@ -212,7 +215,7 @@ function resolveExternalAssetsDir(themeId, themeDir, opts = {}) {
       try { stat = fs.statSync(srcFile); } catch { continue; }
       if (!stat.isFile()) continue;
 
-      if (file.endsWith(".svg")) {
+      if (file.toLowerCase().endsWith(".svg")) {
         const cachedSvgPath = path.join(cacheDir, file);
         const cached = cacheMeta.svgs[file];
         let sanitized = null;

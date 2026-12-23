@@ -83,11 +83,26 @@ describe("theme-assets-cache SVG and raster sync", () => {
     assert.ok(!sanitized.includes("<script"));
     assert.strictEqual(fs.readFileSync(path.join(cacheDir, "spritesheet.webp"), "utf8"), "fake-webp");
     assert.strictEqual(fs.readFileSync(path.join(cacheDir, "nested", "sheet.png"), "utf8"), "fake-png");
-    assert.strictEqual(cacheMeta.version, 4);
+    assert.strictEqual(cacheMeta.version, 5);
     assert.ok(cacheMeta.svgs["idle.svg"]);
     assert.ok(cacheMeta.rasters["spritesheet.webp"]);
     assert.ok(cacheMeta.rasters["nested/sheet.png"]);
     assert.ok(!cacheMeta.rasters["#frame"]);
+  });
+
+  it("sanitizes SVGs whose extension is not lower case", () => {
+    const fixture = makeFixture("upper-case-svg", {
+      "idle.SVG": '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect/></svg>',
+    });
+
+    const cacheDir = resolveExternalAssetsDir(fixture.themeId, fixture.themeDir, {
+      themeCacheDir: fixture.themeCacheDir,
+    });
+
+    assert.strictEqual(
+      fs.readFileSync(path.join(cacheDir, "idle.SVG"), "utf8"),
+      '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'
+    );
   });
 
   it("rewrites SVGs cached under the v2 meta, which lost the XML declaration's closing ?", () => {
@@ -107,7 +122,7 @@ describe("theme-assets-cache SVG and raster sync", () => {
     resolveExternalAssetsDir(fixture.themeId, fixture.themeDir, { themeCacheDir: fixture.themeCacheDir });
 
     assert.ok(fs.readFileSync(path.join(cacheDir, "idle.svg"), "utf8").startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
-    assert.strictEqual(readCacheMeta(fixture.themeCacheDir, fixture.themeId).version, 4);
+    assert.strictEqual(readCacheMeta(fixture.themeCacheDir, fixture.themeId).version, 5);
   });
 
   it("invalidates v3 SVG caches so processing instructions are removed", () => {
@@ -137,7 +152,7 @@ describe("theme-assets-cache SVG and raster sync", () => {
     const sanitized = fs.readFileSync(path.join(cacheDir, "idle.svg"), "utf8");
     assert.ok(!sanitized.includes("xml-stylesheet"), sanitized);
     assert.ok(!sanitized.includes("bad.example"), sanitized);
-    assert.strictEqual(readCacheMeta(fixture.themeCacheDir, fixture.themeId).version, 4);
+    assert.strictEqual(readCacheMeta(fixture.themeCacheDir, fixture.themeId).version, 5);
   });
 
   it("rejects missing SVG raster dependencies in strict mode", () => {
@@ -248,7 +263,7 @@ describe("theme-assets-cache SVG and raster sync", () => {
     const sanitized = fs.readFileSync(path.join(cacheAssetsDir, "idle.svg"), "utf8");
     const cacheMeta = readCacheMeta(fixture.themeCacheDir, fixture.themeId);
 
-    assert.strictEqual(cacheMeta.version, 4);
+    assert.strictEqual(cacheMeta.version, 5);
     assert.ok(cacheMeta.svgs["idle.svg"]);
     assert.ok(cacheMeta.rasters["spritesheet.webp"]);
     assert.ok(sanitized.includes("<image"));

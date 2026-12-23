@@ -29,6 +29,18 @@ const ANIMATION_TAGS = new Set(["animate", "animatetransform", "animatemotion", 
 const DYNAMIC_VALUE_ATTRS = ["from", "to", "by", "values"];
 const DYNAMIC_JAVASCRIPT_RE = /javascript\s*:/i;
 
+// The sanitizer works on a decoded string and its output is written as UTF-8.
+// A declaration that names another charset would make Chromium decode different
+// characters from the ones checked here, so only these forms are kept as is.
+const SAFE_XML_DECLARATION_RE = /^\?xml\s+version\s*=\s*(["'])1\.[01]\1(?:\s+encoding\s*=\s*(["'])utf-8\2)?(?:\s+standalone\s*=\s*(["'])(?:yes|no)\3)?\s*\?$/i;
+const CANONICAL_XML_DECLARATION = '?xml version="1.0" encoding="UTF-8"?';
+
+function isMarkupDeclaration(node) {
+  return node.type === "directive"
+    && typeof node.data === "string"
+    && node.data.startsWith("!");
+}
+
 function xmlLocalName(name) {
   const qualified = typeof name === "string" ? name.toLowerCase() : "";
   const separator = qualified.lastIndexOf(":");
@@ -97,6 +109,7 @@ function sanitizeSvg(svgContent) {
   const doc = parseDocument(svgContent, { xmlMode: true });
   sanitizeNode(doc);
   restoreProcessingInstructionEnds(doc);
+  removeTopLevelText(doc);
   return render.default(doc, { xmlMode: true });
 }
 
@@ -122,6 +135,7 @@ function restoreProcessingInstructionEnds(doc) {
 
     if (isXmlDeclaration) {
       if (!data.endsWith("?")) child.data += "?";
+      if (!SAFE_XML_DECLARATION_RE.test(child.data)) child.data = CANONICAL_XML_DECLARATION;
       continue;
     }
     if (child.type === "directive" && data.startsWith("?")) {
@@ -129,6 +143,15 @@ function restoreProcessingInstructionEnds(doc) {
       i--;
     }
   }
+}
+
+// XML allows only whitespace outside the root element. Removing a DOCTYPE with
+// an internal subset can leave its tail ("]>") behind as text, which would make
+// the whole document malformed.
+function removeTopLevelText(doc) {
+  doc.children = (doc.children || []).filter(
+    (child) => child.type !== "text" || /^\s*$/.test(child.data || "")
+  );
 }
 
 function collectSafeRasterRefs(svgContent, sourceAssetsDir) {
@@ -282,6 +305,13 @@ function sanitizeNode(node) {
 
   for (let i = node.children.length - 1; i >= 0; i--) {
     const child = node.children[i];
+
+    // A DOCTYPE can declare default attributes (<!ATTLIST svg onload ...>) that
+    // Chromium applies but that never appear on the parsed elements.
+    if (isMarkupDeclaration(child)) {
+      node.children.splice(i, 1);
+      continue;
+    }
 
     if (child.type === "tag" || child.type === "script" || child.type === "style") {
       const tagName = xmlLocalName(child.name);

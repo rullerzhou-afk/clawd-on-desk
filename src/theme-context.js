@@ -36,7 +36,7 @@ function createThemeContext(theme, options = {}) {
       return path.join(assetsSvgDir, safeFilename);
     }
 
-    if (safeFilename.endsWith(".svg")) {
+    if (safeFilename.toLowerCase().endsWith(".svg")) {
       return path.join(theme._assetsDir || getThemeAssetsSourceDir(), safeFilename);
     }
     return path.join(getThemeAssetsSourceDir(), safeFilename);
