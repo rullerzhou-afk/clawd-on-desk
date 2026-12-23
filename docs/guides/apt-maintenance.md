@@ -47,6 +47,11 @@ v1.8.0:
 - Second publication, rehearsed before tagging (`publish=true`, `initial=false`, main `f70d491b`, same packages): [51050887994](https://github.com/rullerzhou-afk/clawd-on-desk/actions/runs/51050887994), 70 seconds. `InRelease` got a new date, the package index was unchanged, and `verify-live` passed on a Raspberry Pi 5 (Debian 13).
 - Release event: `Request APT publication` [51061881221](https://github.com/rullerzhou-afk/clawd-on-desk/actions/runs/51061881221) started the publisher [51061910582](https://github.com/rullerzhou-afk/clawd-on-desk/actions/runs/51061910582) (53 seconds), which finished about a minute after the release. The source keeps 1.8.0, 1.7.0 and 1.6.0 and retired 1.5.0. The previous `Packages.gz` stayed available by hash, and `verify-live` reported version 1.8.0. The four-system upgrade acceptance was not rerun for this release.
 
+v1.8.1:
+
+- No rehearsal before tagging, because the source had been published the day before. `verify-live` passed on a Raspberry Pi 5 (Debian 13) and reported version 1.8.0.
+- Release event: `Request APT publication` [51302074641](https://github.com/rullerzhou-afk/clawd-on-desk/actions/runs/51302074641) started the publisher [51302109609](https://github.com/rullerzhou-afk/clawd-on-desk/actions/runs/51302109609) (56 seconds), which finished about 70 seconds after the release. The source keeps 1.8.1, 1.8.0 and 1.7.0 and retired 1.6.0. The SHA256 of the 1.8.1 package in the index matches the release asset, the previous `Packages.gz` stayed available by hash, and `verify-live` reported version 1.8.1. The four-system upgrade acceptance was not rerun for this release.
+
 **Still to verify** (not yet done):
 
 - On a real Linux desktop: the update notification, the "Update with APT" button, and opening the guide.
