@@ -22,4 +22,11 @@ Thanks to first-time contributor @yyanyan1211, who reported these problems priva
 
 ### Validation Status
 
-Draft package checks have not been run yet. Results and untested items will be added here before v1.8.1 is published.
+Validated with the v1.8.1 draft packages on 2026-12-23:
+
+- **Malicious theme samples (macOS arm64 and Windows x64):** five test themes ran a script or contacted another address in v1.8.0. With the same data, none of them did in v1.8.1, whether they were already installed or newly imported. On Windows this includes a theme that points to a network share.
+- **macOS:** both apps are Developer ID signed, notarized and stapled. The arm64 app was tested in an isolated profile, where five existing themes still displayed normally.
+- **Windows (x64, Windows 11):** a silent upgrade from v1.8.0 finished in about 14 seconds and left the settings and the AI tools' hook files byte-identical. Clawd then started normally on the desktop.
+- **CI:** the tag build ran the full test suite on Windows, macOS and Linux, the native package audits for all five packages and macOS notarization.
+
+**Not tested** with the draft packages: running on an Intel Mac or Windows arm64, and Linux packages on a real desktop. The in-app update from v1.8.0 to v1.8.1 and the APT source update can only be checked after publishing.
