@@ -92,6 +92,7 @@ test("explicit contexts resolve independent external asset paths without active-
     const ctxB = createThemeContext(themeB, fixture);
 
     assert.strictEqual(ctxA.resolveAssetPath("idle.svg"), path.join(cacheA, "idle.svg"));
+    assert.strictEqual(ctxA.resolveAssetPath("idle.SVG"), path.join(cacheA, "idle.SVG"));
     assert.strictEqual(ctxB.resolveAssetPath("idle.svg"), path.join(cacheB, "idle.svg"));
     assert.strictEqual(ctxA.resolveAssetPath("idle.apng"), path.join(themeADir, "assets", "idle.apng"));
     assert.strictEqual(ctxB.resolveAssetPath("idle.apng"), path.join(themeBDir, "assets", "idle.apng"));

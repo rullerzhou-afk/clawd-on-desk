@@ -9984,6 +9984,7 @@
     "sunfleeting-debug", "du-xinyi", "AllanOliveiraM", "RyanChenJJH", "alwinecor",
     "rexxless", "commiyou", "richard-kramer",
     "RomanticTinkerer", "guiFrcs", "Seraph310", "ricxJr", "YuLaiZ", "PGTea", "wbluke", "HugeFanOfElon",
+    "yyanyan1211",
   ];
 
   root.ClawdSettingsI18n = {

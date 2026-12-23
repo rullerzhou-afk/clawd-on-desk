@@ -654,7 +654,13 @@ function createSettingsAnimationOverridesMain(options = {}) {
         const ext = path.extname(entry.name).toLowerCase();
         if (!ANIMATION_OVERRIDE_ASSET_EXTS.has(ext)) continue;
         if (seen.has(entry.name)) continue;
-        const absPath = resolveAnimationAssetAbsPath(entry.name, theme) || path.join(dir, entry.name);
+        let absPath = resolveAnimationAssetAbsPath(entry.name, theme);
+        if (!absPath) {
+          // This SVG has no sanitized copy. The preview page would run scripts in
+          // its source, and the pet could not show it anyway, so leave it out.
+          if (ext === ".svg" && !theme._builtin) continue;
+          absPath = path.join(dir, entry.name);
+        }
         const preview = buildAnimationAssetPreview(entry.name, theme, absPath);
         const probe = buildAnimationAssetProbe(entry.name, theme, absPath);
         assets.push({

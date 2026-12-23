@@ -484,6 +484,7 @@ globalThis.__rendererTest = {
   hideAccessory,
   accessoryFollowTick,
   applyEyeMove,
+  getAssetUrl,
   setBodyTargetForTest(value) { bodyTarget = value; },
   setUseLayeredTrackingForTest(value) { _useLayeredTracking = value; },
   setPendingSystemWakeId(value) { pendingSystemWakeId = value; },
@@ -4370,6 +4371,28 @@ describe("renderer first-frame recovery", () => {
     }
     assert.strictEqual(retry(h), 0);
     assert.strictEqual(h.api.pendingNext, null);
+  });
+});
+
+describe("renderer asset URLs", () => {
+  it("keeps every asset file name inside the theme's asset directory", () => {
+    const harness = createRendererHarness({
+      themeConfig: { assetsPath: "file:///cache/theme/assets", sourceAssetsPath: "file:///themes/theme/assets" },
+    });
+
+    for (const [file, url] of [
+      ["idle.svg", "file:///cache/theme/assets/idle.svg"],
+      ["idle.SVG", "file:///cache/theme/assets/idle.SVG"],
+      ["idle.png", "file:///themes/theme/assets/idle.png"],
+      ["my idle.svg", "file:///cache/theme/assets/my%20idle.svg"],
+      ["\n/../../../themes/theme/assets/idle.svg", null],
+      ["%2e%2e\\%2e%2e\\idle.svg", null],
+      ["idle.png?.svg", null],
+    ]) {
+      const actual = new URL(harness.api.getAssetUrl(file)).href;
+      if (url) assert.strictEqual(actual, url);
+      else assert.match(actual, /^file:\/\/\/cache\/theme\/assets\/[^/?#]+$/, file);
+    }
   });
 });
 

@@ -3,12 +3,15 @@
 const path = require("path");
 
 const DANGEROUS_TAGS = new Set([
-  "script", "foreignobject", "iframe", "embed", "object", "applet",
+  "script", "foreignobject", "iframe", "frame", "frameset", "embed", "object", "applet",
   "meta", "link", "base", "form", "input", "textarea", "button",
 ]);
 const DANGEROUS_ATTR_RE = /^on/i;
-const DANGEROUS_HREF_RE = /^\s*javascript\s*:/i;
-const EXTERNAL_RESOURCE_RE = /^\s*(?:\/\/|(https?|data|file|ftp)\s*:)/i;
+const XHTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
+const URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*\s*:/i;
+// Also covers "//host" and "\\host": Windows opens those as a network share
+// and may sign in to it with the user's account.
+const ROOTED_PATH_RE = /^[\\/]/;
 const PATH_TRAVERSAL_RE = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
 const HREF_ATTRS = new Set(["href", "src", "action", "formaction"]);
 const SVG_URL_ATTRS = new Set([
@@ -23,11 +26,29 @@ const SVG_URL_ATTRS = new Set([
   "marker-end",
   "cursor",
 ]);
-const WINDOWS_ABSOLUTE_PATH_RE = /^[a-zA-Z]:[\\/]/;
-const ROOT_ABSOLUTE_PATH_RE = /^[\\/](?![\\/])/;
 const ANIMATION_TAGS = new Set(["animate", "animatetransform", "animatemotion", "set"]);
 const DYNAMIC_VALUE_ATTRS = ["from", "to", "by", "values"];
 const DYNAMIC_JAVASCRIPT_RE = /javascript\s*:/i;
+
+// Ways to load a file from CSS without url(). Their address can come from a
+// variable or an attribute, so it cannot be checked here.
+const UNCHECKED_CSS_LOAD_RE = /@import|image-set\(|(?:^|[^\w-])(?:image|src)\(/i;
+// CSS closes an open bracket at the end of the text. Both patterns always match
+// once they find "url(", so a crafted file cannot make them slow.
+const CSS_URL_RE = /url\s*\(([^)]*)(?:\)|$)/gi;
+const CSS_URL_TARGET_RE = /url\(\s*(?:"([^"]*)|'([^']*)|([^)]*))/gi;
+
+// The sanitizer works on a decoded string and its output is written as UTF-8.
+// A declaration that names another charset would make Chromium decode different
+// characters from the ones checked here, so only these forms are kept as is.
+const SAFE_XML_DECLARATION_RE = /^\?xml\s+version\s*=\s*(["'])1\.[01]\1(?:\s+encoding\s*=\s*(["'])utf-8\2)?(?:\s+standalone\s*=\s*(["'])(?:yes|no)\3)?\s*\?$/i;
+const CANONICAL_XML_DECLARATION = '?xml version="1.0" encoding="UTF-8"?';
+
+// Element and attribute names are written back unescaped, so only plain ASCII
+// names (with an optional prefix, such as xlink:href) are accepted. XML itself
+// allows more, but SVG needs no others.
+const SAFE_XML_NAME_RE = /^[A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?$/;
+const XML_WHITESPACE_RE = /^[ \t\r\n]*$/;
 
 function xmlLocalName(name) {
   const qualified = typeof name === "string" ? name.toLowerCase() : "";
@@ -35,24 +56,18 @@ function xmlLocalName(name) {
   return separator >= 0 ? qualified.slice(separator + 1) : qualified;
 }
 
-function normalizeCssSecurityText(value) {
-  if (typeof value !== "string" || !value) return value || "";
-  const withoutComments = value.replace(/\/\*[\s\S]*?\*\//g, "");
-  const decodedEscapes = withoutComments.replace(
-    /\\([0-9a-f]{1,6})(?:\r\n|[\t\n\f\r ])?|\\([^\n\f\r])/gi,
+// Only for checking; the result is never written back. An escaped quote or
+// bracket belongs to the value and does not end it, so it becomes "_".
+function decodeCssEscapes(css) {
+  return css.replace(
+    /\\(?:([0-9a-f]{1,6})(?:\r\n|[ \t\r\n\f])?|(\r\n|[\s\S]))/gi,
     (_match, hex, escaped) => {
-      if (hex) {
-        const codePoint = Number.parseInt(hex, 16);
-        if (!Number.isFinite(codePoint) || codePoint === 0 || codePoint > 0x10ffff) return "\uFFFD";
-        return String.fromCodePoint(codePoint);
-      }
-      return escaped || "";
+      const codePoint = hex ? Number.parseInt(hex, 16) : 0;
+      if (hex && (codePoint === 0 || codePoint > 0x10ffff)) return "\uFFFD";
+      const char = hex ? String.fromCodePoint(codePoint) : escaped;
+      return /["'()]/.test(char) ? "_" : char;
     }
   );
-  // URL parsers discard ASCII tab/newline/CR inside schemes. Remove them from
-  // the security-only comparison too so CSS escapes such as `h\\9 ttps:` and
-  // `javascr\\a ipt:` cannot reconstruct an external or script URL later.
-  return decodedEscapes.replace(/[\t\n\r]/g, "");
 }
 
 function getAttributeCaseInsensitive(attribs, wanted) {
@@ -76,15 +91,13 @@ function hasUnsafeDynamicAnimation(node) {
   for (const key of DYNAMIC_VALUE_ATTRS) {
     const value = getAttributeCaseInsensitive(node.attribs, key);
     if (typeof value !== "string") continue;
-    const decoded = decodeResourceTarget(value);
-    const normalizedCss = normalizeCssSecurityText(value);
-    const decodedNormalizedCss = decodeResourceTarget(normalizedCss);
+    const decodedCss = decodeCssEscapes(value).replace(/[\t\r\n]/g, "");
     if (
       DYNAMIC_JAVASCRIPT_RE.test(value)
-      || DYNAMIC_JAVASCRIPT_RE.test(decoded)
-      || DYNAMIC_JAVASCRIPT_RE.test(normalizedCss)
-      || DYNAMIC_JAVASCRIPT_RE.test(decodedNormalizedCss)
-      || containsUnsafeCssUrl(normalizedCss)
+      || DYNAMIC_JAVASCRIPT_RE.test(decodeResourceTarget(value))
+      || DYNAMIC_JAVASCRIPT_RE.test(decodedCss)
+      || DYNAMIC_JAVASCRIPT_RE.test(decodeResourceTarget(decodedCss))
+      || hasUnsafeCssLoad(value)
     ) return true;
   }
   return false;
@@ -95,40 +108,92 @@ function sanitizeSvg(svgContent) {
   const render = require("dom-serializer");
 
   const doc = parseDocument(svgContent, { xmlMode: true });
+  const declaration = readXmlDeclaration(doc);
+  keepOnlyElementsAndText(doc);
+  removeXhtmlElements(doc);
+  removeTopLevelText(doc);
   sanitizeNode(doc);
-  restoreProcessingInstructionEnds(doc);
-  return render.default(doc, { xmlMode: true });
+  return declaration + render.default(doc, { xmlMode: true });
 }
 
-// htmlparser2 12 drops the closing "?" from processing-instruction data
-// ("?xml version=\"1.0\"" instead of "?xml version=\"1.0\"?"), and
-// dom-serializer writes the data back verbatim. Keep only a declaration in the
-// document's first non-whitespace position; stylesheet and other processing
-// instructions are not part of a trusted theme SVG.
-function restoreProcessingInstructionEnds(doc) {
-  let firstNonWhitespaceSeen = false;
-  const children = doc.children || [];
-  for (let i = 0; i < children.length; i++) {
-    const child = children[i];
-    if (!firstNonWhitespaceSeen && child.type === "text" && /^\s*$/.test(child.data || "")) {
-      continue;
-    }
+// Returns the declaration to write at the start of the output, or "" when the
+// source has none. htmlparser2 12 drops the closing "?" from its data.
+function readXmlDeclaration(doc) {
+  const first = doc.children.find((child) => child.type !== "text" || child.data.trim());
+  if (!first || first.type !== "directive" || !/^\?xml(?:\s|$)/.test(first.data)) return "";
+  const data = first.data.endsWith("?") ? first.data : `${first.data}?`;
+  return `<${SAFE_XML_DECLARATION_RE.test(data) ? data : CANONICAL_XML_DECLARATION}>`;
+}
 
-    const data = typeof child.data === "string" ? child.data : "";
-    const isXmlDeclaration = !firstNonWhitespaceSeen
-      && child.type === "directive"
-      && /^\?xml(?:\s|$)/.test(data);
-    firstNonWhitespaceSeen = true;
+function isElement(node) {
+  return node.type === "tag" || node.type === "script" || node.type === "style";
+}
 
-    if (isXmlDeclaration) {
-      if (!data.endsWith("?")) child.data += "?";
-      continue;
-    }
-    if (child.type === "directive" && data.startsWith("?")) {
-      children.splice(i, 1);
-      i--;
+// dom-serializer escapes text and attribute values, but writes comments,
+// DOCTYPEs, processing instructions, CDATA and names back unchanged. Chromium
+// may see different boundaries in those than htmlparser2 did, and then run
+// markup that was never checked. So keep only elements and text.
+function keepOnlyElementsAndText(node) {
+  const insideStyle = isElement(node) && xmlLocalName(node.name) === "style";
+  const kept = [];
+  // Neighbouring text becomes one node, so a URL that was split by a comment is
+  // still checked as a whole.
+  const keepText = (data) => {
+    const last = kept[kept.length - 1];
+    if (last && last.type === "text") last.data += data;
+    else kept.push({ type: "text", data });
+  };
+
+  for (const child of node.children) {
+    if (child.type === "text") {
+      keepText(child.data);
+    } else if (child.type === "cdata") {
+      for (const textNode of child.children) keepText(textNode.data);
+    } else if (isElement(child) && !insideStyle && SAFE_XML_NAME_RE.test(child.name)) {
+      for (const name of Object.keys(child.attribs)) {
+        if (!SAFE_XML_NAME_RE.test(name)) delete child.attribs[name];
+      }
+      keepOnlyElementsAndText(child);
+      kept.push(child);
     }
   }
+  node.children = kept;
+}
+
+// XHTML elements have many more attributes that load a file, such as srcset,
+// poster and background, and an SVG does not need them. The map holds the
+// xmlns attributes in effect for the current element.
+function removeXhtmlElements(node, declarations = new Map()) {
+  const kept = [];
+  for (const child of node.children) {
+    if (!isElement(child)) {
+      kept.push(child);
+      continue;
+    }
+    const outer = [];
+    for (const [name, value] of Object.entries(child.attribs)) {
+      if (name !== "xmlns" && !name.startsWith("xmlns:")) continue;
+      outer.push([name, declarations.get(name)]);
+      declarations.set(name, value);
+    }
+    const separator = child.name.indexOf(":");
+    const declaration = separator < 0 ? "xmlns" : `xmlns:${child.name.slice(0, separator)}`;
+    if (declarations.get(declaration) !== XHTML_NAMESPACE) {
+      removeXhtmlElements(child, declarations);
+      kept.push(child);
+    }
+    for (const [name, value] of outer) declarations.set(name, value);
+  }
+  node.children = kept;
+}
+
+// XML allows only whitespace outside the root element. Removing a DOCTYPE with
+// an internal subset can leave its tail ("]>") behind as text, which would make
+// the whole document malformed.
+function removeTopLevelText(doc) {
+  doc.children = doc.children.filter(
+    (child) => child.type !== "text" || XML_WHITESPACE_RE.test(child.data)
+  );
 }
 
 function collectSafeRasterRefs(svgContent, sourceAssetsDir) {
@@ -185,7 +250,8 @@ function decodeResourceTarget(target) {
   try {
     return decodeURIComponent(target);
   } catch {
-    return target;
+    // One malformed escape must not hide the others, such as %2e%2e for "..".
+    return target.replace(/%([0-7][0-9a-f])/gi, (_match, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
   }
 }
 
@@ -197,44 +263,40 @@ function stripUrlSuffix(value) {
   return cut == null ? value : value.slice(0, cut);
 }
 
+// A theme may only refer to its own files, by relative path.
 function hasUnsafeResourcePattern(target) {
-  if (!target) return false;
-  return DANGEROUS_HREF_RE.test(target)
-    || EXTERNAL_RESOURCE_RE.test(target)
-    || PATH_TRAVERSAL_RE.test(target)
-    || WINDOWS_ABSOLUTE_PATH_RE.test(target)
-    || ROOT_ABSOLUTE_PATH_RE.test(target);
+  // As URL parsers do, ignore tabs, line breaks and leading control characters.
+  const url = target.replace(/[\t\r\n]/g, "").replace(/^[\s\0-\x1f]+/, "");
+  return URL_SCHEME_RE.test(url) || ROOTED_PATH_RE.test(url) || PATH_TRAVERSAL_RE.test(url);
 }
 
-function isUnsafeHrefTarget(rawValue) {
+function isUnsafeResourceTarget(rawValue) {
   const target = unwrapCssUrlTarget(rawValue);
   if (!target || target.startsWith("#")) return false;
-  const decoded = decodeResourceTarget(target);
-  return hasUnsafeResourcePattern(target) || hasUnsafeResourcePattern(decoded);
+  return hasUnsafeResourcePattern(target) || hasUnsafeResourcePattern(decodeResourceTarget(target));
 }
 
-function isUnsafeCssUrlTarget(rawValue) {
-  const target = unwrapCssUrlTarget(rawValue);
-  if (!target || target.startsWith("#")) return false;
-  return isUnsafeHrefTarget(target);
-}
-
-function sanitizeCssUrls(cssText) {
-  if (typeof cssText !== "string" || !cssText) return cssText;
-  return cssText
-    .replace(/@import\b[^;]*/gi, "/* sanitized */")
-    .replace(/url\s*\(\s*([^)]*?)\s*\)/gi, (match, rawTarget) => (
-      isUnsafeCssUrlTarget(rawTarget) ? "url()" : match
-    ));
-}
-
-function containsUnsafeCssUrl(cssText) {
-  if (typeof cssText !== "string" || !cssText) return false;
-  const matches = cssText.matchAll(/url\s*\(\s*([^)]*?)\s*\)/gi);
-  for (const match of matches) {
-    if (isUnsafeCssUrlTarget(match[1])) return true;
+function hasUnsafeCssLoad(css) {
+  const decoded = decodeCssEscapes(css);
+  if (UNCHECKED_CSS_LOAD_RE.test(decoded)) return true;
+  for (const [, doubleQuoted, singleQuoted, unquoted] of decoded.matchAll(CSS_URL_TARGET_RE)) {
+    const target = doubleQuoted ?? singleQuoted ?? unquoted;
+    // A second "url(" means that the first one was not really a URL, for example
+    // because it is inside a string, and may hide the real one.
+    if (/url\(/i.test(target) || isUnsafeResourceTarget(target)) return true;
   }
   return false;
+}
+
+// Removes the plainly written unsafe references. If any other is left, such as
+// one written with escapes, the whole text is dropped.
+function sanitizeCss(css) {
+  const cleaned = css
+    .replace(/@import\b[^;]*/gi, "/* sanitized */")
+    .replace(CSS_URL_RE, (match, rawTarget) => (
+      isUnsafeResourceTarget(rawTarget) ? "url()" : match
+    ));
+  return hasUnsafeCssLoad(cleaned) ? "" : cleaned;
 }
 
 function normalizeRasterReference(rawValue, sourceAssetsDir) {
@@ -262,7 +324,7 @@ function normalizeRasterReference(rawValue, sourceAssetsDir) {
 
 function collectCssUrlRefs(value, out, sourceAssetsDir) {
   if (typeof value !== "string" || !value) return;
-  for (const match of value.matchAll(/url\s*\(\s*([^)]*?)\s*\)/gi)) {
+  for (const match of value.matchAll(CSS_URL_RE)) {
     const ref = normalizeRasterReference(match[1], sourceAssetsDir);
     if (ref) out.set(ref.destRel, ref);
   }
@@ -303,7 +365,7 @@ function sanitizeNode(node) {
       if (child.children) {
         for (const textNode of child.children) {
           if (textNode.type === "text" && textNode.data) {
-            textNode.data = sanitizeCssUrls(textNode.data);
+            textNode.data = sanitizeCss(textNode.data);
           }
         }
       }
@@ -319,7 +381,7 @@ function sanitizeNode(node) {
         }
         if (HREF_ATTRS.has(localKey)) {
           const val = child.attribs[key];
-          if (isUnsafeHrefTarget(val)) {
+          if (isUnsafeResourceTarget(val)) {
             delete child.attribs[key];
             continue;
           }
@@ -327,10 +389,10 @@ function sanitizeNode(node) {
         if (SVG_URL_ATTRS.has(localKey)) {
           const val = child.attribs[key];
           if (localKey === "style") {
-            const sanitized = sanitizeCssUrls(val);
-            if (!sanitized || !sanitized.trim()) delete child.attribs[key];
+            const sanitized = sanitizeCss(val);
+            if (!sanitized.trim()) delete child.attribs[key];
             else child.attribs[key] = sanitized;
-          } else if (containsUnsafeCssUrl(val)) {
+          } else if (hasUnsafeCssLoad(val)) {
             delete child.attribs[key];
           }
         }

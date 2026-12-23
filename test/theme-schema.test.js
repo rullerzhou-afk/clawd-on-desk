@@ -1014,3 +1014,11 @@ describe("multi-file working / juggling tiers", () => {
     ]);
   });
 });
+
+describe("theme-schema file names", () => {
+  it("reduces every path to its last part, even when it contains line breaks", () => {
+    for (const value of ["idle.svg", "../../idle.svg", "..\\..\\idle.svg", "\n/../../idle.svg", "a\r\n/..\u2028/b\n\\idle.svg"]) {
+      assert.strictEqual(schema.basenameOnly(value), "idle.svg", JSON.stringify(value));
+    }
+  });
+});

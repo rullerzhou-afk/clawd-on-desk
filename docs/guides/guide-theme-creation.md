@@ -121,7 +121,10 @@ Skip the template entirely. Author all animations as SVG with CSS `@keyframes`:
 External themes are treated as untrusted input. SVG files in user themes are sanitized before rendering:
 
 - `<script>`, event handler attributes such as `onclick`, `javascript:` URLs, external resource URLs, absolute paths, and path traversal references are removed
-- CSS animation in `<style>` is allowed, but `@import` and unsafe `url(...)` references are stripped
+- Comments, `<!DOCTYPE>` declarations (including the entities they define), and processing instructions such as `<?xml-stylesheet?>` are removed, and an XML declaration that names an encoding other than UTF-8 is replaced. Save SVG files as UTF-8
+- Elements and attributes whose names contain non-ASCII characters are removed. IDs, text, and attribute values may use any characters
+- CSS animation in `<style>` is allowed, but `@import` and unsafe `url(...)` references are stripped. If a `<style>` or attribute contains `image-set(...)`, `image(...)` or `src(...)`, even in a comment, or an unsafe address written with CSS escapes, all of its CSS is dropped, including animations
+- Files are referenced by relative path inside the theme's own directory only; elements in the XHTML namespace are removed
 - `url(#local-id)` fragment references for filters, masks, gradients, and markers are allowed
 
 Do not build a user theme that depends on JavaScript inside SVG files. The built-in Cloudling theme uses `trustedRuntime.scriptedSvgFiles`, but that capability is only honored for themes loaded from Clawd's packaged/repo `themes/` directory. If an external theme declares `trustedRuntime`, Clawd ignores it.

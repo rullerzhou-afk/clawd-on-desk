@@ -122,6 +122,7 @@ docs/**
 !docs/releases/release-v1.6.0.md
 !docs/releases/release-v1.7.0.md
 !docs/releases/release-v1.8.0.md
+!docs/releases/release-v1.8.1.md
 
 # Temp files from testing
 .tmp_*
