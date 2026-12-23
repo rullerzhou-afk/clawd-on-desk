@@ -124,6 +124,82 @@ describe("remote CodeBuddy IDE availability", () => {
     assert.deepEqual(await runtime.verify(remote), app);
   });
 
+  it("PR #1454 follow-up: a click starts a fresh query instead of reusing a pending background result", async t => {
+    const appA = app;
+    const appB = { bundlePath: "/Applications/CodeBuddy CN.app", urlScheme: "codebuddycn" };
+    const poll = deferred();
+    const clickLookup = deferred();
+    const signals = [];
+    let calls = 0;
+    const { runtime, snapshot } = fixture(t, [remote], {
+      findRunningCodeBuddyApp: (options) => {
+        const call = calls++;
+        signals.push(options.signal);
+        return call === 0 ? poll.promise : clickLookup.promise;
+      },
+    });
+    const background = runtime.refresh();
+    const clicked = runtime.verify(remote);
+    assert.equal(calls, 2);
+    assert.equal(signals[0].aborted, true);
+    clickLookup.resolve(appB);
+    assert.deepEqual(await clicked, appB);
+    poll.resolve(appA);
+    await background;
+    assert.equal(calls, 2);
+    assert.equal(snapshot().sessions[0].canFocus, true);
+  });
+
+  it("PR #1454 follow-up: times out an unanswered lookup after 6 seconds and aborts its signal", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let signal;
+    const { runtime, snapshot } = fixture(t, [remote], {
+      findRunningCodeBuddyApp: (options) => {
+        signal = options.signal;
+        return new Promise(() => {});
+      },
+    });
+    const pending = runtime.refresh();
+    t.mock.timers.tick(6000);
+    const result = await pending;
+    assert.deepEqual(result, { canFocus: false, reason: "local-frontend-query-failed" });
+    assert.equal(signal.aborted, true);
+    assert.equal(snapshot().sessions[0].focusUnavailableReason, "local-frontend-query-failed");
+  });
+
+  it("PR #1454 follow-up: stops polling without eligible sessions and restarts after a read", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let calls = 0;
+    const { sessions, runtime } = fixture(t, [remote], {
+      findRunningCodeBuddyApp: async () => { calls++; return app; },
+      pollMs: 2000,
+    });
+    await runtime.refresh();
+    assert.equal(calls, 1);
+    sessions.delete(remote.id);
+    t.mock.timers.tick(2000);
+    await Promise.resolve();
+    assert.equal(calls, 1);
+    t.mock.timers.tick(20000);
+    await Promise.resolve();
+    assert.equal(calls, 1);
+    sessions.set(remote.id, { ...remote });
+    assert.equal(runtime.getAvailability(remote), null);
+    t.mock.timers.tick(1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 2);
+  });
+
+  it("PR #1454 follow-up: reports local-frontend-query-failed when the lookup throws", async t => {
+    const { runtime, snapshot } = fixture(t, [remote], {
+      findRunningCodeBuddyApp: async () => { throw new Error("lookup failed"); },
+    });
+    await runtime.refresh();
+    const entry = snapshot().sessions[0];
+    assert.equal(entry.canFocus, false);
+    assert.equal(entry.focusUnavailableReason, "local-frontend-query-failed");
+  });
+
   it("does not let a late poll overwrite a newer click", async t => {
     const poll = deferred();
     let calls = 0;
