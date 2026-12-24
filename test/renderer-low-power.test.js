@@ -6454,8 +6454,8 @@ describe("renderer pet accessory wardrobe", () => {
       }
     });
 
-    it("lets sampled poses without eye tracking sleep between shared head and mouth frames", () => {
-      const h = followingSmoke({ sampled: true, hat: true, eyes: false });
+    function checkUntargetedEyeMove(isMac) {
+      const h = followingSmoke({ sampled: true, hat: true, eyes: false, isMac });
       const head = h.api.accessorySlots.head;
       function fire(timer) {
         assert.ok(timer && !timer.cleared);
@@ -6470,6 +6470,8 @@ describe("renderer pet accessory wardrobe", () => {
         assert.strictEqual(h.activeTimers().filter(t => t.interval || t.raf).length, 0);
         const timers = [head.followTimer, h.slot.followTimer];
         h.electronHandlers.onEyeMove(0.1, 0.2);
+        assert.strictEqual(head.followTimer, timers[0]);
+        assert.strictEqual(h.slot.followTimer, timers[1]);
         for (const timer of timers) fire(timer);
       }
       h.frame(1);
@@ -6479,7 +6481,13 @@ describe("renderer pet accessory wardrobe", () => {
       assert.ok(queued.cleared);
       assert.strictEqual(h.slot.smilTick, null);
       assert.strictEqual(h.activeTimers().filter(t => t.interval || t.raf).length, 0);
-    });
+    }
+
+    for (const isMac of [true, false]) {
+      it(`lets sampled poses without eye tracking sleep between shared head and mouth frames (isMac=${isMac})`, () => {
+        checkUntargetedEyeMove(isMac);
+      });
+    }
 
     it("keeps one timer for slow themes and a missing follow target", () => {
       for (const isMac of [true, false]) {
