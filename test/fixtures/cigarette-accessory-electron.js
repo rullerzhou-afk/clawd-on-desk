@@ -114,6 +114,27 @@ async function inspect(win, seconds) {
   })()`);
 }
 
+async function assertFollowClock(win, phase) {
+  const clock = await win.webContents.executeJavaScript(`(async () => {
+    const slot = _accessorySlots.mouth;
+    const root = slot.element.contentDocument.documentElement;
+    // The fallback timer also advances a paused timeline, even with a missing anchor.
+    const following = () => !!slot.followKey && typeof slot.smilTick === "function" && slot.smilTimer == null;
+    const shared = following();
+    const paused = root.animationsPaused();
+    const start = root.getCurrentTime();
+    await new Promise(resolve => setTimeout(resolve, 500));
+    return {
+      shared: shared && following(),
+      paused: paused && root.animationsPaused(),
+      elapsed: root.getCurrentTime() - start,
+    };
+  })()`);
+  assert(clock.shared, `${phase}: expected cigarette smoke driven by follow frames`);
+  assert(clock.paused, `${phase}: cigarette SMIL timeline was not held paused`);
+  assert(clock.elapsed >= 0.2 && clock.elapsed <= 1.5, `${phase}: cigarette clock advanced by ${clock.elapsed} seconds`);
+}
+
 async function assertProductionRendererBootsMouthObject() {
   themeLoader.init(path.join(ROOT, "src"), app.getPath("userData"));
   const theme = themeLoader.loadTheme("clawd", { strict: true });
@@ -203,14 +224,28 @@ async function assertProductionRendererBootsMouthObject() {
     assert(result.assetFile === "cigarette.svg", "production renderer selected the wrong mouth asset");
     assert(result.width > 0 && result.height > 0, "production renderer gave the cigarette an empty layout");
     assert(result.rootWidth === "100%" && result.rootHeight === "100%", "production cigarette root did not fill its object");
-    const clock = await win.webContents.executeJavaScript(`new Promise((resolve) => {
-      const root = document.getElementById("clawd-mouth-accessory").contentDocument.documentElement;
-      const start = root.getCurrentTime();
-      const paused = root.animationsPaused();
-      setTimeout(() => resolve({ paused, stillPaused: root.animationsPaused(), elapsed: root.getCurrentTime() - start }), 500);
-    })`);
-    assert(clock.paused && clock.stillPaused, "production cigarette SMIL timeline was not held paused");
-    assert(clock.elapsed >= 0.2 && clock.elapsed <= 1.5, `production cigarette clock advanced by ${clock.elapsed} seconds`);
+    await assertFollowClock(win, "startup");
+
+    // Exercise lifecycle transitions once. Startup and geometry run at every scale.
+    if (Number(process.env.CLAWD_ELECTRON_AUDIT_SCALE) === 1) {
+      const stopped = `(() => {
+        const slot = _accessorySlots.mouth;
+        return !slot.followKey && slot.smilTick == null && slot.smilTimer == null
+          && slot.element.contentDocument.documentElement.animationsPaused();
+      })()`;
+      // The startup image alone doesn't set the logical state used by low power.
+      win.webContents.send("state-change", "idle", result.file);
+      win.webContents.send("pet-hidden-change", true);
+      assert(await win.webContents.executeJavaScript(stopped), "hidden pet kept its smoke clock");
+      win.webContents.send("pet-hidden-change", false);
+      await assertFollowClock(win, "after showing the pet");
+
+      // Skip the idle grace period while exercising the renderer's real pause and resume.
+      await win.webContents.executeJavaScript("setLowPowerIdleMode(true); pauseCurrentSvgForLowPower()");
+      assert(await win.webContents.executeJavaScript(stopped), "low power kept the smoke clock");
+      await win.webContents.executeJavaScript("setLowPowerIdleMode(false)");
+      await assertFollowClock(win, "after leaving low power");
+    }
   } finally {
     if (!win.isDestroyed()) win.destroy();
   }
