@@ -161,7 +161,10 @@ async function downloadHttpsBuffer(rawUrl, options = {}) {
       method: "GET",
       path: `${url.pathname}${url.search}`,
       headers: { "User-Agent": "Clawd-Codex-Pet-Importer" },
-      lookup: (_hostname, _opts, cb) => cb(null, resolved.address, resolved.family),
+      // Node asks for all addresses at once when autoSelectFamily is on, its default since v20.
+      lookup: (_hostname, opts, cb) => (opts && opts.all
+        ? cb(null, [resolved])
+        : cb(null, resolved.address, resolved.family)),
       timeout: options.timeoutMs || 30000,
     }, (res) => {
       const status = res.statusCode || 0;

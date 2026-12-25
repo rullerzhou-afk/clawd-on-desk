@@ -190,6 +190,23 @@ test("blocks private DNS answers in guarded lookup", async () => {
   assert.strictEqual(importer.isBlockedIp("2001:4860:4860::8888"), false);
 });
 
+test("downloadHttpsBuffer pins the checked address for both forms of lookup", async () => {
+  const { request, calls } = makeHttpsRequestMock([{ statusCode: 200, chunks: ["ok"] }]);
+  await importer.downloadHttpsBuffer("https://pets.example/pet.json", {
+    lookup: publicLookup,
+    request,
+    maxBytes: 16,
+  });
+  const pinned = await importer.guardedLookup("pets.example", { lookup: publicLookup });
+  const answer = (opts) => {
+    let result;
+    calls[0].lookup("pets.example", opts, (...args) => { result = args; });
+    return result;
+  };
+  assert.deepStrictEqual(answer({}), [null, pinned.address, pinned.family]);
+  assert.deepStrictEqual(answer({ all: true }), [null, [pinned]]);
+});
+
 test("downloadHttpsBuffer re-checks redirects and enforces byte caps", async () => {
   const happy = makeHttpsRequestMock([
     { statusCode: 302, headers: { location: "https://cdn.example/pet.json" } },
