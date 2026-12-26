@@ -2,6 +2,8 @@ const test = require("node:test");
 const assert = require("node:assert");
 const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
+const http = require("node:http");
+const https = require("node:https");
 const os = require("node:os");
 const path = require("node:path");
 const zlib = require("node:zlib");
@@ -151,6 +153,37 @@ function makeHttpsRequestMock(routes) {
   return { request, calls };
 }
 
+async function startLoopbackServer(t, handler) {
+  const server = http.createServer(handler);
+  let connections = 0;
+  server.on("connection", () => { connections += 1; });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const { port } = server.address();
+  return {
+    connectionCount: () => connections,
+    request: (options, cb) => http.request({
+      ...options,
+      protocol: "http:",
+      port,
+      lookup: (hostname, opts, done) => options.lookup(hostname, opts, (err, address, family) => {
+        if (err) {
+          done(err);
+          return;
+        }
+        if (Array.isArray(address)) {
+          done(null, address.map(() => ({ address: "127.0.0.1", family: 4 })));
+        } else {
+          done(null, "127.0.0.1", 4);
+        }
+      }),
+    }, cb),
+  };
+}
+
 test("parses clawd import URLs and rejects unsafe remote hosts", () => {
   const parsed = importer.parseClawdImportUrl(
     "clawd://import-pet?url=https%3A%2F%2Fexample.test%2Fpets%2Ftiny%2Fpet.json"
@@ -198,13 +231,46 @@ test("downloadHttpsBuffer pins the checked address for both forms of lookup", as
     maxBytes: 16,
   });
   const pinned = await importer.guardedLookup("pets.example", { lookup: publicLookup });
-  const answer = (opts) => {
-    let result;
-    calls[0].lookup("pets.example", opts, (...args) => { result = args; });
-    return result;
-  };
-  assert.deepStrictEqual(answer({}), [null, pinned.address, pinned.family]);
-  assert.deepStrictEqual(answer({ all: true }), [null, [pinned]]);
+  const answer = (opts) => new Promise((resolve) => {
+    calls[0].lookup("pets.example", opts, (...args) => resolve(args));
+  });
+  assert.deepStrictEqual(await answer({}), [null, pinned.address, pinned.family]);
+  assert.deepStrictEqual(await answer({ all: true }), [null, [pinned]]);
+});
+
+test("downloadHttpsBuffer rejects when the response body is cut off mid-stream", { timeout: 10000 }, async (t) => {
+  const server = await startLoopbackServer(t, (_req, res) => {
+    res.writeHead(200, { "content-length": "1000" });
+    res.write("partial");
+    res.socket.end();
+  });
+
+  await assert.rejects(() => importer.downloadHttpsBuffer("https://pets.example/pet.json", {
+    lookup: publicLookup,
+    request: server.request,
+  }), /download was interrupted/);
+});
+
+test("downloadHttpsBuffer rejects with the bind error when connecting fails immediately", { timeout: 10000 }, async () => {
+  await assert.rejects(
+    () => importer.downloadHttpsBuffer("https://pets.example/pet.json", {
+      lookup: publicLookup,
+      request: (options, cb) => https.request({ ...options, localAddress: "192.0.2.1" }, cb),
+    }),
+    { code: "EADDRNOTAVAIL" }
+  );
+});
+
+test("downloadHttpsBuffer opens a fresh connection for every download", { timeout: 10000 }, async (t) => {
+  const server = await startLoopbackServer(t, (_req, res) => res.end("ok"));
+  const download = () => importer.downloadHttpsBuffer("https://pets.example/pet.json", {
+    lookup: publicLookup,
+    request: server.request,
+  });
+
+  assert.strictEqual((await download()).toString("utf8"), "ok");
+  assert.strictEqual((await download()).toString("utf8"), "ok");
+  assert.strictEqual(server.connectionCount(), 2);
 });
 
 test("downloadHttpsBuffer re-checks redirects and enforces byte caps", async () => {
