@@ -917,6 +917,10 @@ describe("permission overflow queue", () => {
 
     permission.hidePermissionSurfacesForPet();
     assert.ok(oldEntries.every((entry) => !entry.bubble.isVisible()));
+    permission.hidePermissionSurfacesForPet({ keepPending: true });
+    assert.ok(oldEntries.some((entry) => entry.bubble.isVisible()), "bubbles-only mode keeps open requests");
+    permission.hidePermissionSurfacesForPet();
+    assert.ok(oldEntries.every((entry) => !entry.bubble.isVisible()));
 
     const newEntries = [4, 5, 6].map((index) => requestEntry(index, requestBubble()));
     permission.pendingPermissions.push(...newEntries);

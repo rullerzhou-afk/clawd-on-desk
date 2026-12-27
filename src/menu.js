@@ -253,6 +253,17 @@ module.exports = function initMenu(ctx) {
     return state && state.active ? state : null;
   }
 
+  function buildBubblesOnlyMenuItem() {
+    return {
+      label: t("bubblesOnlyMode"),
+      type: "checkbox",
+      checked: !!ctx.bubblesOnlyMode,
+      // Hiding is deferred during a mini transition.
+      enabled: !ctx.getMiniTransitioning(),
+      click: (menuItem) => { ctx.bubblesOnlyMode = menuItem.checked; },
+    };
+  }
+
   function buildMeetingModeMenuItem() {
     const state = getMeetingModeState();
     const transitioning = typeof ctx.getMiniTransitioning === "function" && ctx.getMiniTransitioning();
@@ -295,6 +306,7 @@ module.exports = function initMenu(ctx) {
         click: () => ctx.doNotDisturb ? ctx.disableDoNotDisturb() : ctx.enableDoNotDisturb(),
       },
       buildMeetingModeMenuItem(),
+      buildBubblesOnlyMenuItem(),
       buildMiniModeMenuItem(),
     ];
 
@@ -648,6 +660,7 @@ module.exports = function initMenu(ctx) {
         click: () => ctx.doNotDisturb ? ctx.disableDoNotDisturb() : ctx.enableDoNotDisturb(),
       },
       buildMeetingModeMenuItem(),
+      buildBubblesOnlyMenuItem(),
     ];
 
     const workGroup = [

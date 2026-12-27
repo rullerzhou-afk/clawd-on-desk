@@ -63,10 +63,10 @@ function createFloatingWindowRuntime(options = {}) {
     syncUpdateBubbleVisibility(false);
   }
 
-  function hideFloatingSurfacesForPet() {
+  function hideFloatingSurfacesForPet(options = {}) {
     if (typeof hidePermissionSurfacesForPet === "function") {
-      hidePermissionSurfacesForPet();
-    } else {
+      hidePermissionSurfacesForPet(options);
+    } else if (!options.keepPending) {
       for (const perm of getPendingList(getPendingPermissions)) {
         const bubble = perm && perm.bubble;
         if (isLiveWindow(bubble) && typeof bubble.hide === "function") {

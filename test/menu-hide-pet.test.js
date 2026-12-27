@@ -132,6 +132,23 @@ describe("context menu hide pet action (#460)", () => {
     assert.ok(!labels.includes("Hide Pet"));
   });
 
+  it("offers bubbles-only mode as a checkbox that follows the setting", () => {
+    const initMenu = loadMenuWithElectron(fakeElectron());
+    const ctx = buildBaseCtx({ bubblesOnlyMode: true });
+    initMenu(ctx).buildContextMenu();
+
+    const item = ctx.contextMenu.template.find((entry) => entry.label === "Bubbles Only (Hide Pet)");
+    assert.strictEqual(item.type, "checkbox");
+    assert.strictEqual(item.checked, true);
+    assert.strictEqual(item.enabled, true);
+    item.click({ checked: false });
+    assert.strictEqual(ctx.bubblesOnlyMode, false);
+
+    const busy = buildBaseCtx({ getMiniTransitioning: () => true });
+    initMenu(busy).buildContextMenu();
+    assert.strictEqual(busy.contextMenu.template.find((entry) => entry.label === "Bubbles Only (Hide Pet)").enabled, false);
+  });
+
   it("popup close callback does not resurrect a pet the menu just hid", () => {
     let ownerWindow = null;
     const electron = fakeElectron();
