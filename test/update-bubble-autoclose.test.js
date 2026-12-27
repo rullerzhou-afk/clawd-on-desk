@@ -50,8 +50,9 @@ class FakeBrowserWindow {
 
   loadFile() {}
   finishLoad() {
-    this.webContents._loading = false;
     this.webContents.emit("did-finish-load");
+    this.webContents._loading = false;
+    this.webContents.emit("did-stop-loading");
   }
   on(event, handler) { this.listeners.set(event, handler); }
   setAlwaysOnTop() {}
@@ -129,6 +130,18 @@ describe("update bubble auto-close refresh", () => {
     FakeBrowserWindow.instances = [];
     FakeBrowserWindow.startLoading = false;
     delete require.cache[UPDATE_BUBBLE_MODULE_PATH];
+  });
+
+  it("shows the first update bubble as soon as the page finishes loading with the pet visible", async () => {
+    FakeBrowserWindow.startLoading = true;
+    const harness = createHarness();
+    await harness.api.showUpdateBubble({ mode: "up-to-date", requireAction: false });
+    const bubble = harness.api.getBubbleWindow();
+    assert.strictEqual(bubble.isVisible(), false);
+
+    bubble.finishLoad();
+    assert.strictEqual(bubble.isVisible(), true);
+    harness.api.cleanup();
   });
 
   it("recomputes the remaining lifetime for a visible update bubble", async () => {
@@ -332,6 +345,34 @@ describe("update bubble auto-close refresh", () => {
 
     mock.timers.tick(250);
     assert.strictEqual(bubble.isVisible(), false);
+  });
+
+  it("keeps the remaining update time when a meeting is extended in bubbles-only mode", async () => {
+    mock.timers.enable({ apis: ["setTimeout", "Date"], now: 100_000 });
+    const harness = createHarness();
+    const pending = harness.api.showUpdateBubble({
+      mode: "update-available",
+      requireAction: true,
+      defaultAction: "dismiss",
+    });
+    const bubble = harness.api.getBubbleWindow();
+
+    mock.timers.tick(4_000);
+    harness.setPetHidden(true);
+    harness.api.suspendForPetHidden();
+    assert.strictEqual(bubble.isVisible(), false);
+    mock.timers.tick(30_000);
+    harness.api.suspendForPetHidden();
+    mock.timers.tick(30_000);
+    assert.strictEqual(bubble.isVisible(), false);
+
+    harness.setPetHidden(false);
+    harness.api.syncVisibility();
+    assert.strictEqual(bubble.isVisible(), true);
+    mock.timers.tick(4_999);
+    assert.strictEqual(bubble.isVisible(), true);
+    mock.timers.tick(1);
+    assert.deepStrictEqual(await pending, { action: "dismiss", source: "autoClose" });
   });
 
   it("pauses and restores an actionable update bubble across fullscreen auto-hide", async () => {

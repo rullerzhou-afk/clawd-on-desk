@@ -720,6 +720,9 @@ describe("permission overflow queue", () => {
     assert.strictEqual(registered.size, 0,
       "the open drawer disables shortcuts because no request card is visible");
 
+    permission.hidePermissionSurfacesForPet({ keepPending: true });
+    assert.strictEqual(lastQueuePayload(queueWindow).drawerOpen, true, "bubbles-only mode keeps the drawer open");
+
     permission.handleQueueSelect(
       { sender: queueWindow.webContents },
       { uiEntryId: entries[1].uiEntryId, intent: "view" }

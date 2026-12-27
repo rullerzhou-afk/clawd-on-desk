@@ -1332,7 +1332,9 @@ const petWindowRuntime = createPetWindowRuntime({
   syncImeEditingPetDodge: () => topmostRuntime.syncImeEditingPetDodge(),
   repositionFloatingBubbles: () => repositionFloatingBubbles(),
   showFloatingSurfacesForPet: () => floatingWindowRuntime.showFloatingSurfacesForPet(),
-  hideFloatingSurfacesForPet: () => floatingWindowRuntime.hideFloatingSurfacesForPet(),
+  hideFloatingSurfacesForPet: () => floatingWindowRuntime.hideFloatingSurfacesForPet({
+    keepPending: bubblesOnlyModeCached,
+  }),
   setFloatingSurfacesFullscreenSuppressed: (suppressed) => (
     floatingWindowRuntime.setFullscreenSuppressedForPet(suppressed, {
       includePermissionSurfaces: fullscreenAutoHideCached,
@@ -1699,12 +1701,12 @@ function setPetVisibility(visible) {
   if (visible) meetingMode.noteUserOverride("pet-shown");
   return petWindowRuntime.setPetHidden(!visible);
 }
-// Hides the pet but keeps bubbles that are already open, including ones an
-// earlier Hide Pet collapsed.
 function enterBubblesOnlyMode() {
   prepManualPetVisibility();
+  const wasHidden = petWindowRuntime.isPetHidden();
   petWindowRuntime.setPetHidden(true);
-  if (petWindowRuntime.isPetHidden()) floatingWindowRuntime.hideFloatingSurfacesForPet({ keepPending: true });
+  // An earlier Hide Pet makes setPetHidden a no-op, so restore its bubbles explicitly.
+  if (wasHidden) floatingWindowRuntime.hideFloatingSurfacesForPet({ keepPending: true });
 }
 function bringPetToPrimaryDisplay() {
   if (petWindowRuntime.isPetEffectivelyHidden() && !_mini.getMiniMode() && !_mini.getMiniTransitioning()) {
@@ -2653,7 +2655,11 @@ const _updateBubbleCtx = {
   get bubbleFollowPet() { return bubbleFollowPet; },
   get bubbleFollowPreference() { return bubbleFollowPreference; },
   get bubbleFixedCorner() { return bubbleFixedCorner; },
-  get petHidden() { return petWindowRuntime.isPetEffectivelyHidden(); },
+  // Bubbles-only mode hides the pet but keeps update bubbles visible outside meetings.
+  get petHidden() {
+    if (bubblesOnlyModeCached && !meetingMode.isActive()) return false;
+    return petWindowRuntime.isPetEffectivelyHidden();
+  },
   getBubblePolicy: getRuntimeBubblePolicy,
   getPetWindowBounds,
   getNearestWorkArea,
@@ -3046,7 +3052,12 @@ const meetingMode = createMeetingModeController({
   enableDnd: () => enableDoNotDisturb(),
   disableDnd: () => disableDoNotDisturbAndObserveQuota(),
   isDnd: () => doNotDisturb,
-  onChange: () => {
+  onChange: ({ active }) => {
+    if (bubblesOnlyModeCached) {
+      // Meeting mode skips hidePet and showPet when the pet was already hidden.
+      if (active) _updateBubble.suspendForPetHidden();
+      else syncUpdateBubbleVisibility();
+    }
     buildTrayMenu();
     buildContextMenu();
   },
