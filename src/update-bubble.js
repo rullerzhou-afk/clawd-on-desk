@@ -581,7 +581,8 @@ module.exports = function initUpdateBubble(ctx) {
     };
 
     if (win.webContents.isLoading()) {
-      win.webContents.once("did-finish-load", send);
+      // isLoading() is still true during did-finish-load, so showPresentationWindow would skip the first bubble.
+      win.webContents.once("did-stop-loading", send);
     } else {
       send();
     }
