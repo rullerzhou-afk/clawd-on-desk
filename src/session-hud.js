@@ -1478,15 +1478,20 @@ module.exports = function initSessionHud(ctx) {
     // native menus through the shared focusable owner window so outside clicks
     // dismiss reliably and Wayland does not auto-close the popup; keep macOS on
     // the HUD panel so opening a row menu does not steal foreground app focus.
-    if (!isMac && typeof ctx.popupMenuFromOwner === "function") {
-      if (!ctx.popupMenuFromOwner(menu, onClose)) {
-        onClose();
-        return { status: "busy" };
+    try {
+      if (!isMac && typeof ctx.popupMenuFromOwner === "function") {
+        if (!ctx.popupMenuFromOwner(menu, onClose)) {
+          onClose();
+          return { status: "busy" };
+        }
+        return { status: "ok" };
       }
+      menu.popup({ window: hudWindow, callback: onClose });
       return { status: "ok" };
+    } catch (_err) {
+      onClose();
+      return { status: "unavailable" };
     }
-    menu.popup({ window: hudWindow, callback: onClose });
-    return { status: "ok" };
   }
 
   function cleanup() {

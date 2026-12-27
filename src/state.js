@@ -3741,6 +3741,7 @@ function updateSession(sessionId, state, event, opts = {}) {
     && !typedSubagentHoldActive
     && (
       MANUAL_UNREAD_PRESERVING_EVENTS.has(event)
+      || isSubagentScopedSessionEnd
       || (duplicateCompletionVisualAtEntry && isDoneEvent(event))
     )
     && (

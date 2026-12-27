@@ -157,6 +157,9 @@ describe("manual unread state lifecycle", () => {
     state.updateSession("s1", "idle", "subagentStop", { agentId: "copilot-cli" });
     assert.strictEqual(state.sessions.get("s1").manuallyUnread, true, "trailing subagentStop preserves manual unread");
 
+    state.updateSession("s1", "idle", "SessionEnd", { agentId: "claude-code", subagentId: "child-1" });
+    assert.strictEqual(state.sessions.get("s1").manuallyUnread, true, "trailing subagent-scoped SessionEnd preserves manual unread");
+
     state.updateSession("s1", "idle", "event_msg:token_count", { agentId: "codex" });
     assert.strictEqual(state.sessions.get("s1").manuallyUnread, true, "trailing token_count preserves manual unread");
 
@@ -580,7 +583,7 @@ describe("confirmed focus clearing of manual unread", () => {
 });
 
 describe("HUD context menu and auto-hide hold", () => {
-  function createHudMenuHarness({ platform = "win32", pinned = false } = {}) {
+  function createHudMenuHarness({ platform = "win32", pinned = false, popupMenuFromOwner = null } = {}) {
     const file = path.join(__dirname, "../src/session-hud.js");
     const localRequire = require("node:module").createRequire(file);
     let cursor = { x: 20, y: 20 };
@@ -667,10 +670,10 @@ describe("HUD context menu and auto-hide hold", () => {
         manualUnreadCalls.push([id, unread]);
         return { status: "ok", manuallyUnread: unread };
       },
-      popupMenuFromOwner: (menu, onClose) => {
+      popupMenuFromOwner: popupMenuFromOwner || ((menu, onClose) => {
         ownerPopups.push({ menu, onClose });
         return true;
-      },
+      }),
     };
     const hud = context.module.exports(ctx);
     const advance = (ms) => {
@@ -744,6 +747,27 @@ describe("HUD context menu and auto-hide hold", () => {
     assert.strictEqual(h.directPopups.length, 1);
     assert.strictEqual(h.directPopups[0].window, h.hud.getWindow());
     h.directPopups[0].callback();
+    h.hud.cleanup();
+  });
+
+  it("releases contextMenuOpen cleanly if popupMenuFromOwner throws", () => {
+    let shouldThrow = true;
+    const h = createHudMenuHarness({
+      platform: "win32",
+      pinned: true,
+      popupMenuFromOwner: (_menu, onClose) => {
+        if (shouldThrow) {
+          shouldThrow = false;
+          throw new Error("popup failed");
+        }
+        onClose();
+        return true;
+      },
+    });
+    h.hud.syncSessionHud();
+    h.hud.getWindow().webContents.emit("did-finish-load");
+    assert.strictEqual(h.hud.showSessionContextMenu("settled").status, "unavailable");
+    assert.strictEqual(h.hud.showSessionContextMenu("settled").status, "ok", "contextMenuOpen was released after throw");
     h.hud.cleanup();
   });
 });
