@@ -130,6 +130,25 @@ describe("session attention marker geometry", () => {
     assert.strictEqual(onRight.contentBounds.width, 120);
   });
 
+  it("keeps the unread badge fixed at 26x26 regardless of expandedWidth", () => {
+    assert.deepStrictEqual(geometry.computeStatusBadgeContentSize("unread"), { width: 26, height: 26 });
+    assert.deepStrictEqual(geometry.computeStatusBadgeContentSize("unread", 180), { width: 26, height: 26 });
+    const result = geometry.computeStatusBadgeBounds({ bodyRect: body, workArea, kind: "unread", width: 180 });
+    assert.strictEqual(result.side, "right");
+    assert.deepStrictEqual(result.contentBounds, {
+      x: 140 + geometry.constants.STATUS_BADGE_PET_GAP,
+      y: 80 - geometry.constants.STATUS_BADGE_DONE_HEIGHT,
+      width: geometry.constants.STATUS_BADGE_DONE_WIDTH,
+      height: geometry.constants.STATUS_BADGE_DONE_HEIGHT,
+    });
+    // Flips to the left side when the 26px unread marker does not fit on the right.
+    const nearRight = { left: 690, top: 80, right: 775, bottom: 180 };
+    const flipped = geometry.computeStatusBadgeBounds({ bodyRect: nearRight, workArea, kind: "unread" });
+    assert.strictEqual(flipped.side, "left");
+    assert.strictEqual(flipped.contentBounds.width, 26);
+    assert.strictEqual(flipped.contentBounds.x + 26, nearRight.left - geometry.constants.STATUS_BADGE_PET_GAP);
+  });
+
   it("scales the content and shell together", () => {
     const scale = 1.6;
     const result = geometry.computeStatusBadgeBounds({
@@ -286,10 +305,13 @@ describe("session attention marker renderer contract", () => {
     assert.doesNotMatch(renderer, /ackCompletion|metric-count|toggleCollapsed/);
     assert.match(html, /\.marker-attention/);
     assert.match(html, /\.marker-done/);
+    assert.match(html, /\.marker-unread/);
     assert.match(renderer, /textContent = next\.agentName/);
     assert.match(renderer, /sessionStatusBadgeDoneAgentTooltip/);
+    assert.match(renderer, /sessionStatusBadgeUnreadAgentTooltip/);
     assert.match(renderer, /\.replace\("\{agent\}", \(\) => next\.agentName\)/);
     assert.match(renderer, /sessionStatusBadgeDoneTooltip/);
+    assert.match(renderer, /sessionStatusBadgeUnreadTooltip/);
     assert.match(renderer, /reportWidth/);
     assert.match(html, /img-src 'self' data: file:/);
     assert.match(html, /prefers-reduced-motion: reduce/);
@@ -991,5 +1013,71 @@ describe("completion marker window lifecycle", () => {
     assert.ok(clock.pending() > 0, "the collapse window is scheduled");
     hud.cleanup();
     assert.strictEqual(clock.pending(), 0);
+  });
+
+  it("renders manual unread at fixed 26x26 without expanding, survives Dashboard views, and yields to higher priority", () => {
+    const { hud, ctx, clock } = createMarkerHarness();
+    ctx.sessionHudEnabled = false;
+    const manualSession = {
+      id: "manual",
+      state: "idle",
+      badge: "idle",
+      updatedAt: clock.now() - 120_000,
+      agentId: "claude-code",
+      agentName: "Claude Code",
+      iconUrl: "file:///icons/claude.png",
+      manuallyUnread: true,
+      manuallyUnreadAt: clock.now(),
+    };
+    hud.syncSessionHud({ sessions: [manualSession] });
+    const marker = hud.getStatusBadgeWindow();
+    marker.webContents.emit("did-finish-load");
+    assert.strictEqual(marker.isVisible(), true);
+    assert.deepStrictEqual(lastPayload(marker), {
+      kind: "unread",
+      agentName: "Claude Code",
+      iconUrl: "file:///icons/claude.png",
+      side: "right",
+    });
+    assert.strictEqual(marker.bounds.width, 28, "manual unread stays collapsed at 26+2px");
+    assert.strictEqual(marker.bounds.height, 28);
+    assert.strictEqual(clock.pending(), 0, "manual unread must not schedule a 4s expand/collapse timer");
+    assert.strictEqual(hud.reportStatusBadgeWidth(120), false, "manual unread never accepts wide measurements");
+
+    // Viewing Dashboard must NOT clear manual unread.
+    hud.noteDashboardShown();
+    assert.strictEqual(marker.isVisible(), true);
+    assert.strictEqual(lastPayload(marker).kind, "unread");
+
+    // A new unseen completion outranks manual unread, then viewing Dashboard falls back to manual unread.
+    const doneSession = doneSnapshot(clock).sessions[0];
+    hud.syncSessionHud({ sessions: [manualSession, doneSession] });
+    assert.strictEqual(lastPayload(marker).kind, "done");
+    assert.strictEqual(lastPayload(marker).expanded, true);
+
+    hud.noteDashboardShown();
+    assert.strictEqual(marker.isVisible(), true);
+    assert.deepStrictEqual(lastPayload(marker), {
+      kind: "unread",
+      agentName: "Claude Code",
+      iconUrl: "file:///icons/claude.png",
+      side: "right",
+    });
+    assert.strictEqual(marker.bounds.width, 28);
+    assert.strictEqual(clock.pending(), 0);
+
+    // Toggling preference off suppresses all IPC; toggling back on restores manual unread from snapshot.
+    ctx.sessionStatusBadgeEnabled = false;
+    hud.syncSessionHud({ sessions: [manualSession] });
+    assert.strictEqual(marker.isVisible(), false);
+    const msgCountWhileOff = marker.messages.length;
+    hud.sendI18n();
+    assert.strictEqual(marker.messages.length, msgCountWhileOff);
+
+    ctx.sessionStatusBadgeEnabled = true;
+    hud.syncSessionHud({ sessions: [manualSession] });
+    assert.strictEqual(marker.isVisible(), true);
+    assert.strictEqual(lastPayload(marker).kind, "unread");
+    hud.cleanup();
   });
 });

@@ -148,6 +148,35 @@ function deriveSessionBadge(session) {
   return "idle";
 }
 
+const MANUAL_UNREAD_BLOCKED_EVENTS = new Set([
+  "Elicitation",
+  "PermissionRequest",
+  "CodexUserInputRequest",
+]);
+
+function canMarkSessionUnread(session, options = {}) {
+  if (!session || session.headless === true || session.state === "sleeping") return false;
+  const badge = options.badge || deriveSessionBadge(session);
+  if (badge !== "done" && badge !== "idle") return false;
+  if (Number.isSafeInteger(options.activeSubagentCount) && options.activeSubagentCount > 0) return false;
+  if (hasSubagentHoldEvidence(session)) return false;
+  if (Number.isFinite(session.claudeBackgroundSubagentHoldAt) && session.claudeBackgroundSubagentHoldAt > 0) {
+    return false;
+  }
+  if (options.pendingAttention === true || options.waitingForInput === true || options.kimiPermissionHeld === true) {
+    return false;
+  }
+  const state = session.state || "idle";
+  const effectiveState = options.effectiveState || state;
+  if (state === "notification" || effectiveState === "notification") return false;
+  const events = Array.isArray(session.recentEvents) ? session.recentEvents : [];
+  const latestRawEvent = options.latestRawEvent !== undefined
+    ? options.latestRawEvent
+    : (events.length ? events[events.length - 1]?.event : null);
+  if (MANUAL_UNREAD_BLOCKED_EVENTS.has(latestRawEvent)) return false;
+  return true;
+}
+
 function getDisplayLastEvent(session, recentEvents) {
   const latestEvent = recentEvents.length ? recentEvents[recentEvents.length - 1] : null;
   if (!(session && session.requiresCompletionAck === true)) return latestEvent;
@@ -596,6 +625,20 @@ function buildSessionSnapshotEntry(id, session, sessionAliases = {}, options = {
     || options.permissionAutomationMode === "unattended"
     ? options.permissionAutomationMode
     : "off";
+  const kimiPermissionHeld = options.kimiPermissionHoldSessionIds instanceof Set
+    && options.kimiPermissionHoldSessionIds.has(id);
+  const manuallyUnread = !!(session && session.manuallyUnread === true);
+  const manuallyUnreadAt = manuallyUnread && Number.isFinite(session && session.manuallyUnreadAt)
+    ? session.manuallyUnreadAt
+    : null;
+  const canMarkUnread = canMarkSessionUnread(session, {
+    badge,
+    effectiveState,
+    activeSubagentCount,
+    pendingAttention,
+    waitingForInput: !!waitingForInputKey,
+    kimiPermissionHeld,
+  });
   return {
     id,
     profileId: (session && session.profileId) || "local",
@@ -675,6 +718,10 @@ function buildSessionSnapshotEntry(id, session, sessionAliases = {}, options = {
     // Lifecycle flag for the Dashboard "Mark read" button visibility (PR2).
     // ackedAt stays internal — only the boolean reaches renderers.
     requiresCompletionAck: !!(session && session.requiresCompletionAck === true),
+    // In-memory manual unread reminder, strictly independent of requiresCompletionAck.
+    manuallyUnread,
+    manuallyUnreadAt,
+    canMarkUnread,
     sessionAutomationMode: automationRecord ? automationRecord.mode : null,
     sessionAutomationGrantId: automationRecord ? automationRecord.grantId : null,
     sessionAutomationEffectiveMode: automationRecord
@@ -962,6 +1009,9 @@ function sessionSnapshotSignature(snapshot) {
       lastEventRawEvent: entry.lastEvent ? entry.lastEvent.rawEvent : null,
       lastEventAt: entry.lastEvent ? entry.lastEvent.at : null,
       requiresCompletionAck: !!entry.requiresCompletionAck,
+      manuallyUnread: entry.manuallyUnread === true,
+      manuallyUnreadAt: Number.isFinite(entry.manuallyUnreadAt) ? entry.manuallyUnreadAt : null,
+      canMarkUnread: entry.canMarkUnread === true,
       sessionAutomationMode: entry.sessionAutomationMode,
       sessionAutomationGrantId: entry.sessionAutomationGrantId,
       sessionAutomationEffectiveMode: entry.sessionAutomationEffectiveMode,
@@ -983,6 +1033,7 @@ module.exports = {
   sessionUpdatedAt,
   isSessionInProgress,
   deriveSessionBadge,
+  canMarkSessionUnread,
   shouldAutoClearDetachedSession,
   AWAITING_ACTIVITY_AGENTS,
   isSessionAwaitingActivity,

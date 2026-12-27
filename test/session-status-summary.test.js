@@ -187,6 +187,84 @@ describe("session attention marker completion source", () => {
     assert.strictEqual(tracker.current(), "attention");
     assert.strictEqual(tracker.latestDone().id, "done");
   });
+
+  it("prioritizes attention > unseen completion > manual unread and falls back naturally", () => {
+    const tracker = createAttentionTracker();
+    const manual = {
+      id: "manual",
+      state: "idle",
+      badge: "idle",
+      updatedAt: now - 120_000,
+      agentId: "claude-code",
+      agentName: "Claude Code",
+      iconUrl: "file:///icons/claude.png",
+      manuallyUnread: true,
+      manuallyUnreadAt: now + 50,
+    };
+    const done = {
+      ...finished("done", now),
+      agentId: "codex",
+      agentName: "Codex CLI",
+      iconUrl: "file:///icons/codex.png",
+    };
+
+    tracker.update({ sessions: [waiting, done, manual] }, now + 100);
+    assert.strictEqual(tracker.current(), "attention");
+    assert.deepStrictEqual(tracker.latestManualUnread(), {
+      id: "manual",
+      agentId: "claude-code",
+      agentName: "Claude Code",
+      iconUrl: "file:///icons/claude.png",
+      at: now + 50,
+    });
+
+    // Seeing waiting drops to unseen done.
+    tracker.markSeen([waiting]);
+    assert.strictEqual(tracker.current(), "done");
+
+    // Seeing done (and manual) leaves manual unread intact and falls back to "unread".
+    tracker.markSeen([waiting, done, manual]);
+    assert.strictEqual(tracker.current(), "unread");
+    assert.strictEqual(tracker.latestDone(), null);
+    assert.strictEqual(tracker.latestManualUnread().id, "manual");
+
+    // Re-updating without changes keeps "unread" without rearming "done".
+    tracker.update({ sessions: [waiting, done, manual] }, now + 200);
+    assert.strictEqual(tracker.current(), "unread");
+
+    // Clearing manual unread removes the reminder.
+    tracker.update({ sessions: [waiting, done, { ...manual, manuallyUnread: false, manuallyUnreadAt: null }] }, now + 300);
+    assert.strictEqual(tracker.current(), null);
+    assert.strictEqual(tracker.latestManualUnread(), null);
+  });
+
+  it("picks the most recently marked manual-unread session and falls back to earlier ones", () => {
+    const tracker = createAttentionTracker();
+    const first = {
+      id: "first", state: "idle", badge: "done", updatedAt: now - 120_000,
+      agentId: "codex", agentName: "Codex CLI", iconUrl: null,
+      manuallyUnread: true, manuallyUnreadAt: now + 10,
+    };
+    const second = {
+      id: "second", state: "idle", badge: "idle", updatedAt: now - 120_000,
+      agentId: "deepseek-harness", agentName: "DeepSeek Harness (experimental)", iconUrl: null,
+      manuallyUnread: true, manuallyUnreadAt: now + 20,
+    };
+    const hidden = {
+      id: "hidden", state: "idle", badge: "done", updatedAt: now,
+      hiddenFromHud: true, manuallyUnread: true, manuallyUnreadAt: now + 30,
+    };
+
+    tracker.update({ sessions: [first, second, hidden] }, now + 100);
+    assert.strictEqual(tracker.current(), "unread");
+    assert.strictEqual(tracker.latestManualUnread().id, "second");
+    assert.strictEqual(tracker.latestManualUnread().agentName, "DeepSeek Harness");
+
+    tracker.update({ sessions: [first, { ...second, manuallyUnread: false, manuallyUnreadAt: null }, hidden] }, now + 200);
+    assert.strictEqual(tracker.current(), "unread");
+    assert.strictEqual(tracker.latestManualUnread().id, "first");
+    assert.strictEqual(tracker.latestManualUnread().agentName, "Codex");
+  });
 });
 
 // The hand-built snapshots above pin the tracker's rules. These drive the real

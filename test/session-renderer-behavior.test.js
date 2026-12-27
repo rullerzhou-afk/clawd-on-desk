@@ -182,6 +182,13 @@ function translations() {
     dashboardKimiQuotaRefreshShort: "Refresh",
     dashboardModel: "Model",
     dashboardContextUsage: "Context usage",
+    dashboardMarkRead: "Mark read",
+    dashboardMarkReadTitle: "Acknowledge this remote session.",
+    sessionMarkUnread: "Mark unread",
+    sessionMarkUnreadTitle: "Keep unread reminder.",
+    sessionClearUnread: "Clear unread",
+    sessionClearUnreadTitle: "Remove unread reminder.",
+    sessionUnreadBadge: "Unread",
   };
 }
 
@@ -217,6 +224,8 @@ async function loadDashboard(
   const openCalls = [];
   const automationCalls = [];
   const kimiRefreshCalls = [];
+  const manualUnreadCalls = [];
+  const ackCalls = [];
   let renderInterval = null;
   let snapshotListener = null;
   const api = {
@@ -233,7 +242,14 @@ async function loadDashboard(
       return typeof openResult === "function" ? openResult(...args) : openResult;
     },
     focusSession: () => {},
-    ackCompletion: async () => ({ status: "noop" }),
+    ackCompletion: async (sessionId) => {
+      ackCalls.push(sessionId);
+      return { status: "noop" };
+    },
+    setSessionManualUnread: async (payload) => {
+      manualUnreadCalls.push(payload);
+      return { status: "ok", manuallyUnread: payload.unread };
+    },
     hideSession: async () => ({ status: "ok" }),
     setSessionAutomationOverride: async (payload) => {
       automationCalls.push(["set", payload]);
@@ -276,6 +292,8 @@ async function loadDashboard(
     openCalls,
     automationCalls,
     kimiRefreshCalls,
+    manualUnreadCalls,
+    ackCalls,
     tickRender: () => { if (renderInterval) renderInterval(); },
     pushSnapshot: (nextSnapshot) => {
       if (snapshotListener) snapshotListener(nextSnapshot);
@@ -287,6 +305,8 @@ async function loadDashboard(
 async function loadHud(sessions, openResult = { status: "ok" }) {
   const document = createDocument(["hud"]);
   const openCalls = [];
+  const contextMenuCalls = [];
+  const focusCalls = [];
   let snapshotListener = null;
   let feedbackTimeout = null;
   const api = {
@@ -297,8 +317,12 @@ async function loadHud(sessions, openResult = { status: "ok" }) {
       openCalls.push(args);
       return typeof openResult === "function" ? openResult(...args) : openResult;
     },
-    focusSession: () => {},
+    focusSession: (sessionId) => { focusCalls.push(sessionId); },
     ackCompletion: async () => ({ status: "noop" }),
+    showSessionContextMenu: async (sessionId) => {
+      contextMenuCalls.push(sessionId);
+      return { status: "ok" };
+    },
     openDashboard: () => {},
     setPinned: () => {},
   };
@@ -317,6 +341,8 @@ async function loadHud(sessions, openResult = { status: "ok" }) {
   return {
     root: document.elements.get("hud"),
     openCalls,
+    contextMenuCalls,
+    focusCalls,
     pushSnapshot: (nextSessions = sessions, flags = {}) => snapshotListener({
       ...flags,
       sessions: nextSessions,
@@ -971,4 +997,90 @@ test("model copy exists in all supported languages", () => {
   for (const lang of SUPPORTED_LANGS) {
     assert.ok(i18n[lang].dashboardModel, `${lang}.dashboardModel is required`);
   }
+});
+
+test("HUD displays amber bell for manual unread, keeps it until main clears, and gates context menu by eligibility", async () => {
+  const rows = [
+    session("unread-focusable", { badge: "idle", canFocus: true, manuallyUnread: true, canMarkUnread: true }),
+    session("unread-remote", { badge: "idle", canFocus: false, sourceType: "ssh", host: "box", manuallyUnread: true, canMarkUnread: true }),
+    session("settled", { badge: "done", canFocus: true, manuallyUnread: false, canMarkUnread: true }),
+    session("working", { badge: "running", state: "working", canFocus: true, manuallyUnread: false, canMarkUnread: false }),
+  ];
+  const hud = await loadHud(rows);
+
+  // Two manual unread rows + one freshly-done row show bells initially.
+  assert.strictEqual(byClass(hud.root, "unread-bell").length, 3);
+  const renderedRows = byClass(hud.root, "row");
+
+  // Left-clicking a manual-unread focusable row calls focusSession without optimistically clearing the bell.
+  await renderedRows[0].dispatch("click");
+  assert.deepStrictEqual(hud.focusCalls, ["unread-focusable"]);
+  assert.strictEqual(byClass(byClass(hud.root, "row")[0], "unread-bell").length, 1);
+
+  // Left-clicking a non-focusable manual-unread row shows feedback, then retains the bell after feedback expires.
+  await byClass(hud.root, "row")[1].dispatch("click");
+  await hud.expireFeedback();
+  assert.strictEqual(byClass(byClass(hud.root, "row")[1], "unread-bell").length, 1);
+
+  // Right-click opens context menu only for eligible/unread rows, never for working rows.
+  for (const row of byClass(hud.root, "row")) {
+    await row.dispatch("contextmenu");
+  }
+  assert.deepStrictEqual(hud.contextMenuCalls, ["unread-focusable", "unread-remote", "settled"]);
+
+  // Main snapshot clearing manuallyUnread removes the bell.
+  hud.pushSnapshot(rows.map((r) => (r.id === "unread-focusable" ? { ...r, manuallyUnread: false } : r)));
+  assert.strictEqual(byClass(byClass(hud.root, "row")[0], "unread-bell").length, 0);
+});
+
+test("Dashboard renders independent manual-unread indicator/toggle separate from remote completion ack", async () => {
+  const remoteAck = session("remote-ack", {
+    badge: "done",
+    sourceType: "ssh",
+    host: "box",
+    requiresCompletionAck: true,
+    canMarkUnread: true,
+    manuallyUnread: false,
+  });
+  const unreadIdle = session("unread-idle", {
+    badge: "idle",
+    canFocus: true,
+    canMarkUnread: true,
+    manuallyUnread: true,
+  });
+  const running = session("running", {
+    badge: "running",
+    state: "working",
+    canFocus: true,
+    canMarkUnread: false,
+    manuallyUnread: false,
+  });
+
+  const dashboard = await loadDashboard([remoteAck, unreadIdle, running]);
+  const cards = byClass(dashboard.root, "card");
+
+  // Only the manually unread card gets the highlight and unread badge.
+  assert.strictEqual(cards[0].classList.contains("card-manually-unread"), false);
+  assert.strictEqual(cards[1].classList.contains("card-manually-unread"), true);
+  assert.strictEqual(cards[2].classList.contains("card-manually-unread"), false);
+  assert.strictEqual(byClass(dashboard.root, "unread-badge").length, 1);
+  assert.strictEqual(byClass(cards[1], "unread-badge").length, 1);
+
+  // Remote ack card has BOTH Mark read and Mark unread independently; running card has neither.
+  assert.strictEqual(byClass(cards[0], "mark-read-button").length, 1);
+  assert.strictEqual(byClass(cards[0], "manual-unread-button").length, 1);
+  assert.strictEqual(byClass(cards[0], "manual-unread-button")[0].textContent, "Mark unread");
+  assert.strictEqual(byClass(cards[1], "manual-unread-button").length, 1);
+  assert.strictEqual(byClass(cards[1], "manual-unread-button")[0].textContent, "Clear unread");
+  assert.strictEqual(byClass(cards[2], "manual-unread-button").length, 0);
+
+  // Toggling manual unread invokes setSessionManualUnread without touching ackCompletion.
+  await byClass(cards[0], "manual-unread-button")[0].dispatch("click");
+  await byClass(cards[1], "manual-unread-button")[0].dispatch("click");
+  await flush();
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(dashboard.manualUnreadCalls)), [
+    { sessionId: "remote-ack", unread: true },
+    { sessionId: "unread-idle", unread: false },
+  ]);
+  assert.deepStrictEqual(dashboard.ackCalls, []);
 });

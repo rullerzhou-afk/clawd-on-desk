@@ -9,6 +9,7 @@ const path = require("node:path");
 const {
   INTERNAL_WORKSPACE_AGENTS,
   deriveSessionBadge,
+  canMarkSessionUnread,
   deriveSourceInfo,
   isDoneEvent,
   isSessionInProgress,
@@ -1884,5 +1885,68 @@ describe("DeepSeek balance snapshots", () => {
     });
     assert.notStrictEqual(sessionSnapshotSignature(make(45.20)), sessionSnapshotSignature(make(45.21)));
     assert.strictEqual(make(45).quotaAgentIcons.deepseekQuota, "icon:deepseek-harness");
+  });
+});
+
+describe("manual unread snapshot fields and eligibility", () => {
+  it("marks only settled non-waiting non-subagent sessions as eligible", () => {
+    const map = new Map([
+      ["done", session("idle", { recentEvents: [{ event: "Stop", state: "attention", at: 1000 }] })],
+      ["idle", session("idle")],
+      ["remote-idle", session("idle", { host: "devbox" })],
+      ["running", session("working")],
+      ["interrupted", session("idle", { recentEvents: [{ event: "StopFailure", state: "idle", at: 1000 }] })],
+      ["sleeping", session("sleeping")],
+      ["headless", session("idle", { headless: true })],
+      ["elicitation", session("idle", { recentEvents: [{ event: "Elicitation", state: "idle", at: 1000 }] })],
+      ["subagent-hold", session("idle", { subagentTracker: { confirmedIds: new Set(["child-1"]), legacyFloor: false, recoveredFloor: false } })],
+      ["bg-hold", session("idle", { claudeBackgroundSubagentHoldAt: 1000 })],
+      ["delegated", session("idle", { agentId: "codex" })],
+      ["pending", session("idle", { agentId: "codex" })],
+      ["waiting", session("idle")],
+      ["kimi-hold", session("idle", { agentId: "kimi-cli" })],
+    ]);
+
+    const snapshot = buildSessionSnapshot(map, {
+      statePriority: STATE_PRIORITY,
+      getSessionPresentation: (id) => {
+        if (id === "delegated") return { activeSubagentCount: 1, effectiveState: "juggling" };
+        if (id === "pending") return { pendingAttention: true };
+        return null;
+      },
+      getSessionWaitingForInput: (id) => (id === "waiting" ? "permission:1" : null),
+      kimiPermissionHoldSessionIds: new Set(["kimi-hold"]),
+    });
+    const byId = Object.fromEntries(snapshot.sessions.map((entry) => [entry.id, entry]));
+
+    assert.strictEqual(byId.done.canMarkUnread, true);
+    assert.strictEqual(byId.idle.canMarkUnread, true);
+    assert.strictEqual(byId["remote-idle"].canMarkUnread, true);
+    for (const id of [
+      "running", "interrupted", "sleeping", "headless", "elicitation",
+      "subagent-hold", "bg-hold", "delegated", "pending", "waiting", "kimi-hold",
+    ]) {
+      assert.strictEqual(byId[id].canMarkUnread, false, `${id} must not be markable`);
+    }
+    assert.strictEqual(canMarkSessionUnread(null), false);
+  });
+
+  it("exposes manuallyUnread and manuallyUnreadAt and moves the signature when toggled", () => {
+    const unmarked = buildSessionSnapshot(new Map([
+      ["s1", session("idle", { recentEvents: [{ event: "Stop", state: "attention", at: 1000 }] })],
+    ]), { statePriority: STATE_PRIORITY });
+    const marked = buildSessionSnapshot(new Map([
+      ["s1", session("idle", {
+        recentEvents: [{ event: "Stop", state: "attention", at: 1000 }],
+        manuallyUnread: true,
+        manuallyUnreadAt: 2500,
+      })],
+    ]), { statePriority: STATE_PRIORITY });
+
+    assert.strictEqual(unmarked.sessions[0].manuallyUnread, false);
+    assert.strictEqual(unmarked.sessions[0].manuallyUnreadAt, null);
+    assert.strictEqual(marked.sessions[0].manuallyUnread, true);
+    assert.strictEqual(marked.sessions[0].manuallyUnreadAt, 2500);
+    assert.notStrictEqual(sessionSnapshotSignature(unmarked), sessionSnapshotSignature(marked));
   });
 });

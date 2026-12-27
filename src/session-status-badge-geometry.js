@@ -33,6 +33,12 @@ function computeStatusBadgeContentSize(kind = "attention", expandedWidth = null)
       height: STATUS_BADGE_DONE_HEIGHT,
     };
   }
+  if (kind === "unread") {
+    return {
+      width: STATUS_BADGE_DONE_WIDTH,
+      height: STATUS_BADGE_DONE_HEIGHT,
+    };
+  }
   return {
     width: STATUS_BADGE_WIDTH,
     height: STATUS_BADGE_HEIGHT,

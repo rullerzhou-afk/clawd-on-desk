@@ -198,6 +198,7 @@ function focusDshDesktopTarget({
     .then(() => shell.openExternal(url))
     .then(() => {
       focusLog(`focus result branch=dsh-desktop reason=opened source=${requestSource} sid=${id}`);
+      return { focused: true, reason: "opened" };
     })
     .catch((err) => {
       focusLog(`focus result branch=dsh-desktop reason=open-failed source=${requestSource} sid=${id} error=${sanitizeFocusError(err)}`);
@@ -216,9 +217,11 @@ function focusDshDesktopTarget({
         }))
         .then((result) => {
           focusLog(`focus result branch=dsh-desktop reason=${result.reason} source=${requestSource} sid=${id}${launchResultDetail(result)}`);
+          return { focused: result.launched === true, reason: result.reason };
         })
         .catch((launchErr) => {
           focusLog(`focus result branch=dsh-desktop reason=launch-failed source=${requestSource} sid=${id} error=${sanitizeFocusError(launchErr)}`);
+          return { focused: false, reason: "launch-failed" };
         });
     });
 }
@@ -239,6 +242,7 @@ function focusCodexThreadTarget({
     .then(() => shell.openExternal(url))
     .then(() => {
       focusLog(`focus result branch=codex-thread reason=opened source=${requestSource} sid=${id}`);
+      return { focused: true, reason: "opened" };
     })
     .catch((err) => {
       focusLog(`focus result branch=codex-thread reason=open-failed source=${requestSource} sid=${id} error=${sanitizeFocusError(err)}`);
@@ -247,10 +251,13 @@ function focusCodexThreadTarget({
         .then((focused) => {
           if (!focused) {
             focusLog(`focus result branch=none reason=codex-thread-fallback-no-source-pid source=${requestSource} sid=${id}`);
+            return { focused: false, reason: "codex-thread-fallback-no-source-pid" };
           }
+          return { focused: false, delegatedToTerminal: true, reason: "codex-thread-fallback" };
         })
         .catch((fallbackErr) => {
           focusLog(`focus result branch=none reason=codex-thread-fallback-failed source=${requestSource} sid=${id} error=${sanitizeFocusError(fallbackErr)}`);
+          return { focused: false, reason: "codex-thread-fallback-failed" };
         });
     });
 }
@@ -323,7 +330,7 @@ function focusCodeBuddyIdeTarget({
 
   if (remote && (!isRemoteCodeBuddyIdeSession(focusEntry) || !["darwin", "win32"].includes(platform))) {
     log(`focus result branch=none reason=codebuddy-remote-session-unsupported ${context}`);
-    return Promise.resolve();
+    return Promise.resolve({ focused: false, reason: "codebuddy-remote-session-unsupported" });
   }
 
   const runTerminalFallback = () => Promise.resolve()
@@ -331,10 +338,13 @@ function focusCodeBuddyIdeTarget({
     .then((focused) => {
       if (!focused) {
         log(`focus result branch=none reason=codebuddy-terminal-fallback-no-source-pid ${context}`);
+        return { focused: false, reason: "codebuddy-terminal-fallback-no-source-pid" };
       }
+      return { focused: false, delegatedToTerminal: true, reason: "codebuddy-terminal-fallback" };
     })
     .catch((err) => {
       log(`focus result branch=none reason=codebuddy-terminal-fallback-failed ${context} error=${sanitizeFocusError(err)}`);
+      return { focused: false, reason: "codebuddy-terminal-fallback-failed" };
     });
 
   const fallBackToTerminal = (reason, err) => {
@@ -343,7 +353,7 @@ function focusCodeBuddyIdeTarget({
     // stale caller supplies it. Failed remote links remain navigation no-ops.
     if (remote) {
       log(`focus result branch=none reason=${reason} ${context}${detail}`);
-      return Promise.resolve();
+      return Promise.resolve({ focused: false, reason });
     }
     log(`focus result branch=codebuddy-terminal-fallback reason=${reason} ${context}${detail}`);
     return runTerminalFallback();
@@ -356,7 +366,7 @@ function focusCodeBuddyIdeTarget({
     .then((result) => {
       if (result && result.submitted === true) {
         log(`focus result branch=codebuddy-app reason=${result.reason || "unknown"} ${context}`);
-        return undefined;
+        return { focused: true, reason: result.reason || "codebuddy-app-activation-submitted" };
       }
       return fallBackToTerminal("codebuddy-app-activation-failed");
     })
@@ -389,6 +399,7 @@ function focusCodeBuddyIdeTarget({
         .then(() => shell.openExternal(url))
         .then(() => {
           log(`focus result branch=codebuddy-conversation reason=opened ${context}`);
+          return { focused: true, reason: "opened" };
         })
         .catch((err) => {
           log(`focus result branch=codebuddy-conversation reason=open-failed ${context} error=${sanitizeFocusError(err)}`);

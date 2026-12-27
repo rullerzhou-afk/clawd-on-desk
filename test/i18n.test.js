@@ -133,6 +133,29 @@ describe("i18n locales", () => {
     }
   });
 
+  it("localizes manual-unread controls and badge tooltips in every supported language", () => {
+    assert.strictEqual(i18n.en.sessionMarkUnread, "Mark unread");
+    assert.strictEqual(i18n.zh.sessionMarkUnread, "标为未读");
+    assert.strictEqual(i18n.en.sessionClearUnread, "Clear unread");
+    assert.strictEqual(i18n.zh.sessionClearUnread, "取消未读");
+    for (const lang of SUPPORTED_LANGS) {
+      for (const key of [
+        "sessionMarkUnread",
+        "sessionMarkUnreadTitle",
+        "sessionClearUnread",
+        "sessionClearUnreadTitle",
+        "sessionUnreadBadge",
+        "sessionStatusBadgeUnreadTooltip",
+        "sessionStatusBadgeUnreadAgentTooltip",
+      ]) {
+        const value = i18n[lang][key];
+        assert.strictEqual(typeof value, "string", `${lang}.${key}`);
+        assert.ok(value.trim(), `${lang}.${key} must not be empty`);
+      }
+      assert.deepStrictEqual(placeholders(i18n[lang].sessionStatusBadgeUnreadAgentTooltip), ["{agent}"], lang);
+    }
+  });
+
   it("keeps native startup health notices in the runtime dictionary", () => {
     const keys = [
       "feishuApprovalMigrationNudgeTitle",

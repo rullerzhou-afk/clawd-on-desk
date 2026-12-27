@@ -3253,9 +3253,38 @@ function getFocusableLocalHudSessionIds() {
   return selectFocusableLocalHudSessionIds(_state.buildSessionSnapshot(), { osPlatform: process.platform });
 }
 
+function isConfirmedFocusOutcome(outcome) {
+  if (!outcome || typeof outcome !== "object") return false;
+  if (outcome.focused === true) return true;
+  if (outcome.confirmed === true) {
+    return !outcome.orcaPane || outcome.orcaPane.ok === true;
+  }
+  return outcome.submitted === true;
+}
+
+function captureManualUnreadStamp(sessionId) {
+  const session = sessions.get(String(sessionId || ""));
+  return session && session.manuallyUnread === true && Number.isFinite(session.manuallyUnreadAt)
+    ? session.manuallyUnreadAt
+    : null;
+}
+
+function clearManualUnreadIfConfirmed(sessionId, expectedManuallyUnreadAt, outcome) {
+  if (expectedManuallyUnreadAt === null) return false;
+  if (!isConfirmedFocusOutcome(outcome)) return false;
+  if (!_state || typeof _state.clearSessionManualUnread !== "function") return false;
+  return _state.clearSessionManualUnread(String(sessionId || ""), { expectedManuallyUnreadAt });
+}
+
 function focusTerminalSession(session, sessionId, requestSource) {
   if (!session || (!session.sourcePid && !session.orcaPaneKey)) return false;
-  return focusTerminalWindow({
+  const expectedManuallyUnreadAt = typeof captureManualUnreadStamp === "function"
+    ? captureManualUnreadStamp(sessionId)
+    : null;
+  const onOutcome = expectedManuallyUnreadAt !== null && typeof clearManualUnreadIfConfirmed === "function"
+    ? (outcome) => clearManualUnreadIfConfirmed(sessionId, expectedManuallyUnreadAt, outcome)
+    : undefined;
+  const result = focusTerminalWindow({
     sourcePid: session.sourcePid,
     wtHwnd: getSessionFocusWtHwnd(session),
     cwd: session.cwd,
@@ -3272,7 +3301,12 @@ function focusTerminalSession(session, sessionId, requestSource) {
     sessionId: String(sessionId),
     agentId: session.agentId,
     requestSource,
+    ...(onOutcome ? { onOutcome } : {}),
   });
+  if (onOutcome && result && typeof result.then === "function") {
+    result.then(onOutcome, () => {});
+  }
+  return result;
 }
 
 function focusDashboardSession(sessionId, options = {}) {
@@ -3288,6 +3322,13 @@ function focusDashboardSession(sessionId, options = {}) {
     return false;
   }
 
+  const expectedManuallyUnreadAt = typeof captureManualUnreadStamp === "function"
+    ? captureManualUnreadStamp(id)
+    : null;
+  const settleManualUnread = expectedManuallyUnreadAt !== null && typeof clearManualUnreadIfConfirmed === "function"
+    ? (outcome) => clearManualUnreadIfConfirmed(id, expectedManuallyUnreadAt, outcome)
+    : null;
+
   const focusEntry = mergeSessionFocusEntry(session, fallbackEntry, id);
   const focusTarget = getSessionFocusTarget(focusEntry, {
     osPlatform: process.platform,
@@ -3296,12 +3337,15 @@ function focusDashboardSession(sessionId, options = {}) {
   if (focusTarget.type === "codex-app") {
     // Existing local process activation only: no protocol, resume or launcher.
     Promise.resolve(focusProcessAppWindow({ sourcePid: focusEntry.sourcePid, agentPid: focusEntry.agentPid }))
-      .then(result => focusLog(`focus result branch=codex-app reason=${result.reason || "unknown"} source=${requestSource} sid=${id}`))
+      .then((result) => {
+        focusLog(`focus result branch=codex-app reason=${result.reason || "unknown"} source=${requestSource} sid=${id}`);
+        if (settleManualUnread) settleManualUnread(result);
+      })
       .catch(() => focusLog(`focus result branch=codex-app reason=process-focus-failed source=${requestSource} sid=${id}`));
     return true;
   }
   if (focusTarget.type === "codex-thread" && focusTarget.url) {
-    focusCodexThreadTarget({
+    const pending = focusCodexThreadTarget({
       shell,
       focusEntry,
       sessionId: id,
@@ -3310,12 +3354,13 @@ function focusDashboardSession(sessionId, options = {}) {
       focusLog,
       focusTerminalSession,
     });
+    if (settleManualUnread) Promise.resolve(pending).then(settleManualUnread, () => {});
     return true;
   }
 
   if (focusTarget.type === "codebuddy-ide") {
     const isWindowsHost = process.platform === "win32";
-    focusCodeBuddyIdeTarget({
+    const pending = focusCodeBuddyIdeTarget({
       shell,
       focusEntry,
       sessionId: id,
@@ -3329,11 +3374,12 @@ function focusDashboardSession(sessionId, options = {}) {
       // without the route (or a failed deep link) use the window focus below.
       ...(isWindowsHost ? {} : { openApp: openCodeBuddyMacApp }),
     });
+    if (settleManualUnread) Promise.resolve(pending).then(settleManualUnread, () => {});
     return true;
   }
 
   if (focusTarget.type === "dsh-desktop" && focusTarget.url) {
-    focusDshDesktopTarget({
+    const pending = focusDshDesktopTarget({
       shell,
       focusEntry,
       sessionId: id,
@@ -3342,6 +3388,7 @@ function focusDashboardSession(sessionId, options = {}) {
       focusLog,
       publishDshFocus,
     });
+    if (settleManualUnread) Promise.resolve(pending).then(settleManualUnread, () => {});
     return true;
   }
 
@@ -3554,6 +3601,9 @@ const _sessionHud = require("./session-hud")({
   getMiniTransitioning: () => _mini.getMiniTransitioning(),
   getSessionSnapshot: () => _state.buildSessionSnapshot(),
   getI18n: () => getDashboardI18nPayload(),
+  t: (key) => translate(key),
+  setSessionManualUnread: (sessionId, unread) => _state.setSessionManualUnread(sessionId, unread),
+  popupMenuFromOwner: (menu, onClose) => _menu.popupMenuFromOwner(menu, onClose),
   getPetWindowBounds,
   getHitRectScreen,
   getSessionHudAnchorRect,
@@ -5947,8 +5997,25 @@ registerSessionIpc({
   focusSession: (sessionId, options) => focusDashboardSession(sessionId, options),
   hideSession: (sessionId) => hideDashboardSession(sessionId),
   openSessionFolder: (sessionId) => openDashboardSessionFolder(sessionId),
-  ...(process.platform === "win32" ? { openSessionInTerminal: openOpencodeSessionInTerminal } : {}),
+  ...(process.platform === "win32"
+    ? {
+      openSessionInTerminal: async (sessionId) => {
+        const expectedManuallyUnreadAt = captureManualUnreadStamp(sessionId);
+        const result = await openOpencodeSessionInTerminal(sessionId);
+        if (result && result.status === "ok" && expectedManuallyUnreadAt !== null) {
+          clearManualUnreadIfConfirmed(sessionId, expectedManuallyUnreadAt, { focused: true });
+        }
+        return result;
+      },
+    }
+    : {}),
   ackSessionCompletion: (sessionId) => _state.ackSessionCompletion(sessionId),
+  setSessionManualUnread: (sessionId, unread) => _state.setSessionManualUnread(sessionId, unread),
+  getSessionHudWebContents: () => {
+    const hudWin = getSessionHudWindow();
+    return hudWin && !hudWin.isDestroyed() && hudWin.isVisible() ? hudWin.webContents : null;
+  },
+  showSessionHudContextMenu: (sessionId) => _sessionHud.showSessionContextMenu(sessionId),
   setSessionAlias: (payload) => _settingsController.applyCommand("setSessionAlias", payload),
   setSessionAutomationOverride: (payload, context) => {
     // The Dashboard page can live in a WebContentsView, where

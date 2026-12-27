@@ -4,6 +4,7 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 
 const DASHBOARD_PAGE_URL = pathToFileURL(path.join(__dirname, "dashboard.html")).toString();
+const SESSION_HUD_PAGE_URL = pathToFileURL(path.join(__dirname, "session-hud.html")).toString();
 const STATUS_BADGE_PAGE_URL = pathToFileURL(path.join(__dirname, "session-status-badge.html")).toString();
 
 function requiredDependency(value, name) {
@@ -21,6 +22,18 @@ function registerSessionIpc(options = {}) {
   const showDashboard = requiredDependency(options.showDashboard, "showDashboard");
   const setSessionHudPinned = requiredDependency(options.setSessionHudPinned, "setSessionHudPinned");
   const ackSessionCompletion = requiredDependency(options.ackSessionCompletion, "ackSessionCompletion");
+  const setSessionManualUnread = requiredDependency(
+    options.setSessionManualUnread,
+    "setSessionManualUnread"
+  );
+  const getSessionHudWebContents = requiredDependency(
+    options.getSessionHudWebContents,
+    "getSessionHudWebContents"
+  );
+  const showSessionHudContextMenu = requiredDependency(
+    options.showSessionHudContextMenu,
+    "showSessionHudContextMenu"
+  );
   const getSessionStatusBadgeWebContents = requiredDependency(
     options.getSessionStatusBadgeWebContents,
     "getSessionStatusBadgeWebContents"
@@ -81,6 +94,17 @@ function registerSessionIpc(options = {}) {
     return isTrustedDashboardEvent(event)
       ? null
       : { status: "error", reason: "untrusted-dashboard-sender" };
+  }
+
+  function isTrustedSessionHudEvent(event) {
+    const contents = getSessionHudWebContents();
+    if (!contents) return false;
+    if (typeof contents.isDestroyed === "function" && contents.isDestroyed()) return false;
+    const frame = event && event.senderFrame;
+    return event?.sender === contents
+      && !!frame
+      && frame === contents.mainFrame
+      && frame.url === SESSION_HUD_PAGE_URL;
   }
 
   function isTrustedStatusBadgeEvent(event) {
@@ -162,6 +186,26 @@ function registerSessionIpc(options = {}) {
   });
 
   handle("dashboard:set-session-alias", (_event, payload) => setSessionAlias(payload));
+  handle("dashboard:set-session-manual-unread", (event, payload, ...extra) => {
+    const rejected = rejectUntrustedDashboardEvent(event);
+    if (rejected) return rejected;
+    const keys = payload && typeof payload === "object" && !Array.isArray(payload)
+      ? Object.keys(payload).sort()
+      : [];
+    if (
+      extra.length
+      || keys.length !== 2
+      || keys[0] !== "sessionId"
+      || keys[1] !== "unread"
+      || typeof payload.sessionId !== "string"
+      || !payload.sessionId
+      || payload.sessionId.length > 512
+      || typeof payload.unread !== "boolean"
+    ) {
+      return { status: "invalid" };
+    }
+    return setSessionManualUnread(payload.sessionId, payload.unread);
+  });
   handle("dashboard:set-session-automation", (event, payload) => {
     const keys = payload && typeof payload === "object" && !Array.isArray(payload)
       ? Object.keys(payload).sort()
@@ -232,6 +276,15 @@ function registerSessionIpc(options = {}) {
   }
 
   handle("session-hud:get-i18n", () => getI18n());
+  handle("session-hud:show-session-context-menu", (event, sessionId, ...extra) => {
+    if (!isTrustedSessionHudEvent(event)) {
+      return { status: "error", reason: "untrusted-session-hud-sender" };
+    }
+    if (extra.length || typeof sessionId !== "string" || !sessionId || sessionId.length > 512) {
+      return { status: "invalid" };
+    }
+    return showSessionHudContextMenu(sessionId);
+  });
   handle("session-hud:open-session-folder", (_event, sessionId) => {
     if (typeof sessionId !== "string" || !sessionId) {
       return { status: "error", message: "session-hud:open-session-folder requires a sessionId string" };

@@ -1,6 +1,6 @@
 "use strict";
 
-const { BrowserWindow, screen } = require("electron");
+const { BrowserWindow, Menu, screen } = require("electron");
 const path = require("path");
 const { keepOutOfTaskbar } = require("./taskbar");
 const { hasTaggedFallbackRow } = require("./session-hud-tagged-fallback");
@@ -153,7 +153,7 @@ function evaluateStatusBadgeEligible({
 }) {
   if (enabled !== true) return false;
   if (petHidden || miniMode || miniTransitioning) return false;
-  return kind === "attention" || kind === "done";
+  return kind === "attention" || kind === "done" || kind === "unread";
 }
 
 function evaluateShouldShow({
@@ -393,6 +393,7 @@ module.exports = function initSessionHud(ctx) {
   let pollTimer = null;
   let clickRevealed = false;
   let visibleHoldUntil = 0;
+  let contextMenuOpen = false;
 
   function getCurrentSnapshot() {
     return typeof ctx.getSessionSnapshot === "function"
@@ -567,6 +568,10 @@ module.exports = function initSessionHud(ctx) {
   function evaluateAutoHideCursorNow({ syncOnChange = true } = {}) {
     if (!isAutoHidePollingNeeded()) {
       stopAutoHidePoll();
+      return false;
+    }
+    if (contextMenuOpen) {
+      visibleHoldUntil = Date.now() + HIDE_GRACE_MS;
       return false;
     }
     let cursor = null;
@@ -794,8 +799,10 @@ module.exports = function initSessionHud(ctx) {
   function resolveStatusBadge() {
     if (attention.current() === "attention") return { kind: "attention" };
     const done = attention.latestDone();
-    if (!done) return null;
-    return { kind: "done", done, ...statusBadgeStage(done.since, badgeClock()) };
+    if (done) return { kind: "done", done, ...statusBadgeStage(done.since, badgeClock()) };
+    const unread = attention.latestManualUnread();
+    if (unread) return { kind: "unread", unread };
+    return null;
   }
 
   function statusBadgeDonePayload(done, expanded, side) {
@@ -804,6 +811,15 @@ module.exports = function initSessionHud(ctx) {
       agentName: done.agentName || "",
       iconUrl: done.iconUrl || null,
       expanded,
+      side,
+    };
+  }
+
+  function statusBadgeUnreadPayload(unread, side) {
+    return {
+      kind: "unread",
+      agentName: unread.agentName || "",
+      iconUrl: unread.iconUrl || null,
       side,
     };
   }
@@ -944,6 +960,14 @@ module.exports = function initSessionHud(ctx) {
     if (state.kind === "attention") {
       const result = statusBadgeGeom.computeStatusBadgeBounds({ ...input, kind: "attention" });
       return result ? { ...result, nextStageAt: null, payload: { kind: "attention" } } : null;
+    }
+    if (state.kind === "unread") {
+      const result = statusBadgeGeom.computeStatusBadgeBounds({ ...input, kind: "unread" });
+      return result ? {
+        ...result,
+        nextStageAt: null,
+        payload: statusBadgeUnreadPayload(state.unread, result.side),
+      } : null;
     }
     const { done, stage, nextStageAt } = state;
     const measuredWidth = statusBadgeWidth
@@ -1412,7 +1436,61 @@ module.exports = function initSessionHud(ctx) {
     if (typeof ctx.onReservedOffsetChange === "function") ctx.onReservedOffsetChange(lastReservedOffset);
   }
 
+  function translateMenuLabel(key) {
+    if (typeof ctx.t === "function") return ctx.t(key);
+    const dict = typeof ctx.getI18n === "function" ? ctx.getI18n()?.translations : null;
+    return (dict && dict[key]) || key;
+  }
+
+  function showSessionContextMenu(sessionId) {
+    if (typeof sessionId !== "string" || !sessionId) return { status: "invalid" };
+    if (!hudWindow || hudWindow.isDestroyed() || !hudWindow.isVisible()) {
+      return { status: "unavailable" };
+    }
+    if (!Menu || typeof Menu.buildFromTemplate !== "function") return { status: "unavailable" };
+    if (contextMenuOpen) return { status: "busy" };
+    const snapshot = getCurrentSnapshot();
+    const sessions = Array.isArray(snapshot && snapshot.sessions) ? snapshot.sessions : [];
+    const entry = sessions.find((s) => s && s.id === sessionId);
+    if (!entry || !isHudSession(entry) || (entry.manuallyUnread !== true && entry.canMarkUnread !== true)) {
+      return { status: "ineligible" };
+    }
+    const targetUnread = entry.manuallyUnread !== true;
+    const menu = Menu.buildFromTemplate([
+      {
+        label: translateMenuLabel(targetUnread ? "sessionMarkUnread" : "sessionClearUnread"),
+        click: () => {
+          if (typeof ctx.setSessionManualUnread === "function") {
+            ctx.setSessionManualUnread(sessionId, targetUnread);
+          }
+        },
+      },
+    ]);
+    contextMenuOpen = true;
+    let closed = false;
+    const onClose = () => {
+      if (closed) return;
+      closed = true;
+      contextMenuOpen = false;
+      if (clickRevealed) visibleHoldUntil = Date.now() + HIDE_GRACE_MS;
+    };
+    // The HUD window is non-focusable. On Windows and Linux (XWayland), open
+    // native menus through the shared focusable owner window so outside clicks
+    // dismiss reliably and Wayland does not auto-close the popup; keep macOS on
+    // the HUD panel so opening a row menu does not steal foreground app focus.
+    if (!isMac && typeof ctx.popupMenuFromOwner === "function") {
+      if (!ctx.popupMenuFromOwner(menu, onClose)) {
+        onClose();
+        return { status: "busy" };
+      }
+      return { status: "ok" };
+    }
+    menu.popup({ window: hudWindow, callback: onClose });
+    return { status: "ok" };
+  }
+
   function cleanup() {
+    contextMenuOpen = false;
     stopAutoHidePoll();
     cancelHiddenDestroy();
     clearStatusBadgeTimer();
@@ -1448,6 +1526,7 @@ module.exports = function initSessionHud(ctx) {
     getStatusBadgeWindow: () => statusBadgeWindow,
     noteDashboardShown,
     reportStatusBadgeWidth,
+    showSessionContextMenu,
     // v5 three-state API
     revealFromPet,
     handlePinnedChanged,
