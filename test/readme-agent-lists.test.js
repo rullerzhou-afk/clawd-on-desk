@@ -13,6 +13,7 @@ const localizedReadmes = [
   "README.ko-KR.md",
   "README.es.md",
   "README.pt-BR.md",
+  "README.ar.md",
 ];
 
 function supportAgents(file) {
