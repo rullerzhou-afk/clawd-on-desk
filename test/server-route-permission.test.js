@@ -5,6 +5,7 @@ const assert = require("node:assert");
 const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const initPermission = require("../src/permission");
+const { handleStatePost } = require("../src/server-route-state");
 const os = require("node:os");
 const path = require("node:path");
 
@@ -226,6 +227,45 @@ async function waitForRoute(predicate, message, timeout = 5000) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
+
+describe("Claude pending decisions and asynchronous state hooks", () => {
+  const source = { agent_id: "claude-code", session_id: "pending-decision" };
+
+  async function postResult(ctx, tool_name, tool_use_id) {
+    const req = makeReq(JSON.stringify({
+      ...source, state: "working", event: "PostToolUse", tool_name, tool_use_id,
+    }));
+    const res = makeRes();
+    await new Promise((resolve) => {
+      res.end = resolve;
+      handleStatePost(req, res, {
+        ctx: { ...ctx, STATE_SVGS: { working: "working.svg" } },
+        createRequestHookRecorder: () => ({ acceptedUnlessDnd() {} }),
+        shouldDropForDnd: () => false,
+        codexOfficialTurns: new Map(),
+      });
+    });
+    assert.strictEqual(res.statusCode, 200);
+  }
+
+  it("keeps ExitPlanMode pending when an earlier Write result arrives", async () => {
+    const res = await callPermissionPostThroughAutomation(JSON.stringify({
+      ...source, tool_name: "ExitPlanMode", tool_input: { plan: "Example" }, tool_use_id: "plan",
+    }), "off", { showPermissionBubble() {} });
+    const [entry] = res.permission.pendingPermissions;
+    assert.ok(entry);
+
+    await postResult(res.ctx, "Write", "earlier");
+    assert.strictEqual(res.body, "");
+    assert.strictEqual(res.writableFinished, false);
+    assert.strictEqual(res.destroyed, false);
+    assert.strictEqual(res.permission.pendingPermissions[0], entry);
+
+    await postResult(res.ctx, "ExitPlanMode", "plan");
+    assert.strictEqual(res.permission.pendingPermissions.length, 0);
+    assert.strictEqual(JSON.parse(res.body).hookSpecificOutput.decision.message, "User answered in terminal");
+  });
+});
 
 describe("Claude ExitPlanMode updatedInput compatibility", () => {
   it("keeps the exact request input separate from the truncated display copy", async () => {
