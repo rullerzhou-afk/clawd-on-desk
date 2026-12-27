@@ -229,6 +229,48 @@ describe("Windows terminal focus", () => {
     }
   });
 
+  it("tries direct foreground activation before a masked Alt fallback", () => {
+    const { initFocus, cleanup } = loadFocusWithMock();
+    try {
+      const focus = initFocus({});
+      const helperScript = focus.__test.PS_FOCUS_ADDTYPE;
+      const focusMethod = helperScript.slice(helperScript.indexOf("public static void Focus("));
+
+      assert.match(helperScript, /GetAsyncKeyState\(int vKey\)/);
+      assert.match(helperScript, /SendInput\(uint nInputs, INPUT\[\] pInputs, int cbSize\)/);
+      assert.match(focusMethod, /if \(GetForegroundWindow\(\) == hWnd\) return;/);
+      const directAt = focusMethod.indexOf("SetForegroundWindow(hWnd) && WaitForForeground(hWnd)");
+      const fallbackAt = focusMethod.indexOf("SendMenuMaskedAlt()");
+      assert.ok(directAt > 0 && fallbackAt > directAt,
+        "direct foreground activation must happen before any keyboard fallback");
+      assert.match(focusMethod, /GetAsyncKeyState\(0x12\) & 0x8000/);
+      assert.match(helperScript, /inputs\[0\]\.u\.ki\.wVk = 0x12;/);
+      assert.match(helperScript, /inputs\[1\]\.u\.ki\.wVk = 0xE8;/);
+      assert.match(helperScript, /inputs\[2\]\.u\.ki\.wVk = 0xE8;\s*\n\s*inputs\[2\]\.u\.ki\.dwFlags = 2;/);
+      assert.match(helperScript, /inputs\[3\]\.u\.ki\.wVk = 0x12;\s*\n\s*inputs\[3\]\.u\.ki\.dwFlags = 2;/);
+      assert.match(helperScript, /SendInput\(4, inputs, Marshal\.SizeOf\(typeof\(INPUT\)\)\)/);
+      assert.doesNotMatch(helperScript, /keybd_event/);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("compiles the Windows focus helper PowerShell type", {
+    skip: process.platform !== "win32" && "requires Windows PowerShell",
+  }, () => {
+    const { execFileSync } = require("node:child_process");
+    const focus = require("../src/focus")({});
+    const helperScript = focus.__test.PS_FOCUS_ADDTYPE;
+    const script = `${helperScript}\n$ptrSize = [IntPtr]::Size\n$size = [System.Runtime.InteropServices.Marshal]::SizeOf([type][WinFocus+INPUT])\nWrite-Output "$ptrSize $size"\n`;
+    const encoded = Buffer.from(script, "utf16le").toString("base64");
+    const output = execFileSync("powershell.exe", [
+      "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded,
+    ], { encoding: "utf8", windowsHide: true, timeout: 30000 });
+    const [ptrSize, size] = output.trim().split(/\s+/).map(Number);
+    const expectedSize = ptrSize === 8 ? 40 : 28;
+    assert.strictEqual(size, expectedSize, `unexpected INPUT struct size for ptrSize=${ptrSize}: ${output}`);
+  });
+
   it("reports Windows helper results through stdout instead of writing logs directly", () => {
     const { initFocus, cleanup } = loadFocusWithMock();
     try {

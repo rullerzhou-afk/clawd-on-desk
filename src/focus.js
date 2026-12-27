@@ -92,7 +92,8 @@ public class WinFocus {
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
-    [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
+    [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int maxCount);
@@ -106,11 +107,70 @@ public class WinFocus {
     [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MOUSEINPUT {
+        public int dx;
+        public int dy;
+        public uint mouseData;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct KEYBDINPUT {
+        public ushort wVk;
+        public ushort wScan;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct HARDWAREINPUT {
+        public uint uMsg;
+        public ushort wParamL;
+        public ushort wParamH;
+    }
+    [StructLayout(LayoutKind.Explicit)]
+    public struct INPUTUNION {
+        [FieldOffset(0)] public MOUSEINPUT mi;
+        [FieldOffset(0)] public KEYBDINPUT ki;
+        [FieldOffset(0)] public HARDWAREINPUT hi;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct INPUT {
+        public uint type;
+        public INPUTUNION u;
+    }
+    public static bool WaitForForeground(IntPtr hWnd) {
+        if (GetForegroundWindow() == hWnd) return true;
+        for (int i = 0; i < 6; i++) {
+            System.Threading.Thread.Sleep(5);
+            if (GetForegroundWindow() == hWnd) return true;
+        }
+        return false;
+    }
+    public static void SendMenuMaskedAlt() {
+        INPUT[] inputs = new INPUT[4];
+        inputs[0].type = 1;
+        inputs[0].u.ki.wVk = 0x12;
+        inputs[1].type = 1;
+        inputs[1].u.ki.wVk = 0xE8;
+        inputs[2].type = 1;
+        inputs[2].u.ki.wVk = 0xE8;
+        inputs[2].u.ki.dwFlags = 2;
+        inputs[3].type = 1;
+        inputs[3].u.ki.wVk = 0x12;
+        inputs[3].u.ki.dwFlags = 2;
+        SendInput(4, inputs, Marshal.SizeOf(typeof(INPUT)));
+    }
     public static void Focus(IntPtr hWnd) {
         if (hWnd == IntPtr.Zero) return;
         if (IsIconic(hWnd)) ShowWindow(hWnd, 9);
-        keybd_event(0x12, 0, 0, UIntPtr.Zero);
-        keybd_event(0x12, 0, 2, UIntPtr.Zero);
+        if (GetForegroundWindow() == hWnd) return;
+        if (SetForegroundWindow(hWnd) && WaitForForeground(hWnd)) return;
+        if ((GetAsyncKeyState(0x12) & 0x8000) == 0) {
+            SendMenuMaskedAlt();
+        }
         SetForegroundWindow(hWnd);
     }
     public static bool IsUsableWindow(IntPtr hWnd) {
