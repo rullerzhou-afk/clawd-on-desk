@@ -22,6 +22,7 @@
   --running: #16803c;
   --done: #2563eb;
   --interrupted: #b45309;
+  --unread: #d97706;
   --idle: #71717a;
   --scroll-thumb: rgba(0, 0, 0, 0.15);
   --scroll-thumb-hover: rgba(0, 0, 0, 0.25);
@@ -40,6 +41,7 @@
     --running: #22c55e;
     --done: #60a5fa;
     --interrupted: #f59e0b;
+    --unread: #fbbf24;
     --idle: #a1a1aa;
     --scroll-thumb: rgba(255, 255, 255, 0.1);
     --scroll-thumb-hover: rgba(255, 255, 255, 0.2);
@@ -367,9 +369,22 @@ h1 {
   background: var(--surface);
 }
 
+.card-manually-unread {
+  box-shadow: inset 3px 0 0 var(--unread);
+}
+
 .card-unfocusable {
   grid-template-columns: 28px minmax(0, 1fr);
   align-items: start;
+}
+
+@media (min-width: 421px) {
+  .card:not(.card-unfocusable) .actions-stacked {
+    flex-direction: column;
+    align-items: stretch;
+    align-self: center;
+    padding-top: 18px;
+  }
 }
 
 .card-unfocusable .actions {
@@ -739,6 +754,31 @@ h1 {
 .badge-interrupted .dot { background: var(--interrupted); }
 .badge-idle .dot { background: var(--idle); }
 
+.unread-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  vertical-align: baseline;
+}
+
+.unread-badge svg {
+  flex: 0 0 auto;
+}
+
+@media (prefers-color-scheme: dark) {
+  .unread-badge {
+    background: rgba(245, 158, 11, 0.22);
+    color: #fbbf24;
+  }
+}
+
 .source-badge {
   font-size: 10px;
   padding: 1px 6px;
@@ -820,6 +860,44 @@ h1 {
   background: var(--accent);
   color: #ffffff;
   border-color: transparent;
+}
+
+.manual-unread-button {
+  background: var(--surface-alt);
+  color: var(--text);
+  border-color: var(--border);
+}
+
+.manual-unread-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--unread) 18%, var(--surface-alt));
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--unread) 42%, transparent);
+}
+
+.manual-unread-button.is-unread {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+.manual-unread-button.is-unread:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.24);
+  color: #92400e;
+  border-color: rgba(245, 158, 11, 0.48);
+}
+
+@media (prefers-color-scheme: dark) {
+  .manual-unread-button.is-unread {
+    background: rgba(245, 158, 11, 0.22);
+    color: #fbbf24;
+    border-color: rgba(251, 191, 36, 0.35);
+  }
+
+  .manual-unread-button.is-unread:hover:not(:disabled) {
+    background: rgba(245, 158, 11, 0.30);
+    color: #fde68a;
+    border-color: rgba(251, 191, 36, 0.50);
+  }
 }
 
 button {

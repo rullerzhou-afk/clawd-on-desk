@@ -3264,9 +3264,9 @@ function getFocusableLocalHudSessionIds() {
   return selectFocusableLocalHudSessionIds(_state.buildSessionSnapshot(), { osPlatform: process.platform });
 }
 
-function focusTerminalSession(session, sessionId, requestSource) {
+function focusTerminalSession(session, sessionId, requestSource, onOutcome) {
   if (!session || (!session.sourcePid && !session.orcaPaneKey)) return false;
-  return focusTerminalWindow({
+  const result = focusTerminalWindow({
     sourcePid: session.sourcePid,
     wtHwnd: getSessionFocusWtHwnd(session),
     cwd: session.cwd,
@@ -3283,7 +3283,12 @@ function focusTerminalSession(session, sessionId, requestSource) {
     sessionId: String(sessionId),
     agentId: session.agentId,
     requestSource,
+    ...(onOutcome ? { onOutcome } : {}),
   });
+  if (onOutcome && result && typeof result.then === "function") {
+    result.then(onOutcome, () => {});
+  }
+  return result;
 }
 
 function focusDashboardSession(sessionId, options = {}) {
@@ -3299,7 +3304,9 @@ function focusDashboardSession(sessionId, options = {}) {
     return false;
   }
 
+  const settleManualUnread = createManualUnreadSettler(id);
   const focusEntry = mergeSessionFocusEntry(session, fallbackEntry, id);
+  const focusTerminal = () => focusTerminalSession(focusEntry, id, requestSource, settleManualUnread);
   const focusTarget = getSessionFocusTarget(focusEntry, {
     osPlatform: process.platform,
     getSessionFocusAvailability: entry => _sessionFocusRuntime.getAvailability(entry),
@@ -3307,32 +3314,36 @@ function focusDashboardSession(sessionId, options = {}) {
   if (focusTarget.type === "codex-app") {
     // Existing local process activation only: no protocol, resume or launcher.
     Promise.resolve(focusProcessAppWindow({ sourcePid: focusEntry.sourcePid, agentPid: focusEntry.agentPid }))
-      .then(result => focusLog(`focus result branch=codex-app reason=${result.reason || "unknown"} source=${requestSource} sid=${id}`))
+      .then((result) => {
+        focusLog(`focus result branch=codex-app reason=${result.reason || "unknown"} source=${requestSource} sid=${id}`);
+        if (settleManualUnread) settleManualUnread(result);
+      })
       .catch(() => focusLog(`focus result branch=codex-app reason=process-focus-failed source=${requestSource} sid=${id}`));
     return true;
   }
   if (focusTarget.type === "codex-thread" && focusTarget.url) {
-    focusCodexThreadTarget({
+    const pending = focusCodexThreadTarget({
       shell,
       focusEntry,
       sessionId: id,
       requestSource,
       url: focusTarget.url,
       focusLog,
-      focusTerminalSession,
+      focusTerminalSession: settleManualUnread ? focusTerminal : focusTerminalSession,
     });
+    if (settleManualUnread) Promise.resolve(pending).then(settleManualUnread, () => {});
     return true;
   }
 
   if (focusTarget.type === "codebuddy-ide") {
     const isWindowsHost = process.platform === "win32";
-    focusCodeBuddyIdeTarget({
+    const pending = focusCodeBuddyIdeTarget({
       shell,
       focusEntry,
       sessionId: id,
       requestSource,
       focusLog,
-      focusTerminalSession,
+      focusTerminalSession: settleManualUnread ? focusTerminal : focusTerminalSession,
       platform: process.platform,
       findApp: isWindowsHost ? findCodeBuddyWindowsApp : findCodeBuddyMacApp,
       findRunningApp: () => _sessionFocusRuntime.verify(focusEntry),
@@ -3340,11 +3351,12 @@ function focusDashboardSession(sessionId, options = {}) {
       // without the route (or a failed deep link) use the window focus below.
       ...(isWindowsHost ? {} : { openApp: openCodeBuddyMacApp }),
     });
+    if (settleManualUnread) Promise.resolve(pending).then(settleManualUnread, () => {});
     return true;
   }
 
   if (focusTarget.type === "dsh-desktop" && focusTarget.url) {
-    focusDshDesktopTarget({
+    const pending = focusDshDesktopTarget({
       shell,
       focusEntry,
       sessionId: id,
@@ -3353,11 +3365,12 @@ function focusDashboardSession(sessionId, options = {}) {
       focusLog,
       publishDshFocus,
     });
+    if (settleManualUnread) Promise.resolve(pending).then(settleManualUnread, () => {});
     return true;
   }
 
   if (focusTarget.type === "terminal") {
-    return focusTerminalSession(focusEntry, id, requestSource);
+    return focusTerminal();
   }
 
   if (focusEntry.platform === "webui") {
@@ -3366,6 +3379,25 @@ function focusDashboardSession(sessionId, options = {}) {
     focusLog(`focus result branch=none reason=${focusTarget.reason || "no-source-pid"} source=${requestSource} sid=${id}`);
   }
   return false;
+}
+
+function isConfirmedFocusOutcome(outcome) {
+  if (!outcome || typeof outcome !== "object") return false;
+  if (outcome.orcaPane && outcome.orcaPane.ok !== true) return false;
+  // Telegram Direct Send needs a strict allowlist for typing; a reminder only needs the target window in front.
+  return outcome.focused === true || outcome.confirmed === true || outcome.submitted === true
+    || (!!outcome.targetHwnd && outcome.targetHwnd === outcome.foregroundHwnd);
+}
+
+function createManualUnreadSettler(sessionId) {
+  const id = String(sessionId || "");
+  const session = sessions.get(id);
+  if (session?.manuallyUnread !== true || !Number.isFinite(session.manuallyUnreadAt)) return null;
+  const expectedManuallyUnreadAt = session.manuallyUnreadAt;
+  return (outcome) => {
+    if (!isConfirmedFocusOutcome(outcome)) return false;
+    return _state.clearSessionManualUnread(id, { expectedManuallyUnreadAt });
+  };
 }
 
 function hideDashboardSession(sessionId) {
@@ -3565,6 +3597,9 @@ const _sessionHud = require("./session-hud")({
   getMiniTransitioning: () => _mini.getMiniTransitioning(),
   getSessionSnapshot: () => _state.buildSessionSnapshot(),
   getI18n: () => getDashboardI18nPayload(),
+  t: (key) => translate(key),
+  setSessionManualUnread: (sessionId, unread) => _state.setSessionManualUnread(sessionId, unread),
+  popupMenuFromOwner: (menu, onClose) => _menu.popupMenuFromOwner(menu, onClose),
   getPetWindowBounds,
   getHitRectScreen,
   getSessionHudAnchorRect,
@@ -5958,8 +5993,25 @@ registerSessionIpc({
   focusSession: (sessionId, options) => focusDashboardSession(sessionId, options),
   hideSession: (sessionId) => hideDashboardSession(sessionId),
   openSessionFolder: (sessionId) => openDashboardSessionFolder(sessionId),
-  ...(process.platform === "win32" ? { openSessionInTerminal: openOpencodeSessionInTerminal } : {}),
+  ...(process.platform === "win32"
+    ? {
+      openSessionInTerminal: async (sessionId) => {
+        const settleManualUnread = createManualUnreadSettler(sessionId);
+        const result = await openOpencodeSessionInTerminal(sessionId);
+        if (result && result.status === "ok" && settleManualUnread) {
+          settleManualUnread({ focused: true });
+        }
+        return result;
+      },
+    }
+    : {}),
   ackSessionCompletion: (sessionId) => _state.ackSessionCompletion(sessionId),
+  setSessionManualUnread: (sessionId, unread) => _state.setSessionManualUnread(sessionId, unread),
+  getSessionHudWebContents: () => {
+    const hudWin = getSessionHudWindow();
+    return hudWin && !hudWin.isDestroyed() && hudWin.isVisible() ? hudWin.webContents : null;
+  },
+  showSessionHudContextMenu: (sessionId) => _sessionHud.showSessionContextMenu(sessionId),
   setSessionAlias: (payload) => _settingsController.applyCommand("setSessionAlias", payload),
   setSessionAutomationOverride: (payload, context) => {
     // The Dashboard page can live in a WebContentsView, where

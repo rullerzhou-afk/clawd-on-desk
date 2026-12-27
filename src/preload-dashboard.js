@@ -81,6 +81,8 @@ contextBridge.exposeInMainWorld("dashboardAPI", {
   getSessionHistory: () => ipcRenderer.invoke("dashboard:get-session-history"),
   resumeSession: (payload) => ipcRenderer.invoke("dashboard:resume-session", payload),
   ackCompletion: (sessionId) => ipcRenderer.invoke("session:ack-completion", sessionId),
+  setSessionManualUnread: (payload) =>
+    ipcRenderer.invoke("dashboard:set-session-manual-unread", payload),
   onSessionSnapshot: (cb) => {
     if (typeof cb !== "function") return () => {};
     snapshotListeners.add(cb);

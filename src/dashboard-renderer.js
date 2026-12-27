@@ -26,9 +26,11 @@ let i18nPayload = { lang: "en", translations: {} };
 let activeEdit = null;
 
 const SESSION_FOLDER_FEEDBACK_MS = 4000;
+const BELL_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 22c1.1 0 2-.9 2-2h-4c0 1.1.9 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"/></svg>';
 const sessionFolderActionState = new Map();
 const sessionTerminalActionState = new Map();
 const sessionAutomationActionState = new Map();
+const sessionManualUnreadPending = new Set();
 let sessionAutomationPickers = [];
 
 const titleEl = document.getElementById("title");
@@ -1317,6 +1319,15 @@ function appendMeta(main, session, now) {
   }
   meta.appendChild(document.createTextNode(" · "));
   meta.appendChild(badge);
+  if (session.manuallyUnread === true) {
+    meta.appendChild(document.createTextNode(" · "));
+    const unreadBadge = document.createElement("span");
+    unreadBadge.className = "unread-badge";
+    unreadBadge.innerHTML = BELL_SVG;
+    unreadBadge.appendChild(document.createTextNode(t("sessionUnreadBadge")));
+    unreadBadge.title = t("sessionUnreadBadge");
+    meta.appendChild(unreadBadge);
+  }
   meta.appendChild(document.createTextNode(` · ${formatElapsed(now - session.updatedAt)}`));
   if (session.headless) {
     meta.appendChild(document.createTextNode(` · ${t("dashboardHeadless")}`));
@@ -1473,6 +1484,9 @@ function finishSessionFolderAction(sessionId, feedbackText = "") {
 function createCard(session, now) {
   const card = document.createElement("article");
   card.className = session.canFocus === true ? "card" : "card card-unfocusable";
+  if (session.manuallyUnread === true) {
+    card.classList.add("card-manually-unread");
+  }
 
   // The digit badge is produced here, from the frozen round state, on every
   // rebuild. The one-second tick replaces the whole card tree, so anything
@@ -1615,6 +1629,11 @@ function createCard(session, now) {
     });
     actions.appendChild(openTerminal);
     actions.appendChild(feedback);
+  }
+
+  if (session.manuallyUnread === true || session.canMarkUnread === true) {
+    actions.classList.add("actions-stacked");
+    actions.appendChild(createManualUnreadButton(session));
   }
 
   if (session.requiresCompletionAck === true) {
@@ -1765,6 +1784,43 @@ function appendSessionAutomation(container, session) {
   }
   row.appendChild(feedback);
   container.appendChild(row);
+}
+
+function createManualUnreadButton(session) {
+  const isUnread = session.manuallyUnread === true;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = isUnread
+    ? "manual-unread-button is-unread"
+    : "manual-unread-button";
+  const labelKey = isUnread ? "sessionClearUnread" : "sessionMarkUnread";
+  const titleKey = isUnread ? "sessionClearUnreadTitle" : "sessionMarkUnreadTitle";
+  button.textContent = t(labelKey);
+  button.title = t(titleKey);
+  button.setAttribute("aria-label", t(titleKey));
+  button.disabled = sessionManualUnreadPending.has(session.id);
+  button.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    if (!session || !session.id || sessionManualUnreadPending.has(session.id)) return;
+    if (!window.dashboardAPI || typeof window.dashboardAPI.setSessionManualUnread !== "function") return;
+    sessionManualUnreadPending.add(session.id);
+    button.disabled = true;
+    try {
+      const result = await window.dashboardAPI.setSessionManualUnread({
+        sessionId: session.id,
+        unread: !isUnread,
+      });
+      if (!result || (result.status !== "ok" && result.status !== "noop")) {
+        console.warn("set session manual unread failed:", result && result.status);
+      }
+    } catch (err) {
+      console.warn("set session manual unread threw:", err);
+    } finally {
+      sessionManualUnreadPending.delete(session.id);
+      render();
+    }
+  });
+  return button;
 }
 
 function createMarkReadButton(session) {
@@ -2306,6 +2362,10 @@ function render(options = {}) {
     if (!liveAutomationActionKeys.has(key)) sessionAutomationActionState.delete(key);
   }
   pruneSessionFolderActionState(sessions, now);
+  const liveSessionIds = new Set(sessions.map((session) => session && session.id).filter(Boolean));
+  for (const sessionId of sessionManualUnreadPending) {
+    if (!liveSessionIds.has(sessionId)) sessionManualUnreadPending.delete(sessionId);
+  }
   titleEl.textContent = t("dashboardWindowTitle");
   countEl.textContent = t("dashboardCount").replace("{n}", count);
   document.title = t("dashboardWindowTitle");

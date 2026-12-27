@@ -839,6 +839,7 @@ function normalizeFocusRequest(sourcePidOrRequest, cwd, editor, pidChain, meta =
       herdrSocket: normalizeHerdrSocket(request.herdrSocket ?? request.herdr_socket),
       cmuxTerminalId: normalizeCmuxTerminalId(request.cmuxTerminalId ?? request.cmux_terminal_id),
       cmuxSocket: normalizeCmuxSocket(request.cmuxSocket ?? request.cmux_socket),
+      ...(typeof request.onOutcome === "function" ? { onOutcome: request.onOutcome } : {}),
     };
   }
 
@@ -2246,7 +2247,12 @@ function executeMacFocusRequest(request) {
   // window, so a sticky key for a dead session would cold-start the IDE on a click.
   // Hand the raise to the Orca path, which does it only after a confirmed switch.
   const orcaOwnsRaise = !!request.orcaPaneKey;
-  if (!orcaOwnsRaise) focusTerminalWindowLegacy(request, finalize);
+  if (!orcaOwnsRaise) {
+    focusTerminalWindowLegacy(request, (outcome) => {
+      if (typeof request.onOutcome === "function") request.onOutcome(outcome);
+      finalize();
+    });
+  }
 
   scheduleTerminalTabFocus(request.editor, request.pidChain);
   scheduleITermTabFocus(request.sourcePid, request.pidChain);
@@ -2270,7 +2276,22 @@ function executeMacFocusRequest(request) {
   scheduleHerdrPaneFocus(request.herdrPaneId, request.herdrSocket);
   // The guard must span the CLI hops as well as the raise: released early, the next
   // request starts a second pane switch while this one is still in flight.
-  if (orcaOwnsRaise) orcaPane.then(finalize, finalize);
+  if (orcaOwnsRaise) {
+    orcaPane.then(
+      (res) => {
+        if (typeof request.onOutcome === "function") {
+          request.onOutcome({ confirmed: false, submitted: res?.ok === true, reason: res?.reason || "orca-failed" });
+        }
+        finalize();
+      },
+      () => {
+        if (typeof request.onOutcome === "function") {
+          request.onOutcome({ confirmed: false, submitted: false, reason: "orca-failed" });
+        }
+        finalize();
+      }
+    );
+  }
 }
 
 function scheduleSupersetFocus(sourcePid, cwd) {
@@ -2508,7 +2529,9 @@ function focusTerminalWindow(sourcePidOrRequest, cwd, editor, pidChain, meta) {
   }
 
   if (isLinux) {
-    focusTerminalWindowLegacy(request);
+    focusTerminalWindowLegacy(request, (outcome) => {
+      if (typeof request.onOutcome === "function") request.onOutcome(outcome);
+    });
     scheduleTerminalTabFocus(request.editor, request.pidChain);
     scheduleTmuxPaneFocus(request.pidChain, request.tmuxSocket, request.tmuxClient);
     scheduleHerdrPaneFocus(request.herdrPaneId, request.herdrSocket);
@@ -2596,18 +2619,22 @@ function focusMacAppViaSystemEvents(pidCandidates, onDone) {
     end tell
     return "no-gui-process"`;
   execFile("osascript", ["-e", script], { timeout: MAC_FOCUS_CONSENT_TIMEOUT_MS }, (err, stdout, stderr) => {
+    let outcome;
     if (err) {
       const detail = String(stderr || err.message || "").split("\n")[0].slice(0, 160);
       const reason = detail.includes("-1743")
         ? "automation-denied"
         : `osascript-failed:${safeLogValue(err.signal || err.code || "error")}`;
       logFocusResult(`branch=mac-frontmost reason=${reason} detail=${safeLogValue(detail)}`);
+      outcome = { confirmed: false, submitted: false, reason };
     } else if (String(stdout || "").trim() === "no-gui-process") {
       logFocusResult(`branch=mac-frontmost reason=no-gui-process pids=${safeLogValue(pidCandidates.join(","))}`);
+      outcome = { confirmed: false, submitted: false, reason: "no-gui-process" };
     } else {
       logFocusResult("branch=mac-frontmost reason=ok");
+      outcome = { confirmed: false, submitted: true, reason: "mac-frontmost-ok" };
     }
-    if (onDone) onDone();
+    if (onDone) onDone(outcome);
   });
 }
 
@@ -2711,16 +2738,16 @@ function focusX11Window(request, onDone) {
   // Linux: try wmctrl (lookup by PID), then xdotool.
   // Missing tools fail quietly so hooks never block the app, but the outcome
   // is logged: on a desktop neither tool can see, nothing else would tell.
-  const finish = (reason) => {
+  const finish = (reason, submitted = false) => {
     logFocusResult(`branch=linux-x11 reason=${reason}`);
-    if (onDone) onDone();
+    if (onDone) onDone({ confirmed: false, submitted, reason });
   };
   const tryXdoTool = () => {
     execFile("xdotool", ["search", "--pid", String(sourcePid), "windowactivate", "--sync"], {
       timeout: 1200,
     }, (xdoErr) => {
-      if (!xdoErr) return finish("xdotool-activated");
-      finish(xdoErr.code === "ENOENT" ? "no-window-tool" : "no-window-found");
+      if (!xdoErr) return finish("xdotool-activated", true);
+      finish(xdoErr.code === "ENOENT" ? "no-window-tool" : "no-window-found", false);
     });
   };
   execFile("wmctrl", ["-lp"], { timeout: 1000 }, (err, stdout) => {
@@ -2735,7 +2762,7 @@ function focusX11Window(request, onDone) {
     if (!winId) return tryXdoTool();
     execFile("wmctrl", ["-i", "-a", winId], { timeout: 1000 }, (activateErr) => {
       if (activateErr) return tryXdoTool();
-      finish("wmctrl-activated");
+      finish("wmctrl-activated", true);
     });
   });
 }
@@ -2750,7 +2777,7 @@ function focusKdeWaylandWindow(request, onDone) {
       logFocusResult(`branch=linux-kwin reason=${raiseReason} konsole=${konsole.reason}`);
       // KWin only confirms execution, not a window match, so submission alone does not trigger a retry.
       if (raiseReason !== "kwin-activate-requested") return focusX11Window(request, onDone);
-      if (onDone) onDone();
+      if (onDone) onDone({ confirmed: false, submitted: true, reason: raiseReason });
     });
   });
 }
@@ -2764,7 +2791,7 @@ function focusTerminalWindowLegacy(request, onDone) {
   // agent PID. macOS pane-only focus is raised by raiseOrcaMacWindow after a
   // successful switch; every other legacy path still requires a local PID.
   if (!sourcePid && !(isWin && request.orcaPaneKey)) {
-    if (onDone) onDone();
+    if (onDone) onDone({ confirmed: false, submitted: false, reason: "no-source-pid" });
     return false;
   }
 
@@ -2785,7 +2812,7 @@ function focusTerminalWindowLegacy(request, onDone) {
       execFile("/usr/bin/open", [bundlePath], { timeout: MAC_OPEN_TIMEOUT_MS }, (openErr) => {
         if (!openErr) {
           logFocusResult(`branch=mac-open reason=ok bundle=${safeLogValue(path.basename(bundlePath))}`);
-          if (onDone) onDone();
+          if (onDone) onDone({ confirmed: false, submitted: true, reason: "mac-open-ok" });
           return;
         }
         logFocusResult(`branch=mac-open reason=open-failed bundle=${safeLogValue(path.basename(bundlePath))} error=${safeLogValue(openErr.signal || openErr.code || "error")}`);

@@ -37,6 +37,7 @@ const {
 } = require("./state-session-events");
 const {
   deriveSessionBadge,
+  canMarkSessionUnread,
   isDoneEvent,
   normalizeTitle,
   shouldAutoClearDetachedSession: shouldAutoClearDetachedSessionWithDeps,
@@ -395,6 +396,17 @@ const COMPLETION_HOUSEKEEPING_EVENTS = new Set([
   "stale-cleanup",
   "event_msg:token_count",
 ]);
+// Trailing noise / housekeeping events that arrive after a session has already
+// settled must not wipe a user's explicit manual-unread reminder.
+const MANUAL_UNREAD_PRESERVING_EVENTS = new Set([
+  "Notification",
+  "notification",
+  "SubagentStop",
+  "subagentStop",
+  "event_msg:token_count",
+  "stale-cleanup",
+]);
+let lastManualUnreadAt = 0;
 // #406: forward progress for a session cancels its pending (debounced)
 // completion — these events all mean the agent loop is still running.
 // SubagentStop is deliberately absent: a finishing subagent is closing
@@ -1547,6 +1559,7 @@ function buildSessionSnapshot() {
     sessionHudHideActiveCodexEphemeral: ctx.sessionHudHideActiveCodexEphemeral === true,
     pendingPermissionSessionIds: new Set((ctx.pendingPermissions || [])
       .filter(Boolean).map((entry) => entry.sessionId)),
+    kimiPermissionHoldSessionIds: new Set(kimiPermissionHolds.keys()),
     focusHostPlatform: ctx.focusHostPlatform || process.platform,
     getSessionFocusAvailability: ctx.getSessionFocusAvailability,
     isProcessAlive,
@@ -1909,6 +1922,67 @@ function ackSessionCompletion(sessionId) {
   return true;
 }
 
+function isSessionEligibleForManualUnread(sessionId, session) {
+  if (!session) return false;
+  const activeSubagentCount = session.agentId === "qoder"
+    ? qoderSubagentPresentation.count(sessionId)
+    : codexSubagentPresentation.count(sessionId);
+  return canMarkSessionUnread(session, {
+    activeSubagentCount,
+    pendingAttention: getHudPendingAttentionIds().has(sessionId),
+    waitingForInput: getWaitingForInputBySession().has(sessionId),
+    kimiPermissionHeld: kimiPermissionHolds.has(sessionId),
+  });
+}
+
+function resetManualUnread(session) {
+  if (session?.manuallyUnread !== true) return false;
+  session.manuallyUnread = false;
+  session.manuallyUnreadAt = null;
+  return true;
+}
+
+// Pure in-memory reminder on a settled session. Never persisted, never blocks
+// stale cleanup/eviction, and never writes requiresCompletionAck or ackedAt.
+function setSessionManualUnread(sessionId, unread) {
+  const id = typeof sessionId === "string" ? sessionId : "";
+  if (!id || typeof unread !== "boolean") return { status: "invalid", manuallyUnread: false };
+  const session = sessions.get(id);
+  if (!session) return { status: "not-found", manuallyUnread: false };
+  if (unread === false) {
+    if (!resetManualUnread(session)) return { status: "noop", manuallyUnread: false };
+    emitSessionSnapshot({ force: true });
+    return { status: "ok", manuallyUnread: false };
+  }
+  if (!isSessionEligibleForManualUnread(id, session)) {
+    return { status: "ineligible", manuallyUnread: session.manuallyUnread === true };
+  }
+  if (session.manuallyUnread === true) return { status: "noop", manuallyUnread: true };
+  const now = Date.now();
+  lastManualUnreadAt = Math.max(now, lastManualUnreadAt + 1);
+  session.manuallyUnread = true;
+  session.manuallyUnreadAt = lastManualUnreadAt;
+  emitSessionSnapshot({ force: true });
+  return { status: "ok", manuallyUnread: true };
+}
+
+function clearSessionManualUnread(sessionId, options = {}) {
+  const id = typeof sessionId === "string" ? sessionId : "";
+  if (!id) return false;
+  const session = sessions.get(id);
+  if (!session) return false;
+  if (
+    options
+    && Number.isFinite(options.expectedManuallyUnreadAt)
+    && session.manuallyUnreadAt !== options.expectedManuallyUnreadAt
+  ) {
+    return false;
+  }
+  if (!resetManualUnread(session)) return false;
+  emitSessionSnapshot({ force: true });
+  return true;
+}
+
 function resolveIncomingAgentId(existing, incomingAgentId, incomingDefaulted) {
   const remembered = existing && existing.agentId ? existing.agentId : null;
   // `incomingDefaulted` means the route only fell back to the legacy
@@ -2137,6 +2211,7 @@ function touchSessionActivity(sessionId, opts = {}) {
     delete session.codexWorkingTimeoutAt;
     delete session.codexWorkingTimeoutActivityAt;
     session.displayHint = null;
+    resetManualUnread(session);
     session.subagentTracker = clearSubagentTracker(cloneSubagentTracker(session));
     reselectMainPetAfter(session.agentId);
   }
@@ -2627,6 +2702,7 @@ function promoteCompletion(sessionId, completionPayload = undefined) {
   session.updatedAt = Date.now();
   session.displayHint = null;
   session.awaitingInputSinceStop = true;
+  resetManualUnread(session);
   const recapSnapshot = emitSessionSnapshot({ force: true }).snapshot;
   recordAcceptedRecapEvent({
     occurredAt: completionOccurredAt,
@@ -2984,6 +3060,11 @@ function updateSession(sessionId, state, event, opts = {}) {
     if (clearedAwaitingActivity) {
       sessionForPerm.awaitingActivity = false;
     }
+    const clearedManualUnreadOnPermission = !!(
+      sessionForPerm
+      && sessionForPerm.agentId === permAgentId
+      && resetManualUnread(sessionForPerm)
+    );
     // Observation is independent from the permission-bubble preference. A
     // legacy Kimi PreToolUse may arrive here as PermissionRequest with a
     // closed tool-call provenance marker; disabling that UI must not erase
@@ -3148,6 +3229,8 @@ function updateSession(sessionId, state, event, opts = {}) {
         ),
         resumeState: (existing && existing.resumeState) || null,
         muteNotificationSound: muteNotificationSound === true,
+        manuallyUnread: false,
+        manuallyUnreadAt: null,
         subagentTracker: cloneSubagentTracker(existing),
         claudeBackgroundSubagentHoldAt: existing
           && Number.isFinite(existing.claudeBackgroundSubagentHoldAt)
@@ -3197,6 +3280,7 @@ function updateSession(sessionId, state, event, opts = {}) {
       shouldStorePermissionAutomationIdentity
       || (shouldPersistCodexPermissionFocus && normalizedSessionAutomationIdentity)
       || clearedAwaitingActivity
+      || clearedManualUnreadOnPermission
     ) {
       emitSessionSnapshot();
     }
@@ -3645,7 +3729,28 @@ function updateSession(sessionId, state, event, opts = {}) {
     opencodeAttachUrl === undefined && existing && existing.opencodeAttachSource === attachSource
       ? existing.opencodeAttachUrl : opencodeAttachUrl
   ) : null;
-  const base = { opencodeAttachUrl: attachUrl, opencodeAttachSource: attachSource, sourcePid: srcPid, wtHwnd: srcWtHwnd, cwd: srcCwd, editor: srcEditor, pidChain: srcPidChain, tmuxSocket: srcTmuxSocket, tmuxClient: srcTmuxClient, orcaPaneKey: srcOrcaPaneKey, herdrPaneId: srcHerdr.herdrPaneId, herdrSocket: srcHerdr.herdrSocket, cmuxTerminalId: srcCmux.cmuxTerminalId, cmuxSocket: srcCmux.cmuxSocket, agentPid: srcAgentPid, agentId: srcAgentId, profileId: (existing && existing.profileId) || profileId || "local", rawSessionId: (existing && existing.rawSessionId) || rawSessionId || sessionId, sessionAutomationIdentity: srcSessionAutomationIdentity, host: srcHost, wslDistro: srcWslDistro, claudeConfigDir: srcClaudeConfigDir, claudeEntrypoint: srcClaudeEntrypoint, headless: srcHeadless, platform: srcPlatform, model: srcModel, provider: srcProvider, codexOriginator: srcCodexOriginator, codexSource: srcCodexSource, ...srcCodexProfile, codexClientEphemeral: mergeCodexClientEphemeral(existing, opts), codebuddyClient: srcCodebuddyClient, dshCarrier: srcDshCarrier, ghosttyTerminalId: srcGhosttyTerminalId, sessionTitle: srcSessionTitle, sessionTitleFromPrompt: srcSessionTitleFromPrompt, contextUsage: srcContextUsage, contextUsageOrigin: srcContextUsageOrigin, planProgress: srcPlanProgress, planProgressSource: srcPlanProgressSource, metadataUpdatedAt: srcMetadataUpdatedAt, assistantLastOutput: srcAssistantLastOutput, assistantLastOutputTruncated: srcAssistantLastOutputTruncated, lastToolName: srcToolName, transcriptPath: srcTranscriptPath, recentEvents, pidReachable, lastToolBoundaryAt: srcLastToolBoundaryAt, lastStopAt: srcLastStopAt, awaitingInputSinceStop: resolveAwaitingInputSinceStop(existing, event), muteNotificationSound: state === "notification" && muteNotificationSound === true, claudeBackgroundSubagentHoldAt };
+  const typedSubagentHoldActive = Number.isFinite(claudeBackgroundSubagentHoldAt)
+    && claudeBackgroundSubagentHoldAt > 0;
+  const isTrailingEvent = MANUAL_UNREAD_PRESERVING_EVENTS.has(event)
+    || isSubagentScopedSessionEnd
+    || (duplicateCompletionVisualAtEntry && isDoneEvent(event));
+  const settlesToIdle = state === "attention" || state === "notification" || SLEEP_SEQUENCE.has(state);
+  let remainsSettled = state === "idle" || settlesToIdle;
+  if (preservedState) {
+    remainsSettled = preservedState === "idle";
+  } else if (isSubagentStop || isSubagentScopedSessionEnd) {
+    remainsSettled = existing?.state === "idle";
+  }
+  const hasActiveSubagents = hasSubagentHoldEvidence(subagentTracker) || typedSubagentHoldActive;
+  const preserveManualUnread = existing?.manuallyUnread === true
+    && !srcHeadless
+    && isTrailingEvent
+    && remainsSettled
+    && !hasActiveSubagents;
+  const manuallyUnreadAt = preserveManualUnread && Number.isFinite(existing.manuallyUnreadAt)
+    ? existing.manuallyUnreadAt
+    : null;
+  const base = { opencodeAttachUrl: attachUrl, opencodeAttachSource: attachSource, sourcePid: srcPid, wtHwnd: srcWtHwnd, cwd: srcCwd, editor: srcEditor, pidChain: srcPidChain, tmuxSocket: srcTmuxSocket, tmuxClient: srcTmuxClient, orcaPaneKey: srcOrcaPaneKey, herdrPaneId: srcHerdr.herdrPaneId, herdrSocket: srcHerdr.herdrSocket, cmuxTerminalId: srcCmux.cmuxTerminalId, cmuxSocket: srcCmux.cmuxSocket, agentPid: srcAgentPid, agentId: srcAgentId, profileId: (existing && existing.profileId) || profileId || "local", rawSessionId: (existing && existing.rawSessionId) || rawSessionId || sessionId, sessionAutomationIdentity: srcSessionAutomationIdentity, host: srcHost, wslDistro: srcWslDistro, claudeConfigDir: srcClaudeConfigDir, claudeEntrypoint: srcClaudeEntrypoint, headless: srcHeadless, platform: srcPlatform, model: srcModel, provider: srcProvider, codexOriginator: srcCodexOriginator, codexSource: srcCodexSource, ...srcCodexProfile, codexClientEphemeral: mergeCodexClientEphemeral(existing, opts), codebuddyClient: srcCodebuddyClient, dshCarrier: srcDshCarrier, ghosttyTerminalId: srcGhosttyTerminalId, sessionTitle: srcSessionTitle, sessionTitleFromPrompt: srcSessionTitleFromPrompt, contextUsage: srcContextUsage, contextUsageOrigin: srcContextUsageOrigin, planProgress: srcPlanProgress, planProgressSource: srcPlanProgressSource, metadataUpdatedAt: srcMetadataUpdatedAt, assistantLastOutput: srcAssistantLastOutput, assistantLastOutputTruncated: srcAssistantLastOutputTruncated, lastToolName: srcToolName, transcriptPath: srcTranscriptPath, recentEvents, pidReachable, lastToolBoundaryAt: srcLastToolBoundaryAt, lastStopAt: srcLastStopAt, awaitingInputSinceStop: resolveAwaitingInputSinceStop(existing, event), muteNotificationSound: state === "notification" && muteNotificationSound === true, claudeBackgroundSubagentHoldAt, manuallyUnread: preserveManualUnread, manuallyUnreadAt };
   if (srcAgentId === "codebuddy") {
     Object.assign(base, mergeCodebuddyGenerationHistory(existing, event, opts.codebuddyGenerationId,
       { resetIdentity: codebuddyIdentityChanged }));
@@ -3683,8 +3788,6 @@ function updateSession(sessionId, state, event, opts = {}) {
   // #862: every branch below rebuilds the session object from `base`; carry the
   // private identity tracker through without exposing it on snapshot surfaces.
   base.subagentTracker = subagentTracker;
-  const typedSubagentHoldActive = Number.isFinite(claudeBackgroundSubagentHoldAt)
-    && claudeBackgroundSubagentHoldAt > 0;
   if (preservedState && phase.thinking) {
     if (hasSubagentHoldEvidence(subagentTracker)) preservedState = "juggling";
     else if (typedSubagentHoldActive) preservedState = "working";
@@ -3844,7 +3947,7 @@ function updateSession(sessionId, state, event, opts = {}) {
       ...base,
       resumeState: srcResumeState,
     });
-  } else if (state === "attention" || state === "notification" || SLEEP_SEQUENCE.has(state)) {
+  } else if (settlesToIdle) {
     if (hasSubagentHoldEvidence(subagentTracker)) {
       sessions.set(sessionId, {
         state: "juggling",
@@ -4632,6 +4735,7 @@ function startKimiPermissionPoll(sessionId, permissionDetail = null, source = "c
     until: maxMs > 0 ? Date.now() + maxMs : null,
     source: source === "heuristic" ? "heuristic" : "confirmed",
   });
+  if (resetManualUnread(sessions.get(sessionId))) emitSessionSnapshot();
   if (!existing) ctx.onCompanionActivityChanged?.();
   // Refreshing the hold must still forward fresh detail: with the rich cue,
   // showing request #1's command while the terminal blocks on request #2
@@ -4858,6 +4962,12 @@ function projectPendingAttention(ids = getPendingAttentionIds()) {
 }
 
 function refreshPendingAttention() {
+  for (const id of getHudPendingAttentionIds()) {
+    resetManualUnread(sessions.get(id));
+  }
+  for (const id of getWaitingForInputBySession().keys()) {
+    resetManualUnread(sessions.get(id));
+  }
   const ids = getPendingAttentionIds();
   const onMainPet = id => isAgentDisplayedOnMainPet(sessions.get(id)?.agentId || "codex");
   const addedIds = [...ids].filter(id => !pendingAttentionOwners.has(id));
@@ -4912,12 +5022,22 @@ function playDeferredCodexCompletionCue(session) {
 
 function updateQoderSubagentActivity(parentId, input) {
   const changed = qoderSubagentPresentation.update(parentId, input);
-  if (changed) refreshSubagentPresentation("qoder");
+  if (changed) {
+    const parent = sessions.get(parentId);
+    if (parent?.manuallyUnread === true && qoderSubagentPresentation.count(parentId) > 0) {
+      resetManualUnread(parent);
+    }
+    refreshSubagentPresentation("qoder");
+  }
   return changed;
 }
 
 function updateCodexSubagentActivity(parentId, input) {
   if (!codexSubagentPresentation.update(parentId, input)) return false;
+  const parent = sessions.get(parentId);
+  if (parent?.manuallyUnread === true && codexSubagentPresentation.count(parentId) > 0) {
+    resetManualUnread(parent);
+  }
   if (input.phase === "stop" && !codexSubagentPresentation.has(parentId)) {
     const deferred = deferredCodexCompletionCues.delete(parentId);
     if (deferred && input.terminal === true && playDeferredCodexCompletionCue(sessions.get(parentId))) {
@@ -5264,6 +5384,8 @@ return {
   clearPermissionNotification,
   promoteCompletion,
   ackSessionCompletion,
+  setSessionManualUnread,
+  clearSessionManualUnread,
   clearSessionsByAgent,
   reselectMainPetAfter,
   disposeAllKimiPermissionState,

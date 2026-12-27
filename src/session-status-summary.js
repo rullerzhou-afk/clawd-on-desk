@@ -94,7 +94,12 @@ function createAttentionTracker() {
       next.set(session.id, {
         kind,
         at: eventKey,
+        updatedAt: Number.isFinite(session.updatedAt) ? session.updatedAt : 0,
         requiresAck: !!session.requiresCompletionAck,
+        manuallyUnread: session.manuallyUnread === true,
+        manuallyUnreadAt: session.manuallyUnread === true && Number.isFinite(session.manuallyUnreadAt)
+          ? session.manuallyUnreadAt
+          : 0,
         seen,
         agentId: typeof session.agentId === "string" ? session.agentId : "",
         agentName: resolveDoneAgentName(session),
@@ -132,17 +137,52 @@ function createAttentionTracker() {
     return latest;
   }
 
-  function current() {
-    let done = false;
-    for (const entry of entries.values()) {
-      if (entry.seen) continue;
-      if (entry.kind === "attention") return "attention";
-      if (entry.kind === "done") done = true;
+  function latestManualUnread() {
+    let latest = null;
+    for (const [id, entry] of entries) {
+      if (!entry.manuallyUnread) continue;
+      const unreadAt = Number.isFinite(entry.manuallyUnreadAt) ? entry.manuallyUnreadAt : 0;
+      const updatedAt = Number.isFinite(entry.updatedAt) ? entry.updatedAt : 0;
+      if (
+        !latest
+        || unreadAt > latest.at
+        || (unreadAt === latest.at && updatedAt > latest.updatedAt)
+      ) {
+        latest = {
+          id,
+          agentId: entry.agentId,
+          agentName: entry.agentName,
+          iconUrl: entry.iconUrl,
+          at: unreadAt,
+          updatedAt,
+        };
+      }
     }
-    return done ? "done" : null;
+    if (!latest) return null;
+    return {
+      id: latest.id,
+      agentId: latest.agentId,
+      agentName: latest.agentName,
+      iconUrl: latest.iconUrl,
+      at: latest.at,
+    };
   }
 
-  return { update, markSeen, current, latestDone, clear: () => entries.clear() };
+  function current() {
+    let done = false;
+    let unread = false;
+    for (const entry of entries.values()) {
+      if (!entry.seen) {
+        if (entry.kind === "attention") return "attention";
+        if (entry.kind === "done") done = true;
+      }
+      if (entry.manuallyUnread) unread = true;
+    }
+    if (done) return "done";
+    return unread ? "unread" : null;
+  }
+
+  return { update, markSeen, current, latestDone, latestManualUnread, clear: () => entries.clear() };
 }
 
 module.exports = { createAttentionTracker, isHudSession, statusForSession };

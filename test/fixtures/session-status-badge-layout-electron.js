@@ -36,6 +36,11 @@ function expectedTooltip(language, agentName) {
   return i18n[language].sessionStatusBadgeDoneAgentTooltip.replace("{agent}", () => agentName);
 }
 
+function expectedUnreadTooltip(language, agentName) {
+  if (!agentName) return i18n[language].sessionStatusBadgeUnreadTooltip;
+  return i18n[language].sessionStatusBadgeUnreadAgentTooltip.replace("{agent}", () => agentName);
+}
+
 async function main() {
   app.setPath("userData", process.env.CLAWD_STATUS_BADGE_LAYOUT_PROFILE);
   await app.whenReady();
@@ -126,6 +131,8 @@ async function main() {
         miniPath: pathInfo(".mini svg path"),
         soloRect: window.__rect(document.querySelector(".solo-check")),
         soloDisplay: style(".solo-check")?.display ?? null,
+        soloBellRect: window.__rect(document.querySelector(".solo-bell")),
+        soloBellPath: pathInfo(".solo-bell svg path"),
         shellScrollWidth: shell.scrollWidth,
         shellClientWidth: shell.clientWidth,
         shellScrollHeight: shell.scrollHeight,
@@ -435,6 +442,55 @@ async function main() {
       }
     }
 
+    async function checkUnreadCase({ language, scale, name, iconUrl, side = "right", variant }) {
+      const label = `unread-${variant}-${side}/${language}/${scale}`;
+      const expected = expectedUnreadTooltip(language, name);
+      const payload = { kind: "unread", agentName: name, iconUrl, side };
+      try {
+        await configureWindow("unread", null, scale);
+        const metrics = await applyAndMeasure(language, payload, { resetReports: true, click: true });
+        assert.equal(metrics.reducedMotion, true);
+        assert.ok(Math.abs(metrics.cssZoom - scale) < 0.001, `zoom ${metrics.cssZoom} != ${scale}`);
+        assert.ok(metrics.markerClass.split(" ").includes("marker-unread"), "missing marker-unread");
+        assert.ok(metrics.markerClass.split(" ").includes("small"), "unread marker must stay collapsed");
+        assert.equal(metrics.markerOffsetWidth, 26);
+        assert.equal(metrics.markerOffsetHeight, 26);
+        assert.equal(metrics.markerTitle, expected);
+        assert.equal(metrics.markerAria, expected);
+        assert.equal(metrics.opens, 1, "unread click opens dashboard");
+        assert.equal(metrics.widthReports.length, 0, "unread never reports an expanded width");
+        assertContained(metrics, label);
+        if (iconUrl) {
+          assert.ok(!metrics.markerClass.split(" ").includes("marker-no-icon"));
+          assert.equal(metrics.imgSrc, iconUrl);
+          assertRectInside(metrics.iconRect, metrics.shellRect, `${label} icon`);
+          assertRectInside(metrics.imgRect, metrics.shellRect, `${label} image`);
+          assert.equal(metrics.miniOpacity, "1");
+          assert.ok(metrics.miniPath && metrics.miniPath.width > 0 && metrics.miniPath.height > 0,
+            `${label}: mini bell path has no size`);
+          assert.ok(metrics.miniPath.bboxWidth > 0 && metrics.miniPath.bboxHeight > 0,
+            `${label}: mini bell path has no bbox`);
+          assertMiniHaloInside(metrics, label);
+        } else {
+          assert.ok(metrics.markerClass.split(" ").includes("marker-no-icon"));
+          assert.equal(metrics.iconRect, null);
+          assertRectInside(metrics.soloBellRect, metrics.shellRect, `${label} solo bell`);
+          assert.ok(metrics.soloBellPath && metrics.soloBellPath.width > 0 && metrics.soloBellPath.height > 0,
+            `${label}: solo bell path has no size`);
+          assert.ok(metrics.soloBellPath.bboxWidth > 0 && metrics.soloBellPath.bboxHeight > 0,
+            `${label}: solo bell path has no bbox`);
+        }
+        if (side === "left") {
+          const padLeft = metrics.markerRect.left - metrics.shellRect.left;
+          const padRight = metrics.shellRect.right - metrics.markerRect.right;
+          assert.ok(padRight <= padLeft + 0.5 && padRight <= 1.5,
+            `left-side unread marker should hug the right edge (left=${padLeft}, right=${padRight})`);
+        }
+      } catch (error) {
+        failures.push({ label, reason: error.message });
+      }
+    }
+
     for (const language of SUPPORTED_LANGS) {
       for (const scale of SCALES) {
         await checkAttentionCase(language, scale);
@@ -447,9 +503,20 @@ async function main() {
         await checkDoneCase({
           language, scale, name: LONG_NAME, iconUrl: ICON_URL, variant: "long-name",
         });
+        await checkUnreadCase({
+          language, scale, name: "Codex", iconUrl: ICON_URL, variant: "icon",
+        });
+        await checkUnreadCase({
+          language, scale, name: "", iconUrl: null, variant: "no-icon",
+        });
       }
     }
-    for (const scale of SCALES) await checkLeftSide(scale);
+    for (const scale of SCALES) {
+      await checkLeftSide(scale);
+      await checkUnreadCase({
+        language: "en", scale, name: "Codex", iconUrl: ICON_URL, side: "left", variant: "icon",
+      });
+    }
 
     // No name falls back to the original tooltip.
     try {

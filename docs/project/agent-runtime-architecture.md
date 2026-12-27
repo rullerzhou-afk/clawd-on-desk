@@ -234,11 +234,17 @@ HUD 原生几何、renderer、HUD 快捷导航和会话提醒标记统一消费�
 关闭相应选项立即恢复仍存活且不被另一个选项收起的行。老 hook 没有 typed 临时标记时维持原显示。
 
 会话提醒标记由默认关闭的 `sessionStatusBadgeEnabled` 独立控制。主进程按 HUD 可见会话和事件跟踪已查看状态，
-只发送等待输入或未查看完成的提醒类型，不向标记窗口发送会话数据；完成提醒只附带来源工具名和图标（取自
+只发送等待输入、未查看完成或手动未读的提醒类型，不向标记窗口发送会话数据；完成提醒只附带来源工具名和图标（取自
 snapshot 的 `agentId`/`agentName`/`iconUrl`），从首次看到未查看完成的 `since` 起约 4000 ms 内展开显示工具，
 之后缩回为图标加小勾，同一完成的重复 Stop 沿用原 `since`。免打扰开启，或展开后的矩形会碰到当前可见的权限气泡
-或更新气泡时，只显示缩回后的样式。固定或展开 HUD 只覆盖可见行，普通
-Dashboard 打开时清除当前提醒。两者都不代替会话完成确认，也不影响权限请求。
+或更新气泡时，只显示缩回后的样式。手动未读状态由 `src/state.js` 在会话实例上纯内存维护（`manuallyUnread` / `manuallyUnreadAt`，
+并导出只读资格位 `canMarkUnread`），不持久化，不写 recap 或提示音/外发通知，不与 `requiresCompletionAck` 混写，
+也不阻塞正常清理；仅允许已落定会话（`done` / `idle`、无活跃子代理、非等待输入）标记，并在显式取消、主进程确认聚焦/打开成功、
+进入新一轮工作或会话移除时清除（仅查看 HUD/Dashboard、聚焦失败或 `canFocus === false`、`ackCompletion` 以及尾随
+`Notification` / `SubagentStop` / `event_msg:token_count` / `updateSessionMetadata`、远程 Codex 的 `stale-cleanup`
+和本机 Codex 因仍可通过 Telegram 回复而保留会话行的 `SessionEnd` 均保留）。手动未读在主桌宠标记上
+优先级低于 `!` 与未查看完成，始终以 `26×26` 缩回态显示工具图标与琥珀色小铃铛（无图标时为 `26×26` 独立铃铛圆标），
+不触发 4 秒展开。固定或展开 HUD 只覆盖可见行，普通 Dashboard 打开时只清除当前自动提醒，保留手动未读。两者都不代替会话完成确认，也不影响权限请求。
 
 本机 Codex 会话标题：现有 JSONL monitor 每轮为已观察到生命周期的会话合并读取一次
 `session_index.jsonl`（沿用 512 KiB tail 上限）。新标题/改名以 `session_index:title`

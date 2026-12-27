@@ -236,6 +236,8 @@ function updateUnread(sessions) {
         unreadSessions.add(session.id);
       }
     }
+    // Let the manual reminder take over so clearing it can't reveal an older completion bell.
+    if (session.manuallyUnread === true) unreadSessions.delete(session.id);
     prevBadges.set(session.id, curr);
   }
   for (const id of prevBadges.keys()) {
@@ -363,10 +365,14 @@ function createRowForSession(session, now) {
   right.className = "right";
   let hasRightContent = false;
 
-  if (!feedbackText && showUnreadCompletion(session)) {
+  if (!feedbackText && (session.manuallyUnread === true || showUnreadCompletion(session))) {
     const bell = document.createElement("span");
     bell.className = "completion-bell unread-bell";
     bell.innerHTML = BELL_SVG;
+    if (session.manuallyUnread === true) {
+      bell.title = t("sessionUnreadBadge");
+      bell.setAttribute("aria-label", t("sessionUnreadBadge"));
+    }
     right.appendChild(bell);
     hasRightContent = true;
 
@@ -502,6 +508,17 @@ function createRowForSession(session, now) {
     if (window.sessionHudAPI && typeof window.sessionHudAPI.ackCompletion === "function") {
       Promise.resolve(window.sessionHudAPI.ackCompletion(session.id)).catch((err) => {
         console.warn("ack completion threw:", err);
+      });
+    }
+  });
+
+  row.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (session.manuallyUnread !== true && session.canMarkUnread !== true) return;
+    if (window.sessionHudAPI && typeof window.sessionHudAPI.showSessionContextMenu === "function") {
+      Promise.resolve(window.sessionHudAPI.showSessionContextMenu(session.id)).catch((err) => {
+        console.warn("show session context menu threw:", err);
       });
     }
   });
