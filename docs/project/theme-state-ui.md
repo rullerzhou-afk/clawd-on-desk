@@ -28,7 +28,7 @@ macOS 右键菜单「恢复动画流畅度」（#1461）在菜单关闭后短暂
 - 打开 HUD 后，实际显示的行视为已查看。固定 HUD 的可见行沿用此规则，折叠行仍可触发提醒。
 - 点击标记打开普通 Dashboard，清除本轮自动提醒。查看 HUD/Dashboard 均不清除手动未读，不清除 HUD 自动未读铃铛，不确认完成或代为审批。
 - 标记跟随身体框（主题 `hitBoxes.default`，按 idle 首帧稳定映射到屏幕）的右上角，贴着身体、不压身体：左侧离身体右边缘约 2px，下边缘对齐身体上边缘，空间不足时镜像翻到左侧；主题没有身体框时退回稳定轮廓的右上角。桌宠隐藏或进入 Mini 时暂时隐藏。「!」为 20×20；「完成」高 26、缩回宽 26、展开宽由页面测量并限制在 26–200，左右侧判断按最大宽度 200，靠身体一边固定不动；「手动未读」始终固定 26×26。
-- Session HUD 右键已落定会话行（`done` / `idle`、无活跃子代理、非等待输入态）可切换「标为未读 / 取消未读」；Windows / Linux 通过共享可聚焦 `contextMenuOwner` 弹出避免 non-focusable HUD 菜单失焦残留，菜单打开期间暂停自动隐藏。Dashboard 对同一批可标记会话提供独立的未读标识与「标为未读 / 取消未读」按钮，与远程完成确认「标记已读」（`requiresCompletionAck`）完全分离。手动未读仅在内存维护，不持久化，不写 recap/提示音/外发通知，也不阻塞正常清理与驱逐；仅在显式取消、主进程确认已成功聚焦/打开目标会话、会话进入新一轮工作或会话移除时清除。Multiple Pets 启用时主桌宠提醒标记继续按 HUD 可见会话汇总（含分给 companion 的会话）。
+- Session HUD 右键已落定会话行（`done` / `idle`、无活跃子代理、非等待输入态）可切换「标为未读 / 取消未读」；Windows / Linux 通过共享可聚焦 `contextMenuOwner` 弹出避免 non-focusable HUD 菜单失焦残留，菜单打开期间暂停自动隐藏。Dashboard 对同一批可标记会话提供独立的未读标识与「标为未读 / 取消未读」按钮，与远程完成确认「标记已读」（`requiresCompletionAck`）完全分离。手动未读仅在内存维护，不持久化，不写 recap/提示音/外发通知，也不阻塞正常清理与驱逐；仅在显式取消、主进程确认已成功聚焦/打开目标会话、会话进入新一轮工作或会话移除时清除。远程 Codex 的 `stale-cleanup` 和本机 Codex 因仍可通过 Telegram 回复而保留会话行的 `SessionEnd` 均保留标记。Multiple Pets 启用时主桌宠提醒标记继续按 HUD 可见会话汇总（含分给 companion 的会话）。
 - 权限气泡、更新气泡和 Orbit 避让标记；标记展开/缩回只改自身窗口宽度，不触发气泡重排，出现/消失仍触发；HUD 自动隐藏区域包含标记。
 
 Windows 的 hit window 在原生 activation controller 可用时按前台全屏状态切换 `WS_EX_NOACTIVATE`：非全屏时清除该扩展样式，全屏时重新设置以避免点击和拖拽把前台切到 Clawd。Electron 内部保持 non-focusable；首次显示前安装的 `WM_MOUSEACTIVATE` hook 通过一次性 `Chrome.IgnoreMouseActivate` 属性让 Chromium 对该消息返回 `MA_NOACTIVATE`（不因这条消息激活窗口，也不丢弃鼠标输入），避免 `MA_NOACTIVATEANDEAT` 吞掉点击。该消息的返回值不保证普通桌面点击始终保持 OS 前台归属，相关限制见 Known Limits。输入窗口仍和渲染窗口分离，并永久接收 mouse events。

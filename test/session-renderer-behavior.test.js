@@ -1033,6 +1033,28 @@ test("HUD displays amber bell for manual unread, keeps it until main clears, and
   assert.strictEqual(byClass(byClass(hud.root, "row")[0], "unread-bell").length, 0);
 });
 
+test("HUD clearing manual unread also dismisses the automatic bell for the same completion", async () => {
+  const done = session("done", { badge: "done", canFocus: true, canMarkUnread: true, manuallyUnread: false });
+  const hud = await loadHud([done]);
+  assert.strictEqual(byClass(hud.root, "unread-bell").length, 1);
+
+  hud.pushSnapshot([{ ...done, manuallyUnread: true }]);
+  assert.strictEqual(byClass(hud.root, "unread-bell")[0].title, "Unread");
+  hud.pushSnapshot([done]);
+  assert.strictEqual(byClass(hud.root, "unread-bell").length, 0);
+});
+
+test("Dashboard stacks focusable card actions only when the manual unread button is present", async () => {
+  const { root } = await loadDashboard([
+    session("settled", { canFocus: true, canMarkUnread: true }),
+    session("unread", { canFocus: true, manuallyUnread: true }),
+    session("running", { canFocus: true, state: "working", badge: "running", canMarkUnread: false }),
+  ]);
+  const actions = byClass(root, "actions");
+  assert.deepStrictEqual(actions.map((el) => byClass(el, "manual-unread-button").length), [1, 1, 0]);
+  assert.deepStrictEqual(actions.map((el) => el.classList.contains("actions-stacked")), [true, true, false]);
+});
+
 test("Dashboard renders independent manual-unread indicator/toggle separate from remote completion ack", async () => {
   const remoteAck = session("remote-ack", {
     badge: "done",

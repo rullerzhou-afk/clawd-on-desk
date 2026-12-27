@@ -378,11 +378,13 @@ h1 {
   align-items: start;
 }
 
-.card:not(.card-unfocusable) .actions {
-  flex-direction: column;
-  align-items: stretch;
-  align-self: center;
-  padding-top: 18px;
+@media (min-width: 421px) {
+  .card:not(.card-unfocusable) .actions-stacked {
+    flex-direction: column;
+    align-items: stretch;
+    align-self: center;
+    padding-top: 18px;
+  }
 }
 
 .card-unfocusable .actions {

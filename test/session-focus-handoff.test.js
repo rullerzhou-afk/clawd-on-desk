@@ -303,6 +303,7 @@ describe("session focus handoff", () => {
     const context = vm.createContext({
       sessions: new Map(), pendingPermissions, process: { platform: "darwin" },
       mergeSessionFocusEntry, getSessionFocusTarget,
+      createManualUnreadSettler: () => null,
       focusLog: () => {},
       focusTerminalSession: (_entry, id) => { focused.push(id); return true; },
     });

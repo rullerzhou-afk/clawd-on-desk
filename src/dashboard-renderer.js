@@ -1632,6 +1632,7 @@ function createCard(session, now) {
   }
 
   if (session.manuallyUnread === true || session.canMarkUnread === true) {
+    actions.classList.add("actions-stacked");
     actions.appendChild(createManualUnreadButton(session));
   }
 

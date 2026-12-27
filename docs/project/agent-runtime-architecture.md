@@ -241,7 +241,8 @@ snapshot 的 `agentId`/`agentName`/`iconUrl`），从首次看到未查看完成
 并导出只读资格位 `canMarkUnread`），不持久化，不写 recap 或提示音/外发通知，不与 `requiresCompletionAck` 混写，
 也不阻塞正常清理；仅允许已落定会话（`done` / `idle`、无活跃子代理、非等待输入）标记，并在显式取消、主进程确认聚焦/打开成功、
 进入新一轮工作或会话移除时清除（仅查看 HUD/Dashboard、聚焦失败或 `canFocus === false`、`ackCompletion` 以及尾随
-`Notification` / `SubagentStop` / `event_msg:token_count` / `updateSessionMetadata` 均保留）。手动未读在主桌宠标记上
+`Notification` / `SubagentStop` / `event_msg:token_count` / `updateSessionMetadata`、远程 Codex 的 `stale-cleanup`
+和本机 Codex 因仍可通过 Telegram 回复而保留会话行的 `SessionEnd` 均保留）。手动未读在主桌宠标记上
 优先级低于 `!` 与未查看完成，始终以 `26×26` 缩回态显示工具图标与琥珀色小铃铛（无图标时为 `26×26` 独立铃铛圆标），
 不触发 4 秒展开。固定或展开 HUD 只覆盖可见行，普通 Dashboard 打开时只清除当前自动提醒，保留手动未读。两者都不代替会话完成确认，也不影响权限请求。
 

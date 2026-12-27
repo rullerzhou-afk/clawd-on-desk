@@ -236,6 +236,8 @@ function updateUnread(sessions) {
         unreadSessions.add(session.id);
       }
     }
+    // Let the manual reminder take over so clearing it can't reveal an older completion bell.
+    if (session.manuallyUnread === true) unreadSessions.delete(session.id);
     prevBadges.set(session.id, curr);
   }
   for (const id of prevBadges.keys()) {

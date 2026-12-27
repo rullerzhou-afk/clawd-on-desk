@@ -9,6 +9,7 @@ const vm = require("node:vm");
 
 const themeLoader = require("../src/theme-loader");
 const { createTranslator } = require("../src/i18n");
+const { normalizeFocusResultPayload } = require("../src/focus")({}).__test;
 const { getSessionFocusTarget, getSessionFocusWtHwnd, mergeSessionFocusEntry } = require("../src/session-focus");
 const {
   focusCodeBuddyIdeTarget,
@@ -137,6 +138,40 @@ describe("manual unread state lifecycle", () => {
     state.cleanup();
   });
 
+  it("preserves remote Codex manual unread through sleeping stale-cleanup until new work starts", () => {
+    const { state } = createStateHarness();
+    const id = "remote-codex";
+    const opts = { agentId: "codex", host: "devbox" };
+    state.updateSession(id, "attention", "Stop", opts);
+    assert.strictEqual(state.setSessionManualUnread(id, true).status, "ok");
+    const stamp = state.sessions.get(id).manuallyUnreadAt;
+
+    state.updateSession(id, "sleeping", "stale-cleanup", opts);
+    assert.strictEqual(state.sessions.get(id).state, "idle");
+    assert.strictEqual(state.sessions.get(id).manuallyUnread, true);
+    assert.strictEqual(state.sessions.get(id).manuallyUnreadAt, stamp);
+
+    state.updateSession(id, "thinking", "UserPromptSubmit", opts);
+    assert.strictEqual(state.sessions.get(id).manuallyUnread, false);
+    assert.strictEqual(state.sessions.get(id).manuallyUnreadAt, null);
+    state.cleanup();
+  });
+
+  it("preserves manual unread on SessionEnd for a local Codex session still replyable through Telegram", () => {
+    const { state, broadcasts } = createStateHarness({ hasReplyableCompletionMapping: () => true });
+    const id = "s-replyable";
+    state.updateSession(id, "attention", "Stop", { agentId: "codex" });
+    assert.strictEqual(state.setSessionManualUnread(id, true).status, "ok");
+    const stamp = state.sessions.get(id).manuallyUnreadAt;
+    const broadcastsBeforeEnd = broadcasts.length;
+
+    state.updateSession(id, "idle", "SessionEnd", { agentId: "codex" });
+    assert.strictEqual(state.sessions.get(id).manuallyUnread, true);
+    assert.strictEqual(state.sessions.get(id).manuallyUnreadAt, stamp);
+    assert.strictEqual(broadcasts.length, broadcastsBeforeEnd);
+    state.cleanup();
+  });
+
   it("preserves manual unread across trailing Notification, SubagentStop, token_count, duplicate Stop, and metadata updates", () => {
     const { state } = createStateHarness();
     state.updateSession("s1", "thinking", "UserPromptSubmit", { agentId: "claude-code" });
@@ -212,20 +247,6 @@ describe("manual unread state lifecycle", () => {
     assert.strictEqual(state.sessions.get("s-wait").manuallyUnread, false);
     ctx.pendingPermissions.length = 0;
 
-    // Replyable Codex SessionEnd clears manual unread and immediately broadcasts a snapshot.
-    const replyableHarness = createStateHarness({
-      hasReplyableCompletionMapping: () => true,
-    });
-    replyableHarness.state.updateSession("s-replyable", "attention", "Stop", { agentId: "codex" });
-    replyableHarness.state.setSessionManualUnread("s-replyable", true);
-    const broadcastsBeforeReplyableEnd = replyableHarness.broadcasts.length;
-    replyableHarness.state.updateSession("s-replyable", "idle", "SessionEnd", { agentId: "codex" });
-    assert.strictEqual(replyableHarness.state.sessions.has("s-replyable"), true);
-    assert.strictEqual(replyableHarness.state.sessions.get("s-replyable").manuallyUnread, false);
-    assert.ok(replyableHarness.broadcasts.length > broadcastsBeforeReplyableEnd, "replyable SessionEnd broadcasts cleared unread");
-    assert.strictEqual(replyableHarness.broadcasts.at(-1).sessions[0].manuallyUnread, false);
-    replyableHarness.state.cleanup();
-
     // Normal SessionEnd and dismissSession remove the row.
     state.updateSession("s-end", "attention", "Stop", { agentId: "claude-code" });
     state.setSessionManualUnread("s-end", true);
@@ -274,7 +295,7 @@ describe("manual unread state lifecycle", () => {
 describe("confirmed focus clearing of manual unread", () => {
   function runMainFocusSlice({ platform = "win32", sessionOverrides = {}, stubs = {} } = {}) {
     const mainSource = fs.readFileSync(path.join(__dirname, "../src/main.js"), "utf8");
-    const begin = mainSource.indexOf("function isConfirmedFocusOutcome(");
+    const begin = mainSource.indexOf("function focusTerminalSession(");
     const end = mainSource.indexOf("function hideDashboardSession(", begin);
     assert.ok(begin >= 0 && end > begin);
 
@@ -343,8 +364,7 @@ describe("confirmed focus clearing of manual unread", () => {
       sessionOverrides: { sourcePid: 1234, orcaPaneKey: "tab:leaf" },
       stubs: {
         focusTerminalWindow: () => Promise.resolve({
-          confirmed: true,
-          reason: "orca-window",
+          ...normalizeFocusResultPayload({ reason: "orca-window", targetHwnd: "101", foregroundHwnd: "101" }),
           orcaPane: { ok: false, reason: "orca-pane-not-found" },
         }),
       },
@@ -367,6 +387,27 @@ describe("confirmed focus clearing of manual unread", () => {
     await orcaOk.focus();
     assert.strictEqual(orcaOk.state.sessions.get(orcaOk.id).manuallyUnread, false);
     orcaOk.state.cleanup();
+  });
+
+  it("accepts matching Windows foreground handles for reminders without relaxing Direct Send confirmation", async () => {
+    for (const [reason, targetHwnd, foregroundHwnd, keepUnread] of [
+      ["wt-hwnd-from-hook", "101", "101", false],
+      ["cached-window", "101", "101", false],
+      ["wt-hwnd-from-hook", "101", "202", true],
+      ["cached-window", "101", "202", true],
+      ["wt-title-ambiguous", null, null, true],
+    ]) {
+      const outcome = normalizeFocusResultPayload({ reason, targetHwnd, foregroundHwnd });
+      assert.strictEqual(outcome.confirmed, false, reason);
+      const { state, id, focus } = runMainFocusSlice({
+        platform: "win32",
+        sessionOverrides: { sourcePid: 1234 },
+        stubs: { focusTerminalWindow: async () => outcome },
+      });
+      await focus();
+      assert.strictEqual(state.sessions.get(id).manuallyUnread, keepUnread, `${reason}: foreground ${foregroundHwnd}`);
+      state.cleanup();
+    }
   });
 
   it("preserves manual unread when canFocus is false (remote / WebUI / missing terminal info)", () => {
@@ -413,6 +454,56 @@ describe("confirmed focus clearing of manual unread", () => {
     await new Promise((r) => setImmediate(r));
     assert.strictEqual(macFail.state.sessions.get(macFail.id).manuallyUnread, true);
     macFail.state.cleanup();
+  });
+
+  async function startCodexThreadFocus(terminalReason) {
+    const id = "codex:019e115a-4df2-7ed0-b90e-8e6345aca777";
+    let rejectOpen;
+    let terminalCalls = 0;
+    const { state, focus } = runMainFocusSlice({
+      platform: "win32",
+      sessionOverrides: { id, rawSessionId: id, agentId: "codex", sourcePid: 4321, codexOriginator: "codex desktop" },
+      stubs: {
+        shell: { openExternal: () => new Promise((_, reject) => { rejectOpen = reject; }) },
+        focusTerminalWindow: async () => {
+          terminalCalls += 1;
+          return normalizeFocusResultPayload({ reason: terminalReason, targetHwnd: "101", foregroundHwnd: "101" });
+        },
+      },
+    });
+    assert.strictEqual(focus(), true);
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(typeof rejectOpen, "function");
+    assert.strictEqual(terminalCalls, 0);
+    assert.strictEqual(state.sessions.get(id).manuallyUnread, true);
+    return {
+      state, id,
+      async failDeepLink() {
+        rejectOpen(new Error("protocol failed"));
+        await new Promise((r) => setImmediate(r));
+        assert.strictEqual(terminalCalls, 1);
+      },
+    };
+  }
+
+  it("keeps a newer mark when a pending Codex deep link fails and terminal focus succeeds", async () => {
+    const { state, id, failDeepLink } = await startCodexThreadFocus("parent-direct");
+    assert.strictEqual(state.setSessionManualUnread(id, false).status, "ok");
+    assert.strictEqual(state.setSessionManualUnread(id, true).status, "ok");
+    const newStamp = state.sessions.get(id).manuallyUnreadAt;
+
+    await failDeepLink();
+    assert.strictEqual(state.sessions.get(id).manuallyUnread, true);
+    assert.strictEqual(state.sessions.get(id).manuallyUnreadAt, newStamp);
+    state.cleanup();
+  });
+
+  it("clears the original mark when a failed Codex deep link falls back to a foreground cached window", async () => {
+    const { state, id, failDeepLink } = await startCodexThreadFocus("cached-window");
+    await failDeepLink();
+    assert.strictEqual(state.sessions.get(id).manuallyUnread, false);
+    assert.strictEqual(state.sessions.get(id).manuallyUnreadAt, null);
+    state.cleanup();
   });
 
   it("handles codex-app, codex-thread, codebuddy-ide, dsh-desktop, and race-guard against re-marking", async () => {

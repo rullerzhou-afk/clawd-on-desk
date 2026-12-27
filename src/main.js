@@ -3253,37 +3253,8 @@ function getFocusableLocalHudSessionIds() {
   return selectFocusableLocalHudSessionIds(_state.buildSessionSnapshot(), { osPlatform: process.platform });
 }
 
-function isConfirmedFocusOutcome(outcome) {
-  if (!outcome || typeof outcome !== "object") return false;
-  if (outcome.focused === true) return true;
-  if (outcome.confirmed === true) {
-    return !outcome.orcaPane || outcome.orcaPane.ok === true;
-  }
-  return outcome.submitted === true;
-}
-
-function captureManualUnreadStamp(sessionId) {
-  const session = sessions.get(String(sessionId || ""));
-  return session && session.manuallyUnread === true && Number.isFinite(session.manuallyUnreadAt)
-    ? session.manuallyUnreadAt
-    : null;
-}
-
-function clearManualUnreadIfConfirmed(sessionId, expectedManuallyUnreadAt, outcome) {
-  if (expectedManuallyUnreadAt === null) return false;
-  if (!isConfirmedFocusOutcome(outcome)) return false;
-  if (!_state || typeof _state.clearSessionManualUnread !== "function") return false;
-  return _state.clearSessionManualUnread(String(sessionId || ""), { expectedManuallyUnreadAt });
-}
-
-function focusTerminalSession(session, sessionId, requestSource) {
+function focusTerminalSession(session, sessionId, requestSource, onOutcome) {
   if (!session || (!session.sourcePid && !session.orcaPaneKey)) return false;
-  const expectedManuallyUnreadAt = typeof captureManualUnreadStamp === "function"
-    ? captureManualUnreadStamp(sessionId)
-    : null;
-  const onOutcome = expectedManuallyUnreadAt !== null && typeof clearManualUnreadIfConfirmed === "function"
-    ? (outcome) => clearManualUnreadIfConfirmed(sessionId, expectedManuallyUnreadAt, outcome)
-    : undefined;
   const result = focusTerminalWindow({
     sourcePid: session.sourcePid,
     wtHwnd: getSessionFocusWtHwnd(session),
@@ -3322,14 +3293,9 @@ function focusDashboardSession(sessionId, options = {}) {
     return false;
   }
 
-  const expectedManuallyUnreadAt = typeof captureManualUnreadStamp === "function"
-    ? captureManualUnreadStamp(id)
-    : null;
-  const settleManualUnread = expectedManuallyUnreadAt !== null && typeof clearManualUnreadIfConfirmed === "function"
-    ? (outcome) => clearManualUnreadIfConfirmed(id, expectedManuallyUnreadAt, outcome)
-    : null;
-
+  const settleManualUnread = createManualUnreadSettler(id);
   const focusEntry = mergeSessionFocusEntry(session, fallbackEntry, id);
+  const focusTerminal = () => focusTerminalSession(focusEntry, id, requestSource, settleManualUnread);
   const focusTarget = getSessionFocusTarget(focusEntry, {
     osPlatform: process.platform,
     getSessionFocusAvailability: entry => _sessionFocusRuntime.getAvailability(entry),
@@ -3352,7 +3318,7 @@ function focusDashboardSession(sessionId, options = {}) {
       requestSource,
       url: focusTarget.url,
       focusLog,
-      focusTerminalSession,
+      focusTerminalSession: settleManualUnread ? focusTerminal : focusTerminalSession,
     });
     if (settleManualUnread) Promise.resolve(pending).then(settleManualUnread, () => {});
     return true;
@@ -3366,7 +3332,7 @@ function focusDashboardSession(sessionId, options = {}) {
       sessionId: id,
       requestSource,
       focusLog,
-      focusTerminalSession,
+      focusTerminalSession: settleManualUnread ? focusTerminal : focusTerminalSession,
       platform: process.platform,
       findApp: isWindowsHost ? findCodeBuddyWindowsApp : findCodeBuddyMacApp,
       findRunningApp: () => _sessionFocusRuntime.verify(focusEntry),
@@ -3393,7 +3359,7 @@ function focusDashboardSession(sessionId, options = {}) {
   }
 
   if (focusTarget.type === "terminal") {
-    return focusTerminalSession(focusEntry, id, requestSource);
+    return focusTerminal();
   }
 
   if (focusEntry.platform === "webui") {
@@ -3402,6 +3368,25 @@ function focusDashboardSession(sessionId, options = {}) {
     focusLog(`focus result branch=none reason=${focusTarget.reason || "no-source-pid"} source=${requestSource} sid=${id}`);
   }
   return false;
+}
+
+function isConfirmedFocusOutcome(outcome) {
+  if (!outcome || typeof outcome !== "object") return false;
+  if (outcome.orcaPane && outcome.orcaPane.ok !== true) return false;
+  // Telegram Direct Send needs a strict allowlist for typing; a reminder only needs the target window in front.
+  return outcome.focused === true || outcome.confirmed === true || outcome.submitted === true
+    || (!!outcome.targetHwnd && outcome.targetHwnd === outcome.foregroundHwnd);
+}
+
+function createManualUnreadSettler(sessionId) {
+  const id = String(sessionId || "");
+  const session = sessions.get(id);
+  if (session?.manuallyUnread !== true || !Number.isFinite(session.manuallyUnreadAt)) return null;
+  const expectedManuallyUnreadAt = session.manuallyUnreadAt;
+  return (outcome) => {
+    if (!isConfirmedFocusOutcome(outcome)) return false;
+    return _state.clearSessionManualUnread(id, { expectedManuallyUnreadAt });
+  };
 }
 
 function hideDashboardSession(sessionId) {
@@ -6000,10 +5985,10 @@ registerSessionIpc({
   ...(process.platform === "win32"
     ? {
       openSessionInTerminal: async (sessionId) => {
-        const expectedManuallyUnreadAt = captureManualUnreadStamp(sessionId);
+        const settleManualUnread = createManualUnreadSettler(sessionId);
         const result = await openOpencodeSessionInTerminal(sessionId);
-        if (result && result.status === "ok" && expectedManuallyUnreadAt !== null) {
-          clearManualUnreadIfConfirmed(sessionId, expectedManuallyUnreadAt, { focused: true });
+        if (result && result.status === "ok" && settleManualUnread) {
+          settleManualUnread({ focused: true });
         }
         return result;
       },
