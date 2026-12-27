@@ -174,15 +174,18 @@ Native interactions use the separate local `POST /codebuddy/interaction`:
    transcript.
    State notifications arriving during attachment are buffered per connection
    and subscription; the latest matching state supersedes the attach snapshot.
-   Both state and messages frames may carry state, but message-only frames are
-   ignored and message bodies are not retained. Resolved, cancelled and new-turn
+   Both state and messages frames may carry state. Message-only frames leave
+   state intact but invalidate an in-progress split approval check on the same
+   subscription. Message bodies are not retained. Resolved, cancelled and new-turn
    updates prevent stale pending choices. Failed/disconnected attachments and
    bounded-buffer overflow discard the early state and leave decisions native.
    Some 5.2 builds assign a separate approval UUID. Before showing the card
    and again before authorizing the response, Clawd checks a fresh snapshot
    of the same turn for one approval and one pending tool in the streaming
    assistant message. Its call ID, name and arguments must match the transcript.
-   Ambiguous or changed approvals stay in the IDE. Only the IDE approval reply
+   If a concurrent transcript append interrupts the last read before the first
+   offer, Clawd checks a fresh snapshot once more. Ambiguous or changed
+   approvals stay in the IDE. Only the IDE approval reply
    uses the UUID; tool results still use the original call ID.
    A confirmed plan rejection does not confirm its feedback prompt. Feedback
    is accepted only after a nonempty submit request ID and queued=false response;
@@ -197,6 +200,8 @@ Native interactions use the separate local `POST /codebuddy/interaction`:
    the exact completed question/answer pairs. A socket ACK alone is insufficient.
    An approved IDE tool counts as delivered once its prompt has left the still
    running turn, because its result appears only after the tool finishes.
+   If a new approval replaces a split approval, Clawd requires the original
+   call's tool result before confirming delivery.
    Unknown delivery disables all decision controls and never retries. If the
    tool was approved automatically and never had a card, the read-only card is
    shown at that point. A request Clawd has already decided is never offered
