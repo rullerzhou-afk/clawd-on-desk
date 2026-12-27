@@ -1383,7 +1383,7 @@ function hidePermissionSurfacesForPet({ keepPending = false } = {}) {
   }
   overflowPresentation.petHidden = true;
   overflowPresentation.petHiddenCutoffOrdinal = cutoff || null;
-  overflowPresentation.queueDrawerOpen = false;
+  if (!keepPending) overflowPresentation.queueDrawerOpen = false;
   reconcilePermissionPresentation("pet-hidden");
 }
 

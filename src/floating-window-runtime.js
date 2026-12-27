@@ -74,7 +74,13 @@ function createFloatingWindowRuntime(options = {}) {
         }
       }
     }
-    suspendUpdateBubbleForPet();
+    if (options.keepPending) {
+      // An update positioned while permission bubbles were hidden may overlap them on restore.
+      repositionUpdateBubble();
+      syncUpdateBubbleVisibility();
+    } else {
+      suspendUpdateBubbleForPet();
+    }
   }
 
   function setFullscreenSuppressedForPet(suppressed, { includePermissionSurfaces = true } = {}) {

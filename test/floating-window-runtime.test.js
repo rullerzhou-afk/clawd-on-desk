@@ -142,6 +142,24 @@ describe("floating-window-runtime", () => {
     assert.deepStrictEqual(calls, [{ keepPending: true }]);
   });
 
+  it("repositions the update bubble after restoring permissions and before syncing visibility with keepPending", () => {
+    const calls = [];
+    const runtime = createFloatingWindowRuntime({
+      hidePermissionSurfacesForPet: (options) => calls.push(["permission", options]),
+      repositionUpdateBubble: () => calls.push(["repositionUpdate"]),
+      syncUpdateBubbleVisibility: (...args) => calls.push(["syncUpdate", ...args]),
+      suspendUpdateBubbleForPet: () => calls.push(["suspendUpdate"]),
+    });
+
+    runtime.hideFloatingSurfacesForPet({ keepPending: true });
+
+    assert.deepStrictEqual(calls, [
+      ["permission", { keepPending: true }],
+      ["repositionUpdate"],
+      ["syncUpdate"],
+    ]);
+  });
+
   it("coordinates fullscreen suppression without dismissing floating content", () => {
     const calls = [];
     const runtime = createFloatingWindowRuntime({
