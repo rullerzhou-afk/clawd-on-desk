@@ -102,9 +102,9 @@ interactions, and uncertain delivery remain in CodeBuddy. See
 hook versions, platform verification, and lifecycle details.
 
 Clawd checks the client and version sent by the hook. The 5.1.0 IDE reports
-its bundled runtime (`2.190.0`); the 5.2.0 IDE reports its own version. On
-Linux, native cards require a local IDE with a conversation bridge. Session
-navigation is separate and remains unverified on Linux.
+its bundled runtime (`2.190.0`). The 5.1.1 and 5.2.0 builds report their own
+IDE versions. On Linux, native cards require a local IDE with a conversation
+bridge. Session navigation is separate and remains unverified on Linux.
 
 **Grok Build** — uses Claude Code-compatible hooks in `~/.grok/hooks/clawd-on-desk.json` (or `$GROK_HOME/hooks/clawd-on-desk.json`). Install it from **Settings → AI Coding Tools** when you want local Grok tracking; after that Clawd keeps the hooks synced on launch while Grok remains enabled. You can also run `node hooks/grok-install.js` manually. Integration is **state + Notification only**: Grok has no blocking `PermissionRequest` hook, so Clawd never registers `/permission`. Allow/Deny stays in the Grok TUI. A permission prompt can still ring the pet via Notification.
 

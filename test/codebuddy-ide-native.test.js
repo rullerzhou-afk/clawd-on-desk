@@ -693,6 +693,31 @@ async function runSplitApproval(t, { version = "5.2.0", toolName = "Bash", reply
   return { result, posts, owner };
 }
 
+test("5.1.1 routes a matching tool ID without a second subscription", async t => {
+  const { bridgeNativeInteraction } = require("../hooks/codebuddy-native-interactions");
+  const { state, tool } = approvalFixture();
+  state.pendingPermissions[0].requestId = tool.id;
+  const owner = await socketOwner(t, { snapshot: state });
+  const posts = [];
+  const result = await bridgeNativeInteraction({ session_id: sid, generation_id: turn,
+    client: "CodeBuddyIDE", version: "5.1.1", hook_event_name: "SessionStart" }, {}, {
+    endpoint: {}, port: 4444, connectFn: owner.connectFn, waitMs: 180, pollMs: 5,
+    readInteraction: () => ({ ...interactionFor("Bash"), toolInput: tool.args }),
+    readRecords: () => [{ sessionId: sid, type: "function_call_result", callId: tool.id,
+      providerData: { conversationRequestId: turn }, status: "completed" }],
+    requestFn: async (_origin, _route, { body }) => {
+      posts.push(body);
+      return body.interaction_check ? authorizedReply : allowReply;
+    },
+  });
+  assert.equal(result, true);
+  assert.equal(posts[0].version, "5.1.1");
+  assert.equal(posts.at(-1).interaction_result, "accepted");
+  assert.equal(owner.calls.filter(f => f.method === "conversation/attach").length, 1);
+  assert.deepEqual(owner.calls.filter(f => f.method === "permission/respond").map(f => f.params),
+    [{ conversationId: sid, requestId: tool.id, optionId: "allow_once" }]);
+});
+
 test("5.2 uses the approval UUID on the IDE socket and the original call ID on Clawd and the transcript", async t => {
   const { result, posts, owner } = await runSplitApproval(t);
   assert.equal(result, true);

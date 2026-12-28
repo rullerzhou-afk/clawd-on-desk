@@ -31,7 +31,7 @@ test("native requests require the reviewed runtime and carrier together", () => 
     session_id: sid, generation_id: turn, transcript_path: path.join(os.tmpdir(), sid + ".jsonl"),
     tool_use_id: "call1", tool_name: "AskUserQuestion", tool_input: input };
   for (const [client, versions] of [
-    ["CodeBuddyIDE", ["2.185.0", "2.190.0", "5.2.0", "5.2.1", "5.10.0"]],
+    ["CodeBuddyIDE", ["2.185.0", "2.190.0", "5.1.1", "5.1.99", "5.2.0", "5.2.1", "5.10.0"]],
     ["CLI", ["2.191.3", "2.191.6", "2.192.0", "2.1000.0"]],
   ]) {
     for (const version of versions) {
@@ -43,7 +43,8 @@ test("native requests require the reviewed runtime and carrier together", () => 
   }
   for (const client of ["CLI", "CodeBuddyIDE"]) {
     for (const version of ["2.185.1", "2.185.00", "2.185.0-dev", "2.188.0", "2.190.1", "2.191.2", "3.0.0",
-      "5.1.0", "5.1.99", "6.0.0", "5.2.0-rc.1", "5.2.0.123", "5.02.0", "2.191.03", "2.191.6+build",
+      "5.0.99", "5.1.0", "5.1.01", "5.1.1.47342906", "6.0.0", "5.2.0-rc.1", "5.2.0.123",
+      "5.02.0", "2.191.03", "2.191.6+build",
       "5.2.9007199254740992", "2.99999999999999999.0", null, 5]) {
       assert.equal(prepareNativeRequest({ ...data, version, codebuddy_client: client }), null);
     }

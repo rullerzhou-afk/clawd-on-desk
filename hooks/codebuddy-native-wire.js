@@ -42,10 +42,11 @@ function supportedVersion(version, client) {
   if (![major, minor, patch].every(Number.isSafeInteger)) return false;
 
   // Keep the shared runtime ranges and the IDE-only exceptions. IDE 5.1.0
-  // still sends 2.190.0; from 5.2.0 the hook reports the IDE version instead.
+  // still sends 2.190.0. The 5.1.1 release already reports the IDE version.
   if (major === 2 && ((minor === 188 && patch >= 1) || minor === 189)) return true;
   if (client === "CodeBuddyIDE") {
-    return version === "2.185.0" || version === "2.190.0" || (major === 5 && minor >= 2);
+    return version === "2.185.0" || version === "2.190.0"
+      || (major === 5 && (minor > 1 || (minor === 1 && patch >= 1)));
   }
   return major === 2 && (minor > 191 || (minor === 191 && patch >= 3));
 }

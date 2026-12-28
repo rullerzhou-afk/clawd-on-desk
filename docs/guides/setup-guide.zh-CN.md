@@ -78,7 +78,7 @@ Clawd 可以在 Node 的 SQLite 模块可用时读取 Cursor 标准桌面配置�
 
 在支持的本机版本中，CodeBuddy 原生问题支持单选、多选和自定义答案；计划卡支持正文预览、原生批准与修改反馈，IDE 按钮保留原生权限模式文案。普通工具卡可通过现有二次确认开启本会话信任，问题和计划继续等待人工选择。提交后卡片等待 CodeBuddy 确认送达；未知版本、Remote SSH/WSL 的原生交互以及送达不确定的情况回到 CodeBuddy 处理。支持的 hook 版本、平台实测范围和生命周期细节见 [CodeBuddy 原生交互](codebuddy-native-interactions.md)。
 
-Clawd 根据 hook 上报的客户端和版本判断兼容性。IDE 5.1.0 上报随包 runtime 版本（`2.190.0`），5.2.0 起上报 IDE 自身版本。Linux 原生卡片需要本机 IDE 提供会话桥接；Linux 会话跳转属于独立功能，尚未验收。
+Clawd 根据 hook 上报的客户端和版本判断兼容性。IDE 5.1.0 上报随包 runtime 版本（`2.190.0`），实测 5.1.1 和 5.2.0 均上报 IDE 自身版本。Linux 原生卡片需要本机 IDE 提供会话桥接。Linux 会话跳转属于独立功能，尚未验收。
 
 **Grok Build** — 使用与 Claude Code 兼容的 hooks，写入 `~/.grok/hooks/clawd-on-desk.json`（或 `$GROK_HOME/hooks/clawd-on-desk.json`）。需要本机 Grok 追踪时，先到 **Settings → AI 编程工具** 安装；安装且启用后，Clawd 才会在启动时继续同步 hooks。也可以手动执行 `node hooks/grok-install.js`。集成为**仅状态 + 通知**：Grok 没有阻塞式 `PermissionRequest`，因此 Clawd 不会注册 `/permission`。允许/拒绝始终留在 Grok 终端里。权限询问仍可通过 Notification 让桌宠响铃。
 

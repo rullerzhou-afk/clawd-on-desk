@@ -48,12 +48,13 @@ switches changes.
 ## Support and verification
 
 Clawd checks the hook's `client` and `version` together. The 5.1.0 IDE reports
-its bundled runtime (`2.190.0`); current 5.2.0 builds report the IDE version
-(`5.2.0`), even when the bundled runtime is `2.191.3`.
+its bundled runtime (`2.190.0`). The tested 5.1.1 and 5.2.0 builds report the
+IDE version. For example, 5.1.1 on macOS bundles runtime `2.191.3` but sends
+`CodeBuddyIDE` and `5.1.1`.
 
 | Hook client | Accepted hook versions |
 | --- | --- |
-| `CodeBuddyIDE` | `5.2.0` and later in 5.x, plus the earlier IDE runtimes `2.185.0` and `2.190.0` |
+| `CodeBuddyIDE` | `5.1.1` and later in 5.x, plus the earlier IDE runtimes `2.185.0` and `2.190.0` |
 | `CLI` | `2.191.3` and later in 2.x |
 | Both | Also retain `2.188.1` through the rest of 2.188.x and all of 2.189.x |
 
@@ -80,6 +81,7 @@ Real-consumer validation is recorded by carrier and platform:
 | Carrier / platform | Observed hook version | Verification |
 | --- | --- | --- |
 | WorkBuddy Code CN 5.1.0 on macOS, Windows and Linux | `2.190.0` | Questions, tool Allow/Deny, plan approval, plan feedback and session trust in the local IDE with a loopback model. |
+| WorkBuddy Code CN 5.1.1 on macOS | `5.1.1` | Same five cases. Tool and plan approvals used the original tool call ID. |
 | WorkBuddy Code CN Insiders 5.2.0 on macOS, Windows and Linux | `5.2.0` | Same five cases, including separate approval and tool call IDs. |
 | macOS CodeBuddy Code CLI | `2.191.6` | Single choice, multiple choices and Other reached the next loopback model request. |
 | macOS CLI | `2.189.0` | Questions, plan approval/feedback, tool trust and uncertain receipts through visible Electron controls. |

@@ -402,7 +402,7 @@ CodeBuddy 状态同步（Claude Code 兼容 hook，command）：
   普通工具的 session trust 复用现有两步确认/coordinator；问题/计划不自动回答，身份/进程/会话/gate 变化撤权。
   协议、版本/平台支持、反馈顺序和真实验收见 docs/guides/codebuddy-native-interactions.md。
   精确同 SID/client/transcript/generation/活 PID 的重复 IDE SessionStart 保留卡片、receipt 和退役历史；新回合/身份变化/SessionEnd 撤权。
-  `supportedVersion` 按 hook 的 client 与 version 分开判断。IDE 5.1.0 报随包 runtime `2.190.0`，5.2.0 起改报 IDE 版本；不能用显示版本推断 hook 值或套用 CLI 的版本范围。
+  `supportedVersion` 同时检查 hook 的 client 和 version。IDE 5.1.0 报随包 runtime `2.190.0`，5.1.1 已改报 IDE 版本。IDE 的 5.x 范围从 `5.1.1` 开始，不能用显示版本推断 hook 值或套用 CLI 的版本范围。
   Linux 本地 IDE 可从已验证的同一主进程查找聊天进程；会话跳转、WSL 和 Remote SSH 不走这条查找路径。
   Windows 点击时从深层 agent-harness.exe 路径向上定位安装目录；harness 退出而 sourcePid 仍活时，
   会话按普通会话超时退场，不立即删除。
