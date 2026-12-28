@@ -1797,6 +1797,112 @@ test("connectOnLaunchProfiles skips profiles that require deployment", async () 
   ipc.dispose();
 });
 
+test("connectOnLaunchProfiles does not load identity when no flagged profile can connect", async () => {
+  const cases = {
+    "never deployed": [{ ...baseProfile, connectOnLaunch: true }],
+    "deployed without a routing nonce": [{ ...readyProfile, routingNonce: undefined, connectOnLaunch: true }],
+    "isolated runtime not active": [{
+      ...readyProfile,
+      runtimeMode: "profile-isolated",
+      runtimeKey: "runtime_a",
+      isolatedActive: false,
+      connectOnLaunch: true,
+    }],
+    "ready profile is not flagged": [
+      { ...baseProfile, id: "p1", connectOnLaunch: true },
+      { ...readyProfile, id: "p2", connectOnLaunch: false },
+    ],
+  };
+  for (const [name, profiles] of Object.entries(cases)) {
+    const ipcMain = mockIpcMain();
+    const { BrowserWindow } = mockBrowserWindow();
+    const rt = mockRuntime();
+    const logs = [];
+    let identityLoads = 0;
+    let connects = 0;
+    rt.connect = () => { connects += 1; };
+    const ipc = registerRemoteSshIpc({
+      ipcMain,
+      settingsController: mockSettingsController(profiles),
+      remoteSshRuntime: rt,
+      BrowserWindow,
+      enableProfileIsolation: true,
+      log: (...args) => logs.push(args.join(" ")),
+      getInstallationIdentity: async () => {
+        identityLoads += 1;
+        return { installId: TEST_INSTALL_ID };
+      },
+    });
+
+    assert.deepEqual(await ipc.connectOnLaunchProfiles(), [], name);
+    assert.equal(identityLoads, 0, name);
+    assert.equal(connects, 0, name);
+    assert.equal(logs.filter((line) => line.startsWith("connect-on-launch failed for p1 ")).length, 1, name);
+    ipc.dispose();
+  }
+});
+
+test("connectOnLaunchProfiles still says to deploy first when it skips the identity", async () => {
+  const ipcMain = mockIpcMain();
+  const { BrowserWindow } = mockBrowserWindow();
+  const logs = [];
+  const profile = { ...baseProfile, connectOnLaunch: true };
+  const ipc = registerRemoteSshIpc({
+    ipcMain,
+    settingsController: mockSettingsController([profile]),
+    remoteSshRuntime: mockRuntime(),
+    BrowserWindow,
+    log: (...args) => logs.push(args.join(" ")),
+  });
+
+  await ipc.connectOnLaunchProfiles();
+  assert.ok(logs.some((line) => /Deploy or repair hooks before connecting/.test(line)), logs.join("\n"));
+  assert.equal(profile.connectOnLaunch, true);
+
+  const manual = await ipcMain.invoke("remoteSsh:connect", "p1");
+  assert.equal(manual.status, "error");
+  assert.equal(manual.reason, "deployment_required");
+  ipc.dispose();
+});
+
+test("connectOnLaunchProfiles rechecks every flagged profile after the identity load", async () => {
+  const ipcMain = mockIpcMain();
+  const { BrowserWindow } = mockBrowserWindow();
+  // p1 is ready and p2 is not until the identity load; clone recovery then
+  // revokes p1 while p2 finishes deploying.
+  let profiles = [
+    { ...readyProfile, id: "p1", connectOnLaunch: true },
+    { ...baseProfile, id: "p2", connectOnLaunch: true },
+  ];
+  const rt = mockRuntime();
+  const connected = [];
+  rt.connect = (p) => { connected.push(p.id); };
+  let identityLoads = 0;
+  const ipc = registerRemoteSshIpc({
+    ipcMain,
+    settingsController: {
+      getSnapshot: () => ({ remoteSsh: { installId: TEST_INSTALL_ID, profiles } }),
+    },
+    remoteSshRuntime: rt,
+    BrowserWindow,
+    getInstallationIdentity: async () => {
+      identityLoads += 1;
+      if (identityLoads === 1) {
+        profiles = [
+          { ...baseProfile, id: "p1", connectOnLaunch: true },
+          { ...readyProfile, id: "p2", connectOnLaunch: true },
+        ];
+      }
+      return { installId: TEST_INSTALL_ID };
+    },
+  });
+
+  assert.deepEqual(await ipc.connectOnLaunchProfiles(), ["p2"]);
+  assert.deepEqual(connected, ["p2"]);
+  assert.ok(identityLoads >= 1);
+  ipc.dispose();
+});
+
 test("remoteSsh:disconnect requires profileId", async () => {
   const ipcMain = mockIpcMain();
   const { BrowserWindow } = mockBrowserWindow();

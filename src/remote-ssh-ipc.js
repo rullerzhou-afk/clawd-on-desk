@@ -625,6 +625,28 @@ function registerRemoteSshIpc(options = {}) {
 
   // ── Connect / Disconnect ──
 
+  // Why this profile cannot connect, judged from local prefs alone; null when
+  // nothing local rules it out. Never touches the installation identity.
+  function localConnectBlocker(profile) {
+    if (profile.runtimeMode === "profile-isolated" && !enableProfileIsolation) {
+      return new Error(
+        "Profile-isolated runtime is gated until the real SSH and CLI validation matrix is complete."
+      );
+    }
+    if (profile.runtimeMode === "profile-isolated" && profile.isolatedActive !== true) {
+      return new Error(
+        "This isolated runtime is not active yet. Run every applicable CLI through its wrapper, then Deploy / Repair Hooks again."
+      );
+    }
+    const readiness = checkSecureConnectReadiness(profile);
+    if (readiness.ok) return null;
+    const err = new Error(readiness.message);
+    err.reason = readiness.reason;
+    err.hint = readiness.hint;
+    err.detail = readiness.detail;
+    return err;
+  }
+
   // Shared connect path: start the tunnel and, if opted in, the codex monitor.
   // Used by both the manual `remoteSsh:connect` IPC handler and the
   // connect-on-launch sweep so they behave identically. Throws if
@@ -675,25 +697,9 @@ function registerRemoteSshIpc(options = {}) {
       throw err;
     }
     profile = currentProfile;
-    if (profile.runtimeMode === "profile-isolated" && !enableProfileIsolation) {
-      throw new Error(
-        "Profile-isolated runtime is gated until the real SSH and CLI validation matrix is complete."
-      );
-    }
-    if (profile.runtimeMode === "profile-isolated" && profile.isolatedActive !== true) {
-      throw new Error(
-        "This isolated runtime is not active yet. Run every applicable CLI through its wrapper, then Deploy / Repair Hooks again."
-      );
-    }
+    const blocked = localConnectBlocker(profile);
+    if (blocked) throw blocked;
     const runtimeProfile = { ...profile, installId: binding.installId };
-    const readiness = checkSecureConnectReadiness(runtimeProfile);
-    if (!readiness.ok) {
-      const err = new Error(readiness.message);
-      err.reason = readiness.reason;
-      err.hint = readiness.hint;
-      err.detail = readiness.detail;
-      throw err;
-    }
     if (!transportCoordinator) {
       if (!profileActionIsCurrent(profile.id, connectActionGeneration)) {
         const err = new Error("Remote SSH Connect was superseded by a newer profile action");
@@ -1908,6 +1914,19 @@ function registerRemoteSshIpc(options = {}) {
     const initialLaunchProfiles = list.filter((profile) => profile && profile.connectOnLaunch === true);
     const started = [];
     if (!initialLaunchProfiles.length) return started;
+    // Loading the identity can wait on the OS keyring (a locked KWallet blocks
+    // the main process for ~50s) and, on timeout, store it as plaintext for
+    // good. Skip it when no flagged profile could connect anyway, e.g. none has
+    // been deployed. The flags stay set, so the next launch tries again. If any
+    // profile might connect, every flagged one still goes through
+    // connectProfile below, which checks again after the identity is loaded.
+    const blockers = initialLaunchProfiles.map((profile) => localConnectBlocker(profile));
+    if (blockers.every(Boolean)) {
+      blockers.forEach((err, index) => {
+        log("connect-on-launch failed for", initialLaunchProfiles[index].id, err.message);
+      });
+      return started;
+    }
     try {
       // One preflight per startup prevents several configured profiles from
       // presenting the same Keychain prompt repeatedly after a denial.
