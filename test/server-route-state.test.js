@@ -4226,20 +4226,39 @@ describe("server-route-state ExitPlanMode stale sweep", () => {
     assert.strictEqual(res.calls.resolved.length, 0);
   });
 
-  it("triggers sweep on PreToolUse with a different tool", async () => {
-    const stalePerm = makePlanPermission("sid");
+  it("keeps a Claude plan pending on a late PreToolUse for a different tool", async () => {
+    const plan = makePlanPermission("sid");
     const res = await callStatePost(JSON.stringify({
       state: "working",
       session_id: "sid",
       event: "PreToolUse",
       tool_name: "Bash",
+      tool_use_id: "earlier",
     }), {
-      ctx: { pendingPermissions: [stalePerm] },
+      ctx: { pendingPermissions: [plan] },
     });
 
     assert.strictEqual(res.statusCode, 200);
-    assert.strictEqual(res.calls.resolved.length, 1);
-    assert.strictEqual(res.calls.resolved[0].perm, stalePerm);
+    assert.deepStrictEqual(res.calls.resolved, []);
+    assert.strictEqual(res.calls.updateSession.length, 1);
+  });
+
+  it("cleans up a matching ordinary tool without also denying the pending plan", async () => {
+    const write = {
+      ...makePlanPermission("sid"),
+      toolName: "Write",
+      toolUseId: "earlier",
+      interaction: classifyPermissionInteraction({ agentId: "claude-code", toolName: "Write" }),
+    };
+    const res = await callStatePost(JSON.stringify({
+      state: "working", session_id: "sid", event: "PostToolUse",
+      tool_name: "Write", tool_use_id: "earlier",
+    }), {
+      ctx: { pendingPermissions: [write, makePlanPermission("sid")] },
+    });
+
+    assert.strictEqual(res.statusCode, 200);
+    assert.deepStrictEqual(res.calls.resolved.map(({ perm }) => perm), [write]);
   });
 
   it("does NOT clear non-ExitPlanMode pending permissions", async () => {

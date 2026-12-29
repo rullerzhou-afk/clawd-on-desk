@@ -1195,11 +1195,19 @@ function handleStatePost(req, res, options) {
             }
             return;
           }
+          const [candidate] = candidates;
+          // Claude's async hooks can arrive after a newer PermissionRequest.
+          // A terminal answer can change the input (AskUserQuestion adds answers),
+          // but it cannot change the decision kind or contradict a known tool ID.
+          if (agentId === "claude-code" && (event === "PostToolUse" || event === "PostToolUseFailure")) {
+            if (stateEventInteraction.intent !== candidate.interaction.intent) return;
+            if (toolUseId && candidate.toolUseId && toolUseId !== candidate.toolUseId) return;
+          }
           const behavior = typeof behaviorFor === "function"
-            ? behaviorFor(candidates[0])
+            ? behaviorFor(candidate)
             : behaviorFor;
           ctx.resolvePermissionEntry(
-            candidates[0],
+            candidate,
             behavior,
             message,
             NATIVE_TERMINAL_ANSWER_OPTIONS
@@ -1273,9 +1281,9 @@ function handleStatePost(req, res, options) {
           }
         }
         // Decision lifecycle for events outside the PostToolUse/Stop block:
-        // UserPromptSubmit = user typed feedback in plan TUI ("Tell Claude what to
-        // change"); PreToolUse(non-ExitPlanMode) = Claude started executing after
-        // plan approval. SessionEnd is authoritative and clears all pending
+        // UserPromptSubmit can carry plan feedback. Claude's asynchronous
+        // PreToolUse may belong to an earlier tool, so it cannot prove the
+        // plan was answered. SessionEnd is authoritative and clears all pending
         // approvals, including ordinary tools, without inventing a decision.
         if (hasExplicitPermissionLifecycleSession && event === "SessionEnd") {
           // A main-thread SessionEnd is authoritative for the whole agent
@@ -1297,6 +1305,7 @@ function handleStatePost(req, res, options) {
           event === "UserPromptSubmit"
           || (
             event === "PreToolUse"
+            && agentId !== "claude-code"
             && stateEventInteraction.intent !== INTERACTION_INTENT.PLAN_REVIEW
           )
         )) {

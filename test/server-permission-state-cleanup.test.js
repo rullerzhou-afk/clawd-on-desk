@@ -605,29 +605,55 @@ describe("/state permission cleanup", () => {
     assert.deepStrictEqual(resolved, []);
   });
 
-  it("sweeps stale elicitation bubble when any PostToolUse fires for the same session", async () => {
+  for (const toolName of ["ExitPlanMode", "AskUserQuestion"]) {
+    it(`keeps Claude ${toolName} pending on unrelated or conflicting tool results`, async () => {
+      const { handler, resolved } = startServer({
+        pendingPermissions: [{
+          sessionId: localSessionKey("sid"), toolName, toolUseId: "current", res: {},
+        }],
+      });
+      for (const event of ["PostToolUse", "PostToolUseFailure"]) {
+        for (const tool_name of ["Bash", toolName]) {
+          const res = await callHandler(handler, makeReq("POST", "/state", JSON.stringify({
+            state: "working", session_id: "sid", event, tool_name, tool_use_id: "earlier",
+          })));
+          assert.strictEqual(res.statusCode, 200);
+          assert.deepStrictEqual(resolved, [], `${event} for ${tool_name}`);
+        }
+      }
+    });
+  }
+
+  it("keeps an ID-less Claude question pending until its terminal answer changes the input", async () => {
+    const questions = [{ question: "Pick one" }];
     const pendingPermissions = [
       {
         id: "elicit",
         sessionId: localSessionKey("sid"),
         toolName: "AskUserQuestion",
-        toolUseId: "toolu_elicit",
-        toolInputFingerprint: buildToolInputFingerprint({ questions: [{ question: "Pick one" }] }),
+        toolInputFingerprint: buildToolInputFingerprint({ questions }),
         isElicitation: true,
         res: {},
       },
     ];
     const { handler, resolved } = startServer({ pendingPermissions });
 
-    const res = await callHandler(handler, makeReq("POST", "/state", JSON.stringify({
+    const late = await callHandler(handler, makeReq("POST", "/state", JSON.stringify({
       state: "working",
       session_id: "sid",
       event: "PostToolUse",
       tool_name: "Bash",
-      tool_use_id: "toolu_bash_after",
+      tool_use_id: "earlier",
       tool_input_fingerprint: buildToolInputFingerprint({ command: "echo hi" }),
     })));
+    assert.strictEqual(late.statusCode, 200);
+    assert.deepStrictEqual(resolved, []);
 
+    const res = await callHandler(handler, makeReq("POST", "/state", JSON.stringify({
+      state: "working", session_id: "sid", event: "PostToolUse",
+      tool_name: "AskUserQuestion", tool_use_id: "question",
+      tool_input_fingerprint: buildToolInputFingerprint({ questions, answers: { "Pick one": "A" } }),
+    })));
     assert.strictEqual(res.statusCode, 200);
     assert.deepStrictEqual(resolved.map((e) => e.perm.id), ["elicit"]);
     assert.deepStrictEqual(resolved.map((e) => e.message), ["User answered in terminal"]);
