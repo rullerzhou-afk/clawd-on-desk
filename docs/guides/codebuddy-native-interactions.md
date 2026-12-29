@@ -63,6 +63,11 @@ not proof of compatibility: the local bridge, session, tool and receipt
 checks still apply. Other versions leave native decisions in CodeBuddy
 while session tracking continues.
 
+An IDE tool or plan approval is offered only when its native approval ID is
+the transcript tool call ID. Some 5.2 builds assign a separate approval UUID.
+Clawd leaves those approvals, including plan feedback and session trust, in
+CodeBuddy. Native questions continue to use the tool call ID.
+
 | Feature | Local CLI | Local IDE | Remote SSH / WSL |
 | --- | --- | --- | --- |
 | State, title fallback, model, local/remote source | Shared Dashboard snapshot | Shared Dashboard snapshot | Existing state/profile path |
@@ -82,7 +87,7 @@ Real-consumer validation is recorded by carrier and platform:
 | --- | --- | --- |
 | WorkBuddy Code CN 5.1.0 on macOS, Windows and Linux | `2.190.0` | Questions, tool Allow/Deny, plan approval, plan feedback and session trust in the local IDE with a loopback model. |
 | WorkBuddy Code CN 5.1.1 on macOS | `5.1.1` | Same five cases. Tool and plan approvals used the original tool call ID. |
-| WorkBuddy Code CN Insiders 5.2.0 on macOS, Windows and Linux | `5.2.0` | Same five cases, including separate approval and tool call IDs. |
+| WorkBuddy Code CN Insiders 5.2.0 on macOS, Windows and Linux | `5.2.0` | Questions passed. Separate approval UUIDs for tools and plans remain in the IDE. |
 | macOS CodeBuddy Code CLI | `2.191.6` | Single choice, multiple choices and Other reached the next loopback model request. |
 | macOS CLI | `2.189.0` | Questions, plan approval/feedback, tool trust and uncertain receipts through visible Electron controls. |
 | macOS IDE | `2.188.1` | Questions, plan approval/feedback and tool trust through the real conversation bridge and visible Electron controls. |
@@ -176,19 +181,13 @@ Native interactions use the separate local `POST /codebuddy/interaction`:
    transcript.
    State notifications arriving during attachment are buffered per connection
    and subscription; the latest matching state supersedes the attach snapshot.
-   Both state and messages frames may carry state. Message-only frames leave
-   state intact but invalidate an in-progress split approval check on the same
-   subscription. Message bodies are not retained. Resolved, cancelled and new-turn
+   Both state and messages frames may carry state, but message-only frames are
+   ignored and message bodies are not retained. Resolved, cancelled and new-turn
    updates prevent stale pending choices. Failed/disconnected attachments and
    bounded-buffer overflow discard the early state and leave decisions native.
-   Some 5.2 builds assign a separate approval UUID. Before showing the card
-   and again before authorizing the response, Clawd checks a fresh snapshot
-   of the same turn for one approval and one pending tool in the streaming
-   assistant message. Its call ID, name and arguments must match the transcript.
-   If a concurrent transcript append interrupts the last read before the first
-   offer, Clawd checks a fresh snapshot once more. Ambiguous or changed
-   approvals stay in the IDE. Only the IDE approval reply
-   uses the UUID; tool results still use the original call ID.
+   IDE approvals require the same request ID as the transcript tool call.
+   Separate approval UUIDs are not inferred from tool names or snapshots and
+   stay in the IDE.
    A confirmed plan rejection does not confirm its feedback prompt. Feedback
    is accepted only after a nonempty submit request ID and queued=false response;
    RPC errors, timeouts and disconnects stay unconfirmed and are not retried.
@@ -202,8 +201,6 @@ Native interactions use the separate local `POST /codebuddy/interaction`:
    the exact completed question/answer pairs. A socket ACK alone is insufficient.
    An approved IDE tool counts as delivered once its prompt has left the still
    running turn, because its result appears only after the tool finishes.
-   If a new approval replaces a split approval, Clawd requires the original
-   call's tool result before confirming delivery.
    Unknown delivery disables all decision controls and never retries. If the
    tool was approved automatically and never had a card, the read-only card is
    shown at that point. A request Clawd has already decided is never offered

@@ -635,75 +635,17 @@ const allowReply = { status: 200, headers: clawdHeaders,
   text: JSON.stringify({ confirmation_token: "c".repeat(64), decision: { behavior: "allow" } }) };
 const authorizedReply = { status: 200, headers: clawdHeaders, text: JSON.stringify({ authorized: true }) };
 
-const approvalId = "abcdecaf-1234-4821-b900-111111111111";
-function approvalFixture(toolName = "Bash") {
-  const args = toolName === "Bash" ? { command: "npm test" } : {};
-  const state = { ...pendingStateFor(toolName), activityState: "waiting_user_input", hasInflight: true,
-    streamingMessageId: "acp-asst-" + turn };
-  Object.assign(state.pendingPermissions[0], { requestId: approvalId, title: toolName });
-  const tool = { id: "pending-call", name: toolName, status: "pending", args };
-  const message = { id: state.streamingMessageId, messageType: "assistant", content: [
-    { type: "tool-call", tool: { id: "earlier", status: "executed" } }, { type: "tool-call", tool },
-  ] };
-  return { state, message, tool };
-}
-
-async function runSplitApproval(t, { version = "5.2.0", toolName = "Bash", reply = allowReply,
-  onSnapshot, checkUpdate, replyUpdates = [], readInteraction, readRecords } = {}) {
-  const { state, tool } = approvalFixture(toolName);
-  let checks = 0, responded = false;
-  const owner = await socketOwner(t, { snapshot: state, onRpc(frame, socket) {
-    if (frame.method === "conversation/attach" && checks++ > 0) {
-      const fixture = approvalFixture(toolName);
-      onSnapshot?.(fixture, checks - 1);
-      const result = { subscriptionId: "extra" + checks,
-        snapshot: { conversationId: sid, state: fixture.state, messages: [fixture.message] } };
-      socket.write(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result }) + "\n");
-      return false;
-    }
-    if (frame.method === "permission/respond") {
-      responded = true;
-      for (const update of replyUpdates) socket.write(JSON.stringify(update) + "\n");
-    }
-    if (frame.method === "prompt/submit") {
-      const result = { requestId: "b".repeat(32), queued: false };
-      socket.write(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result }) + "\n");
-      return false;
-    }
-  } });
-  const posts = [];
-  const observed = Promise.withResolvers();
-  const result = await bridgeIdeNative({ session_id: sid, generation_id: turn, version }, {}, {
-    endpoint: {}, port: 4444, waitMs: 180, pollMs: 5,
-    connectFn: (endpoint, callbacks) => owner.connectFn(endpoint, {
-      ...callbacks, onUpdate(value, method) { callbacks.onUpdate(value, method); observed.resolve(); },
-    }),
-    readInteraction: readInteraction || (() => ({ ...interactionFor(toolName), toolInput: tool.args })),
-    readRecords: readRecords || (() => responded ? [{ sessionId: sid, type: "function_call_result", callId: "pending-call",
-      providerData: { conversationRequestId: turn }, status: "completed" }] : []),
-    requestFn: async (_origin, _route, { body }) => {
-      posts.push(body);
-      if (body.interaction_check && checkUpdate) {
-        owner.send([checkUpdate]);
-        await observed.promise;
-      }
-      return body.interaction_check ? authorizedReply : reply;
-    },
-  });
-  return { result, posts, owner };
-}
-
 test("5.1.1 routes a matching tool ID without a second subscription", async t => {
   const { bridgeNativeInteraction } = require("../hooks/codebuddy-native-interactions");
-  const { state, tool } = approvalFixture();
-  state.pendingPermissions[0].requestId = tool.id;
+  const state = pendingStateFor("Bash");
+  const tool = interactionFor("Bash");
   const owner = await socketOwner(t, { snapshot: state });
   const posts = [];
   const result = await bridgeNativeInteraction({ session_id: sid, generation_id: turn,
     client: "CodeBuddyIDE", version: "5.1.1", hook_event_name: "SessionStart" }, {}, {
     endpoint: {}, port: 4444, connectFn: owner.connectFn, waitMs: 180, pollMs: 5,
-    readInteraction: () => ({ ...interactionFor("Bash"), toolInput: tool.args }),
-    readRecords: () => [{ sessionId: sid, type: "function_call_result", callId: tool.id,
+    readInteraction: () => tool,
+    readRecords: () => [{ sessionId: sid, type: "function_call_result", callId: tool.toolUseId,
       providerData: { conversationRequestId: turn }, status: "completed" }],
     requestFn: async (_origin, _route, { body }) => {
       posts.push(body);
@@ -715,128 +657,46 @@ test("5.1.1 routes a matching tool ID without a second subscription", async t =>
   assert.equal(posts.at(-1).interaction_result, "accepted");
   assert.equal(owner.calls.filter(f => f.method === "conversation/attach").length, 1);
   assert.deepEqual(owner.calls.filter(f => f.method === "permission/respond").map(f => f.params),
-    [{ conversationId: sid, requestId: tool.id, optionId: "allow_once" }]);
+    [{ conversationId: sid, requestId: tool.toolUseId, optionId: "allow_once" }]);
 });
 
-test("5.2 uses the approval UUID on the IDE socket and the original call ID on Clawd and the transcript", async t => {
-  const { result, posts, owner } = await runSplitApproval(t);
-  assert.equal(result, true);
-  assert.deepEqual(posts.map(post => post.tool_use_id), Array(3).fill("pending-call"));
-  assert.equal(posts.at(-1).interaction_result, "accepted");
-  assert.deepEqual(owner.calls.filter(f => f.method === "permission/respond").map(f => f.params),
-    [{ conversationId: sid, requestId: approvalId, optionId: "allow_once" }]);
-  assert.deepEqual(owner.calls.filter(f => f.method === "conversation/detach").map(f => f.params.subscriptionId),
-    ["extra2", "extra3", "sub"]);
-});
-
-test("an approval UUID alone never identifies the tool, even with one matching title", async t => {
-  const failures = [
-    { version: "2.190.0" },
-    { onSnapshot: ({ state }) => { state.activityState = "idle"; state.hasInflight = false; } },
-    { onSnapshot: ({ state }) => { state.currentRequestId = "b".repeat(32); } },
-    { onSnapshot: ({ state }) => { state.pendingQuestion = { requestId: "other" }; } },
-    { onSnapshot: ({ message }) => { message.id = "earlier"; } },
-    { onSnapshot: ({ tool }) => { tool.status = "cancelled"; } },
-    { onSnapshot: ({ tool }) => { tool.id = "another-call"; } },
-    { onSnapshot: ({ tool }) => { tool.name = "Write"; } },
-    { onSnapshot: ({ tool }) => { tool.args = { command: "different" }; } },
-    { onSnapshot: ({ state }) => { state.pendingPermissions.push(state.pendingPermissions[0]); } },
-    { onSnapshot: ({ message, tool }) => { message.content.push({ type: "tool-call", tool: { ...tool, id: "second" } }); } },
-  ];
-  for (const options of failures) {
-    const { result, posts, owner } = await runSplitApproval(t, options);
-    assert.equal(result, false);
-    assert.equal(posts.length, 0);
-    assert.ok(!owner.calls.some(frame => frame.method === "permission/respond"));
-    assert.equal(owner.calls.filter(frame => frame.method === "conversation/detach").length, options.version ? 1 : 2);
-  }
-});
-
-function replacementApproval(toolName) {
-  const { state } = approvalFixture(toolName);
-  state.pendingPermissions[0].requestId = "22222222-0000-4000-a000-333333333333";
-  return updateFrame(state);
-}
-
-test("a changed tool or replaced approval cannot consume a decision or trigger a second card", async t => {
-  const { state } = approvalFixture();
-  const edit = { method: "conversation/messages", messages: [{ id: state.streamingMessageId }] };
-  for (const options of [
-    { onSnapshot: ({ tool }, n) => { if (n === 2) tool.args.command = "changed"; } },
-    { checkUpdate: updateFrame(state, edit) },
-    { checkUpdate: updateFrame(undefined, edit) },
-    { checkUpdate: replacementApproval() },
-  ]) {
-    const { result, posts, owner } = await runSplitApproval(t, options);
-    assert.equal(result, false);
-    assert.deepEqual(posts.filter(p => !p.interaction_check).map(p => p.interaction_result), [undefined, "unknown"]);
-    assert.ok(!owner.calls.some(frame => frame.method === "permission/respond"));
-  }
-});
-
-test("a foreign message-only update leaves the verified split approval intact", async t => {
-  const { result } = await runSplitApproval(t, {
-    checkUpdate: updateFrame(undefined, { method: "conversation/messages", subscription: "foreign", messages: [{}] }),
-  });
-  assert.equal(result, true);
-});
-
-test("a mid-append transcript before the first offer can recover with a fresh split approval snapshot", async t => {
-  let reads = 0;
-  const { result, posts, owner } = await runSplitApproval(t, {
-    readInteraction: () => ++reads === 2 ? undefined : { ...interactionFor("Bash"), toolInput: { command: "npm test" } },
-  });
-  assert.equal(result, true);
-  assert.equal(posts.length, 3);
-  assert.equal(owner.calls.filter(frame => frame.method === "conversation/attach").length, 4);
-  assert.equal(owner.calls.filter(frame => frame.method === "permission/respond").length, 1);
-});
-
-test("a split approval retries only a concurrent append, at most once before offering", async t => {
-  for (const [latest, snapshots] of [[undefined, 2], [null, 1], [interactionFor("Bash"), 1]]) {
-    let reads = 0;
-    const { posts, owner } = await runSplitApproval(t, {
-      readInteraction: () => ++reads === 1 ? { ...interactionFor("Bash"), toolInput: { command: "npm test" } } : latest,
-    });
-    assert.equal(posts.length, 0);
-    assert.equal(owner.calls.filter(frame => frame.method === "conversation/attach").length, 1 + snapshots);
-  }
-});
-
-test("the original or a replacement approval UUID prevents a premature tool receipt", async t => {
-  const running = updateFrame({ currentRequestId: turn, activityState: "running", hasInflight: false });
-  for (const replyUpdates of [[], [replacementApproval()], [replacementApproval(), running]]) {
-    let polls = 0;
-    const { result, posts, owner } = await runSplitApproval(t, { replyUpdates, readRecords: () => ++polls === 1 ? [] : [{
-      sessionId: sid, type: "function_call_result", callId: "pending-call",
-      providerData: { conversationRequestId: turn }, status: "incomplete",
-    }] });
-    assert.equal(polls, 2);
-    assert.equal(result, false);
-    assert.equal(posts.at(-1).interaction_result, "unknown");
-    assert.equal(owner.calls.filter(frame => frame.method === "permission/respond").length, 1);
-  }
-  const { result } = await runSplitApproval(t, { replyUpdates: [running], readRecords: () => [] });
-  assert.equal(result, true, "a long-running tool can still start without an immediate transcript result");
-});
-
-test("split plan feedback stays with the rejected approval even if its replacement settles immediately", async t => {
-  const reply = { ...allowReply, text: JSON.stringify({ confirmation_token: "c".repeat(64),
-    decision: { behavior: "deny", message: "Refine the plan" } }) };
-  for (const replaced of [false, true]) {
-    const { result, owner, posts } = await runSplitApproval(t, { toolName: "ExitPlanMode", reply,
-      replyUpdates: replaced ? [replacementApproval("ExitPlanMode"), updateFrame(settledState)] : [updateFrame(settledState)],
+for (const toolName of ["Bash", "ExitPlanMode"]) {
+  test(`5.2 leaves an unrelated ${toolName} approval UUID in the IDE and still answers the next question`, async t => {
+    const { bridgeNativeInteraction } = require("../hooks/codebuddy-native-interactions");
+    const state = { ...pendingStateFor(toolName), activityState: "waiting_user_input", hasInflight: true,
+      streamingMessageId: "acp-asst-" + turn };
+    Object.assign(state.pendingPermissions[0], { requestId: "abcdecaf-1234-4821-b900-111111111111", title: toolName });
+    const question = pendingStateFor("AskUserQuestion");
+    const owner = await socketOwner(t, { snapshot: state });
+    const posts = [];
+    let next = false;
+    const result = await bridgeNativeInteraction({ session_id: sid, generation_id: turn,
+      client: "CodeBuddyIDE", version: "5.2.0", hook_event_name: "UserPromptSubmit" }, {}, {
+      endpoint: {}, port: 4444, connectFn: owner.connectFn, waitMs: 250, pollMs: 5,
+      readInteraction: () => next ? interactionFor("AskUserQuestion") : { ...interactionFor(toolName), toolUseId: "other-call" },
+      trace(event) {
+        if (event.stage === "state" && event.tool === toolName) {
+          next = true;
+          owner.send([updateFrame(question)]);
+        }
+      },
       readRecords: () => [{ sessionId: sid, type: "function_call_result", callId: "pending-call",
-        providerData: { conversationRequestId: turn }, status: "incomplete" }],
+        providerData: { conversationRequestId: turn }, status: "completed", output: { type: "text", text: " · Which? → A" } }],
+      requestFn: async (_origin, _route, { body }) => {
+        posts.push(body);
+        return body.interaction_check ? authorizedReply : { ...allowReply, text: JSON.stringify({
+          confirmation_token: "c".repeat(64), decision: { behavior: "allow", answers: { "Which?": "A" } } }) };
+      },
     });
-    assert.deepEqual(owner.calls.filter(f => f.method === "permission/respond").map(f => f.params),
-      [{ conversationId: sid, requestId: approvalId, optionId: "reject" }]);
-    assert.equal(result, !replaced);
-    assert.equal(posts.at(-1).interaction_result, replaced ? "unknown" : "accepted");
-    assert.deepEqual(owner.calls.filter(f => f.method === "prompt/submit").map(f => f.params.prompt),
-      replaced ? [] : ["Refine the plan"]);
-  }
-});
+    assert.equal(result, true);
+    assert.deepEqual(posts.map(body => body.tool_name), Array(3).fill("AskUserQuestion"));
+    assert.equal(posts.at(-1).interaction_result, "accepted");
+    assert.deepEqual(owner.calls.map(f => f.method), ["bridge/initialize", "conversation/list", "conversation/attach",
+      "question/respond", "conversation/detach"]);
+    assert.deepEqual(owner.calls.find(f => f.method === "question/respond").params,
+      { conversationId: sid, requestId: "pending-call", answers: { q0: ["A"] } });
+  });
+}
 
 test("an attached IDE worker leaves once Clawd stops wanting native cards", async t => {
   const owner = await socketOwner(t, { snapshot: pendingStateFor("AskUserQuestion") });

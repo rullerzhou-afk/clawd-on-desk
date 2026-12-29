@@ -26,8 +26,7 @@ This document holds the CodeBuddy integration constraints that were previously e
 - Windows 5.1.0 的 `agent-harness.exe` 上面多一层启动器：主程序 → 同一个 exe 跑 `agent-harness.js` → `agent-harness.exe`；macOS 和旧版 Windows 是主程序直接带 harness。`findIdeEndpoints` 遇到上一层是同一个 exe 时只再跨一步，聊天 worker 挂在主程序下面，不在启动器下面。
 - Linux 本机 IDE 的共享 harness 和聊天进程是同一主进程的直接子进程。直接查找失败后，用 `/proc/<pid>/exe` 确认主程序路径，核对同目录 `resources/app/product.json` 中的 CodeBuddy 标识和 `applicationName`。只接受可执行文件相同、父进程是该主程序的聊天端点，再按精确会话 ID 选择；不能用进程短名、工作目录或标题代替。
 - 授权返回后必须重新核对原生选项和 transcript（含计划正文，超过 64 KiB 不显示的也要比）再提交。普通工具批准以「该 requestId 离开仍在运行的同一回合」为送达，不能等工具跑完；自动放行后送达不明要补一张只读卡，并清掉 automationEligibility，否则会被再次自动放行吞掉。已提交待回执的卡不占全局快捷键。
-- 部分 5.2 IDE 的工具审批用独立 UUID，问题仍用工具调用 ID。仅在原订阅的本回合有唯一待批项，且同一会话的实时快照中当前助手消息只有一个待处理工具、调用 ID/名称/参数与 transcript 一致时，才关联这两个 ID。出卡前和提交授权前各做一次短订阅核对，不缓存消息正文。IDE 审批回复和待批消失检查用审批 ID，Clawd 卡片与工具执行结果用调用 ID。多候选、请求变化或证据不足时交回 IDE。
-- 独立 UUID 审批核对期间，同订阅的纯消息更新也会使快照失效，但不覆盖已有状态。首次出卡前复读 transcript 遇并发追加（`undefined`）可重取一次快照，已决定的请求不重发。订阅中出现替代审批后，即使它在下一次轮询前消失，原审批也不能只凭状态变化确认送达，需核对原调用的执行结果。
+- IDE 工具和计划审批只在原生 requestId 等于 transcript 工具调用 ID 时接入。部分 5.2 构建使用独立审批 UUID。宿主提供可验证的调用或会话归属前，这些审批及其计划反馈、会话信任都交回 IDE，不能按工具名、唯一待批项或快照推断。问题仍按工具调用 ID 接入。
 
 ## Native testing
 
