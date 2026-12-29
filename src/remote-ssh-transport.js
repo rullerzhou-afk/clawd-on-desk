@@ -172,10 +172,11 @@ function redactTransportDiagnostic(value, profile) {
 // Log lines can quote remote output or a thrown error, which may carry a
 // routing nonce (32 hex) or an install id (64 hex) in a URL, JSON, flag or
 // path. Mask every long hex run rather than those two lengths: callers cut
-// text before it gets here, which can leave most of an id behind.
+// text before it gets here, which can leave most of an id behind. Generated
+// profile ids are 16 hex and stay readable, so a line still names its host.
 function formatRemoteSshLog(args) {
   return args
-    .map((arg) => redactTransportDiagnostic(arg).replace(/[a-f0-9]{16,}/gi, "[id]"))
+    .map((arg) => redactTransportDiagnostic(arg).replace(/[a-f0-9]{17,}/gi, "[id]"))
     .join(" ");
 }
 
