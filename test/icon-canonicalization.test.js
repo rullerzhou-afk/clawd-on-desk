@@ -23,6 +23,7 @@ const LOCALIZED_READMES = [
   "README.ja-JP.md",
   "README.es.md",
   "README.pt-BR.md",
+  "README.ar.md",
 ];
 
 test("ordinary tray and README callers use the canonical application icon", () => {

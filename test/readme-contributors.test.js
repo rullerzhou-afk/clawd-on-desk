@@ -15,6 +15,7 @@ const ALL_READMES = [
   "README.ja-JP.md",
   "README.es.md",
   "README.pt-BR.md",
+  "README.ar.md",
 ];
 
 test("all other README variants expose Spanish navigation without a Spanish self-link", () => {
@@ -33,6 +34,15 @@ test("all other README variants expose Brazilian Portuguese navigation without a
   }
   const portuguese = fs.readFileSync(path.join(ROOT, "README.pt-BR.md"), "utf8");
   assert.doesNotMatch(portuguese, /href="README\.pt-BR\.md"/, "README.pt-BR.md should not link to itself");
+});
+
+test("all other README variants expose Arabic navigation without an Arabic self-link", () => {
+  for (const file of ALL_READMES.filter((name) => name !== "README.ar.md")) {
+    const source = fs.readFileSync(path.join(ROOT, file), "utf8");
+    assert.match(source, /href="README\.ar\.md"/, `${file} should link to README.ar.md`);
+  }
+  const arabic = fs.readFileSync(path.join(ROOT, "README.ar.md"), "utf8");
+  assert.doesNotMatch(arabic, /href="README\.ar\.md"/, "README.ar.md should not link to itself");
 });
 
 const VERIFIED_GITHUB_CONTRIBUTORS = [
