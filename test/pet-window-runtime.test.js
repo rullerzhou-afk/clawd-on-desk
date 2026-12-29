@@ -285,6 +285,24 @@ describe("display reconnect placement (#118)", () => {
     assert.equal(h.calls.filter(([name]) => name === "flushRuntimeStateToPrefs").length, 1);
   });
 
+  it("restores when macOS drops two displays at once and reports the pet-less one first", () => {
+    let online = [a, b, c];
+    const nearest = (x, y) => findNearestWorkArea(online, a.workArea, x, y);
+    const h = setup({
+      getAllDisplays: () => online,
+      getNearestWorkArea: nearest,
+      getDisplayNearestPoint: ({ x, y }) => online.find((d) => d.workArea === nearest(x, y)),
+    });
+    online = [a]; // both are already gone when the first event is delivered
+    h.runtime.handleDisplayRemoved(b);
+    h.runtime.handleDisplayRemoved(c);
+    online = [a, c];
+    h.runtime.handleDisplayAdded(c);
+    online = [a, b, c];
+    h.runtime.handleDisplayAdded(b);
+    assert.deepEqual(h.runtime.getPetWindowBounds(), start);
+  });
+  
   it("does not remember a removal that left the pet in place", () => {
     const h = setup();
     h.unplug(b);
