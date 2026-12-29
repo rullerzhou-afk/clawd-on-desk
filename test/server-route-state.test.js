@@ -20,6 +20,7 @@ const {
   handleStatePost,
 } = require("../src/server-route-state");
 const { classifyPermissionInteraction } = require("../src/permission-automation-policy");
+const { buildToolInputFingerprint } = require("../src/server-permission-utils");
 const { buildStateBody } = require("../hooks/clawd-hook");
 const { createMemoryRecapSink } = require("../src/recap-sink");
 const { makeSessionKey } = require("../src/session-key");
@@ -700,6 +701,100 @@ describe("server-route-state POST", () => {
     assert.equal(res.statusCode, 204);
     assert.equal(res.calls.updateSession.length, 0);
     assert.equal(res.calls.resolved.length, 0);
+  });
+
+  it("does not settle matching batch IDs on disabled, metadata-only or malformed requests", async () => {
+    const plan = { ...makePlanPermission("sid"), toolUseId: "plan" };
+    const batch = { agent_id: "claude-code", session_id: "sid", event: "PostToolBatch",
+      state: "thinking", prompt_id: "turn", tool_use_ids: ["plan"] };
+    for (const [enabled, extra] of [[false, {}], [true, { metadata_only: true }], [true, { prompt_id: null }]]) {
+      const res = await callStatePost(JSON.stringify({ ...batch, ...extra }), {
+        ctx: { pendingPermissions: [plan], isAgentEnabled: () => enabled },
+      });
+      assert.deepStrictEqual(res.calls.resolved, []);
+      assert.deepStrictEqual(res.calls.updateSession, []);
+    }
+  });
+
+  it("settles a Claude question before pending permissions can veto batch thinking", async t => {
+    const rawId = "batch-question";
+    const toolName = "AskUserQuestion";
+    const input = { questions: [{ question: "Pick one" }] };
+    const question = {
+      ...makePlanPermission(rawId), toolName, toolInputFingerprint: buildToolInputFingerprint(input),
+      interaction: classifyPermissionInteraction({ agentId: "claude-code", toolName }),
+    };
+    const pendingPermissions = [];
+    const api = makeClaudePhaseStateRuntime({ pendingPermissions });
+    t.after(() => api.cleanup());
+    const resolved = [];
+    const ctx = {
+      sessions: api.sessions, pendingPermissions,
+      observeClaudeToolPhase: api.observeClaudeToolPhase, updateSession: api.updateSession,
+      resolvePermissionEntry(perm, behavior) {
+        resolved.push([perm, behavior]);
+        pendingPermissions.splice(pendingPermissions.indexOf(perm), 1);
+      },
+    };
+    const post = (event, fields) => callStatePost(JSON.stringify(buildStateBody(event,
+      { session_id: rawId, prompt_id: "turn", ...fields }, () => ({}))), { ctx });
+    await post("UserPromptSubmit");
+    pendingPermissions.push(question);
+    await post("PreToolUse", { tool_name: toolName, tool_input: input, tool_use_id: "ask" });
+    assert.strictEqual(question.toolUseId, "ask");
+    assert.deepStrictEqual(resolved, []);
+    assert.notStrictEqual(api.sessions.get(question.sessionId).state, "thinking");
+    const res = await post("PostToolBatch", { tool_calls: [{ tool_use_id: "ask" }] });
+    assert.strictEqual(res.statusCode, 200);
+    assert.deepStrictEqual(resolved, [[question, "no-decision"]]);
+    assert.strictEqual(api.sessions.get(question.sessionId).state, "thinking");
+  });
+
+  it("settles every matching main decision but keeps batch thinking blocked by other approvals", async () => {
+    const plan = { ...makePlanPermission("sid"), toolUseId: "plan" };
+    const second = { ...plan, toolUseId: "second" };
+    const child = { ...plan, subagentId: "child", toolUseId: "child-plan" };
+    const read = { ...plan, toolName: "Read", toolUseId: "read",
+      interaction: classifyPermissionInteraction({ agentId: "claude-code", toolName: "Read" }) };
+    const pendingPermissions = [plan, second, child, read];
+    const resolved = [];
+    const res = await callStatePost(JSON.stringify({
+      agent_id: "claude-code", session_id: "sid", event: "PostToolBatch", state: "thinking",
+      prompt_id: "turn", tool_use_ids: ["plan", "second", "child-plan", "read"],
+    }), { ctx: {
+      pendingPermissions,
+      resolvePermissionEntry(perm, behavior) {
+        resolved.push([perm, behavior]);
+        pendingPermissions.splice(pendingPermissions.indexOf(perm), 1);
+      },
+    } });
+    assert.deepStrictEqual(resolved, [[plan, "no-decision"], [second, "no-decision"]]);
+    assert.deepStrictEqual(pendingPermissions, [child, read]);
+    assert.strictEqual(res.statusCode, 204);
+    assert.deepStrictEqual(res.calls.updateSession, []);
+  });
+
+  it("does not bind or settle a plan without one matching PreToolUse from the same source", async () => {
+    const plan = { ...makePlanPermission("sid"), toolInputFingerprint: "input" };
+    const pre = { agent_id: "claude-code", session_id: "sid", state: "working", event: "PreToolUse",
+      tool_name: "ExitPlanMode", tool_use_id: "plan", tool_input_fingerprint: "input" };
+    for (const pendingPermissions of [
+      [{ ...plan, toolInputFingerprint: "different" }],
+      [{ ...plan }, { ...plan }],
+      [{ ...plan, subagentId: "child" }],
+    ]) {
+      const ctx = { pendingPermissions };
+      const before = await callStatePost(JSON.stringify(pre), { ctx });
+      assert.strictEqual(before.statusCode, 200);
+      assert.deepStrictEqual(before.calls.resolved, []);
+      assert.ok(pendingPermissions.every(perm => !perm.toolUseId));
+      const batch = await callStatePost(JSON.stringify({
+        agent_id: "claude-code", session_id: "sid", event: "PostToolBatch", state: "thinking",
+        prompt_id: "turn", tool_use_ids: ["plan"],
+      }), { ctx });
+      assert.strictEqual(batch.statusCode, 204);
+      assert.deepStrictEqual(batch.calls.resolved, []);
+    }
   });
 
   it("preserves a newer Claude phase and permission when a retired Stop arrives", async () => {

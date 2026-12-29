@@ -39,6 +39,7 @@ const {
 } = require("./claude-turn-ask");
 const {
   normalizeHookToolUseId,
+  bindClaudeDecisionToolUseId,
   findPendingPermissionForStateEvent,
 } = require("./server-permission-utils");
 const {
@@ -531,9 +532,7 @@ function handleStatePost(req, res, options) {
       const claudePromptId = agentId === "claude-code" ? normalizeClaudePhaseId(data.prompt_id) : null;
       const batchToolUseIds = event === "PostToolBatch" ? normalizeClaudeBatchToolUseIds(data.tool_use_ids) : null;
       if (event === "PostToolBatch" && (agentId !== "claude-code" || !claudePromptId
-        || !batchToolUseIds || subagentId || svg || state !== "thinking"
-        || (ctx.pendingPermissions || []).some((perm) => perm && perm.res
-          && perm.sessionId === session_id && perm.agentId === "claude-code"))) {
+        || !batchToolUseIds || subagentId || svg || state !== "thinking")) {
         res.writeHead(204, { [CLAWD_SERVER_HEADER]: CLAWD_SERVER_ID });
         res.end();
         return;
@@ -1147,8 +1146,34 @@ function handleStatePost(req, res, options) {
         if (event === "UserPromptSubmit" && typeof ctx.debugLog === "function") {
           ctx.debugLog(`wt-hwnd sid=${sid} event=${event} source=${wtHwndSource}`);
         }
+        const pendingForSessionAgent = () => (ctx.pendingPermissions || []).filter((perm) => (
+          perm
+          && perm.res
+          && perm.sessionId === sid
+          && perm.agentId === agentId
+          && !perm.isCodebuddyNative
+        ));
+        const pendingForSource = () => pendingForSessionAgent().filter(
+          (perm) => (perm.subagentId || null) === subagentId
+        );
+        // A finished batch proves its tools are over, not how the user answered,
+        // so close those bubbles without a decision. Do it before the phase check
+        // below, which ignores a batch while any approval is still pending.
+        if (event === "PostToolBatch" && hasExplicitPermissionLifecycleSession) {
+          for (const perm of pendingForSource()) {
+            if (!batchToolUseIds.includes(perm.toolUseId) || !isDecisionInteraction(perm.interaction)) continue;
+            ctx.resolvePermissionEntry(
+              perm, "no-decision", "User answered in terminal", NATIVE_TERMINAL_ANSWER_OPTIONS
+            );
+          }
+        }
+        if (event === "PostToolBatch" && pendingForSessionAgent().length) {
+          res.writeHead(204, { [CLAWD_SERVER_HEADER]: CLAWD_SERVER_ID });
+          res.end();
+          return;
+        }
         // Consume phase evidence only after enablement, metadata-only and
-        // state validation gates, and before any permission-side effects.
+        // state validation gates.
         const claudeToolPhaseDecision = agentId === "claude-code"
           && typeof ctx.observeClaudeToolPhase === "function"
           ? ctx.observeClaudeToolPhase(sid, event, { agentId, toolUseId,
@@ -1160,27 +1185,24 @@ function handleStatePost(req, res, options) {
           return;
         }
         const isRetiredClaudePhase = !!(claudeToolPhaseDecision && claudeToolPhaseDecision.retired);
+        if (hasExplicitPermissionLifecycleSession && !isRetiredClaudePhase
+          && agentId === "claude-code" && event === "PreToolUse") {
+          bindClaudeDecisionToolUseId(ctx.pendingPermissions, {
+            sessionId: sid, subagentId, toolName, toolUseId, toolInputFingerprint,
+          });
+        }
         const stateEventInteraction = classifyPermissionInteraction({
           agentId,
           toolName,
         });
-        const pendingForSessionAgent = () => ctx.pendingPermissions.filter((perm) => (
-          perm
-          && perm.res
-          && perm.sessionId === sid
-          && perm.agentId === agentId
-          && !perm.isCodebuddyNative
-        ));
-        const pendingForSource = () => pendingForSessionAgent().filter(
-          (perm) => (perm.subagentId || null) === subagentId
-        );
         // Native-fallback adapters (codex, qwen-code, zcode, deepseek-harness) answer
         // their hook with "{}"/no-decision when Clawd has no real user
         // decision, and the agent falls back to its own permission UI. For
         // them, a /state lifecycle sweep must NEVER fabricate a deny — the
         // user merely answered in the agent's native terminal. CC/CodeBuddy
         // keep the explicit deny: their hook transport treats the missing
-        // answer as a denial of that tool call.
+        // answer as a denial of that tool call. The PostToolBatch cleanup above
+        // is the exception: by then the tool call is already over.
         const stateSweepBehaviorFor = (perm) => (
           perm.isCodex || perm.isQwenCode || perm.isZcode || perm.isDsh || perm.isCodebuddyNative
             ? "no-decision" : "deny"
@@ -1283,7 +1305,8 @@ function handleStatePost(req, res, options) {
         // Decision lifecycle for events outside the PostToolUse/Stop block:
         // UserPromptSubmit can carry plan feedback. Claude's asynchronous
         // PreToolUse may belong to an earlier tool, so it cannot prove the
-        // plan was answered. SessionEnd is authoritative and clears all pending
+        // plan was answered; the PostToolBatch cleanup above handles that by
+        // tool ID. SessionEnd is authoritative and clears all pending
         // approvals, including ordinary tools, without inventing a decision.
         if (hasExplicitPermissionLifecycleSession && event === "SessionEnd") {
           // A main-thread SessionEnd is authoritative for the whole agent

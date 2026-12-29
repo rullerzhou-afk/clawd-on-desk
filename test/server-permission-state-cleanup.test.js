@@ -8,6 +8,7 @@ const initServer = require("../src/server");
 
 const {
   buildToolInputFingerprint,
+  bindClaudeDecisionToolUseId,
   findPendingPermissionForStateEvent,
 } = require("../src/server-permission-utils");
 const { classifyPermissionInteraction } = require("../src/permission-automation-policy");
@@ -235,6 +236,26 @@ describe("findPendingPermissionForStateEvent", () => {
       toolInputFingerprint: fingerprint,
     });
     assert.strictEqual(match, null);
+  });
+});
+
+describe("bindClaudeDecisionToolUseId", () => {
+  const source = { sessionId: "sid", subagentId: null, toolInputFingerprint: "same" };
+
+  it("does not bind ordinary tool approvals even with a matching fingerprint", () => {
+    const tool = { ...source, toolName: "Bash" };
+    const { ctx } = makeCtx({ pendingPermissions: [{ ...tool, res: {} }] });
+    bindClaudeDecisionToolUseId(ctx.pendingPermissions, { ...tool, toolUseId: "bash" });
+    assert.strictEqual(ctx.pendingPermissions[0].toolUseId, undefined);
+  });
+
+  it("does not assign the same ID twice when PreToolUse repeats", () => {
+    const plan = { ...source, toolName: "ExitPlanMode" };
+    const { ctx } = makeCtx({ pendingPermissions: [
+      { ...plan, toolUseId: "first", res: {} }, { ...plan, res: {} },
+    ] });
+    bindClaudeDecisionToolUseId(ctx.pendingPermissions, { ...plan, toolUseId: "first" });
+    assert.deepStrictEqual(ctx.pendingPermissions.map(perm => perm.toolUseId), ["first", undefined]);
   });
 });
 
@@ -494,6 +515,22 @@ describe("/state permission cleanup", () => {
     assert.deepStrictEqual(resolved.map((entry) => entry.behavior), ["no-decision"]);
   });
 
+  it("keeps the ZCode question sweep on unrelated PostToolUse as no-decision", async () => {
+    const { handler, resolved } = startServer({
+      pendingPermissions: [{
+        agentId: "zcode", sessionId: localSessionKey("zcode:sid"), isZcode: true,
+        toolName: "AskUserQuestion", toolUseId: "ask", isElicitation: true, res: {},
+      }],
+    });
+    const res = await callHandler(handler, makeReq("POST", "/state", JSON.stringify({
+      agent_id: "zcode", session_id: "zcode:sid", state: "working",
+      event: "PostToolUse", tool_name: "Bash", tool_use_id: "other",
+    })));
+
+    assert.strictEqual(res.statusCode, 200);
+    assert.deepStrictEqual(resolved.map(({ behavior }) => behavior), ["no-decision"]);
+  });
+
   it("keeps concurrent pending requests untouched when Stop is ambiguous", async () => {
     const pendingPermissions = [
       { id: "a", sessionId: localSessionKey("sid"), toolName: "Bash", res: {} },
@@ -623,6 +660,19 @@ describe("/state permission cleanup", () => {
       }
     });
   }
+
+  it("keeps an ID-less Claude plan pending when a different tool fails", async () => {
+    const { handler, resolved } = startServer({
+      pendingPermissions: [{ sessionId: localSessionKey("sid"), toolName: "ExitPlanMode", res: {} }],
+    });
+    const res = await callHandler(handler, makeReq("POST", "/state", JSON.stringify({
+      agent_id: "claude-code", session_id: "sid", state: "error",
+      event: "PostToolUseFailure", tool_name: "Bash", tool_use_id: "earlier",
+    })));
+
+    assert.strictEqual(res.statusCode, 200);
+    assert.deepStrictEqual(resolved, []);
+  });
 
   it("keeps an ID-less Claude question pending until its terminal answer changes the input", async () => {
     const questions = [{ question: "Pick one" }];

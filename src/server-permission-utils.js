@@ -2,6 +2,7 @@
 
 const crypto = require("crypto");
 const { formatDetail } = require("./bubble-format");
+const { isDecisionInteraction } = require("./permission-automation-policy");
 
 // Truncate large string values in objects (recursive) — bubble only needs a preview
 const PREVIEW_MAX = 500;
@@ -399,6 +400,21 @@ function findPendingPermissionForStateEvent(pendingPermissions, options) {
   return allowSingletonFallback && sessionPending.length === 1 ? sessionPending[0] : null;
 }
 
+// Claude's PermissionRequest has no tool ID. The same tool's PreToolUse arrives
+// just after it with the ID and identical input, which lets later events match exactly.
+function bindClaudeDecisionToolUseId(pendingPermissions, {
+  sessionId, subagentId, toolName, toolUseId, toolInputFingerprint,
+}) {
+  if (!pendingPermissions?.length || !toolUseId || !toolName || !toolInputFingerprint) return;
+  // Matching by ID first keeps a repeated PreToolUse from claiming a second request.
+  const perm = findPendingPermissionForStateEvent(pendingPermissions, {
+    agentId: "claude-code", sessionId, subagentId, toolName, toolUseId, toolInputFingerprint,
+  });
+  if (perm && !perm.toolUseId && isDecisionInteraction(perm.interaction)) {
+    perm.toolUseId = toolUseId;
+  }
+}
+
 module.exports = {
   PREVIEW_MAX,
   DETAIL_TEXT_MAX_BYTES,
@@ -426,4 +442,5 @@ module.exports = {
   buildToolInputFingerprint,
   normalizeCodexPermissionToolInput,
   findPendingPermissionForStateEvent,
+  bindClaudeDecisionToolUseId,
 };
