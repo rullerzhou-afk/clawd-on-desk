@@ -1277,7 +1277,7 @@ test("PR #1434 follow-up: a reloaded page is reported as shown again and starts 
     "the new page has not reported the body, so the window keeps letting clicks through");
 });
 
-test("the sandboxed companion page freezes idle images and loads trusted animated SVG documents", { timeout: 30000 }, t => {
+test("the sandboxed companion page freezes idle images and shows trusted animated SVG documents without a backdrop", { timeout: 30000 }, t => {
   let executable;
   try { executable = require("electron"); } catch {}
   if (typeof executable !== "string" || !fs.existsSync(executable)) return t.skip("Electron is not installed");

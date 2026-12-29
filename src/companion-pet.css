@@ -6,7 +6,6 @@ html, body {
   user-select: none;
   touch-action: none;
   cursor: grab;
-  color-scheme: light dark;
   background: transparent;
 }
 
