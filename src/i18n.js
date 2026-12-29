@@ -2082,7 +2082,7 @@ const i18n = {
     tutorialShortcutRecordingHelp: "새 단축키를 누르세요. Esc로 취소합니다.",
     tutorialShortcutChecking: "확인 중…",
     tutorialShortcutClickPet: "펫 클릭",
-    tutorialShortcutsHint: "마우스로 버블을 클릭해도 됩니다. 단축키는 키보드 흐름을 유지하고 싶을 때 쓰세요.",
+    tutorialShortcutsHint: "마우스로 말풍선을 클릭해도 됩니다. 단축키는 키보드에서 손을 떼고 싶지 않을 때 쓰세요.",
     tutorialFeaturesTitle: "나중에 써볼 만한 기능",
     tutorialFeaturesSub: "설정에 꼭 필요한 것은 아닙니다. Clawd가 실행된 뒤 천천히 살펴보세요.",
     tutorialFeatureDrag: "프로젝트 폴더 놓기",
