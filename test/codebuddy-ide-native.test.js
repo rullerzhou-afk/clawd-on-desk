@@ -544,9 +544,8 @@ test("several IDE workers sharing an app select the endpoint containing the exac
   assert.ok(calls.filter(call => call.method === "close").length === 2);
 });
 
-test("a shared-harness endpoint must belong to the verified CodeBuddy app ancestry", () => {
-  // This fixture deliberately models macOS. Load its path implementation in
-  // that platform's namespace even when the test runner is Windows.
+function posixRegistry(product) {
+  // Exercise POSIX endpoint paths even when the test runner is Windows.
   const module = { exports: {} };
   const hookFile = path.join(__dirname, "../hooks/codebuddy-ide-native.js");
   const hookRequire = require("node:module").createRequire(hookFile);
@@ -557,7 +556,7 @@ test("a shared-harness endpoint must belong to the verified CodeBuddy app ancest
   const findPosixIdeEndpoints = module.exports.findIdeEndpoints;
   const regular = { isFile: () => true, isSymbolicLink: () => false, size: 200, mode: 0o600,
     uid: process.getuid?.(), ino: 1, dev: 1 };
-  let currentPid, product;
+  let currentPid;
   const fsApi = {
     readdirSync: () => ["11.json", "22.json", "33.json"],
     lstatSync(file) {
@@ -574,6 +573,10 @@ test("a shared-harness endpoint must belong to the verified CodeBuddy app ancest
       return JSON.stringify({ pid: currentPid, socket: "/tmp/cb-cli-abcdef/b.sock", token: "a".repeat(36) });
     },
   };
+  return { findPosixIdeEndpoints, fsApi };
+}
+
+test("a shared-harness endpoint must belong to the verified CodeBuddy app ancestry", () => {
   for (const [bundle, info, expected] of [
     ["CodeBuddy CN.app", { nameShort: "CodeBuddy CN" }, [11, 22]],
     // 5.1.0 renamed the bundle and kept the product identity.
@@ -582,23 +585,118 @@ test("a shared-harness endpoint must belong to the verified CodeBuddy app ancest
     ["WorkBuddy.app", { nameShort: "WorkBuddy", applicationName: "workbuddy", urlProtocol: "workbuddy" }, []],
     ["CodeBuddy.app", { nameShort: "Other", applicationName: "other" }, []],
   ]) {
-    product = info;
+    const { findPosixIdeEndpoints, fsApi } = posixRegistry(info);
     const found = findPosixIdeEndpoints({ pid_chain: [10, 5], agent_pid: 10 }, { platform: "darwin", fsApi,
       alive: pid => [5, 11, 22, 33].includes(pid), readImage: () => "/Applications/" + bundle + "/Contents/MacOS/Electron",
       readChain: pid => [pid, pid === 33 ? 99 : 5] });
     assert.deepEqual(Array.from(found, endpoint => endpoint.pid), expected, bundle + " " + info.nameShort);
   }
   // Only Windows has the launcher: a parent running the same app is another app instance here.
-  product = { nameShort: "CodeBuddy", urlProtocol: "codebuddy" };
+  const { findPosixIdeEndpoints, fsApi } = posixRegistry({ nameShort: "CodeBuddy", urlProtocol: "codebuddy" });
   assert.deepEqual(Array.from(findPosixIdeEndpoints({ pid_chain: [10, 5, 99], agent_pid: 10 }, { platform: "darwin", fsApi,
     alive: () => true, readImage: () => "/Applications/WorkBuddy Code.app/Contents/MacOS/Electron",
     readChain: pid => pid === 33 ? [33, 99] : [pid, 5, 99] }), endpoint => endpoint.pid), [11, 22]);
+});
+
+test("Linux shared harness selects only a sibling from the same running IDE", () => {
+  for (const name of ["buddycn", "buddycn-insiders"]) {
+    const image = "/opt/WorkBuddy Code/" + name;
+    const product = { nameShort: "CodeBuddy CN", applicationName: name };
+    const { findPosixIdeEndpoints, fsApi } = posixRegistry(product);
+    const read = fsApi.readFileSync;
+    fsApi.readFileSync = file => {
+      if (typeof file === "string" && file !== "/opt/WorkBuddy Code/resources/app/product.json") throw Error("unexpected file");
+      return read(file);
+    };
+    // 11 has exited, 22 is our chat worker, 33 is the same binary in another instance.
+    fsApi.readlinkSync = file => {
+      if (file === "/proc/11/exe") throw Error("gone");
+      if (!["/proc/5/exe", "/proc/22/exe", "/proc/33/exe"].includes(file)) throw Error("unexpected image");
+      return image;
+    };
+    const lookup = (extra = {}) => Array.from(findPosixIdeEndpoints({ agent_pid: 10, pid_chain: [10, 5] }, {
+      platform: "linux", fsApi, alive: () => true,
+      readChain: pid => pid === 33 ? [33, 99, 5] : [pid, 5], ...extra,
+    }), endpoint => endpoint.pid);
+    assert.deepEqual(lookup(), [22]);
+    assert.deepEqual(lookup({ fsApi: { ...fsApi, readlinkSync: file =>
+      file === "/proc/5/exe" ? image : "/other/" + name } }), []);
+    assert.deepEqual(lookup({ alive: pid => pid !== 5 }), []);
+    product.nameShort = "WorkBuddy";
+    assert.deepEqual(lookup(), []);
+    product.nameShort = "CodeBuddy CN";
+    product.applicationName = "other";
+    assert.deepEqual(lookup(), []);
+  }
 });
 
 const clawdHeaders = { "x-clawd-server": "clawd-on-desk" };
 const allowReply = { status: 200, headers: clawdHeaders,
   text: JSON.stringify({ confirmation_token: "c".repeat(64), decision: { behavior: "allow" } }) };
 const authorizedReply = { status: 200, headers: clawdHeaders, text: JSON.stringify({ authorized: true }) };
+
+test("5.1.1 routes a matching tool ID without a second subscription", async t => {
+  const { bridgeNativeInteraction } = require("../hooks/codebuddy-native-interactions");
+  const state = pendingStateFor("Bash");
+  const tool = interactionFor("Bash");
+  const owner = await socketOwner(t, { snapshot: state });
+  const posts = [];
+  const result = await bridgeNativeInteraction({ session_id: sid, generation_id: turn,
+    client: "CodeBuddyIDE", version: "5.1.1", hook_event_name: "SessionStart" }, {}, {
+    endpoint: {}, port: 4444, connectFn: owner.connectFn, waitMs: 180, pollMs: 5,
+    readInteraction: () => tool,
+    readRecords: () => [{ sessionId: sid, type: "function_call_result", callId: tool.toolUseId,
+      providerData: { conversationRequestId: turn }, status: "completed" }],
+    requestFn: async (_origin, _route, { body }) => {
+      posts.push(body);
+      return body.interaction_check ? authorizedReply : allowReply;
+    },
+  });
+  assert.equal(result, true);
+  assert.equal(posts[0].version, "5.1.1");
+  assert.equal(posts.at(-1).interaction_result, "accepted");
+  assert.equal(owner.calls.filter(f => f.method === "conversation/attach").length, 1);
+  assert.deepEqual(owner.calls.filter(f => f.method === "permission/respond").map(f => f.params),
+    [{ conversationId: sid, requestId: tool.toolUseId, optionId: "allow_once" }]);
+});
+
+for (const toolName of ["Bash", "ExitPlanMode"]) {
+  test(`5.2 leaves an unrelated ${toolName} approval UUID in the IDE and still answers the next question`, async t => {
+    const { bridgeNativeInteraction } = require("../hooks/codebuddy-native-interactions");
+    const state = { ...pendingStateFor(toolName), activityState: "waiting_user_input", hasInflight: true,
+      streamingMessageId: "acp-asst-" + turn };
+    Object.assign(state.pendingPermissions[0], { requestId: "abcdecaf-1234-4821-b900-111111111111", title: toolName });
+    const question = pendingStateFor("AskUserQuestion");
+    const owner = await socketOwner(t, { snapshot: state });
+    const posts = [];
+    let next = false;
+    const result = await bridgeNativeInteraction({ session_id: sid, generation_id: turn,
+      client: "CodeBuddyIDE", version: "5.2.0", hook_event_name: "UserPromptSubmit" }, {}, {
+      endpoint: {}, port: 4444, connectFn: owner.connectFn, waitMs: 250, pollMs: 5,
+      readInteraction: () => next ? interactionFor("AskUserQuestion") : { ...interactionFor(toolName), toolUseId: "other-call" },
+      trace(event) {
+        if (event.stage === "state" && event.tool === toolName) {
+          next = true;
+          owner.send([updateFrame(question)]);
+        }
+      },
+      readRecords: () => [{ sessionId: sid, type: "function_call_result", callId: "pending-call",
+        providerData: { conversationRequestId: turn }, status: "completed", output: { type: "text", text: " · Which? → A" } }],
+      requestFn: async (_origin, _route, { body }) => {
+        posts.push(body);
+        return body.interaction_check ? authorizedReply : { ...allowReply, text: JSON.stringify({
+          confirmation_token: "c".repeat(64), decision: { behavior: "allow", answers: { "Which?": "A" } } }) };
+      },
+    });
+    assert.equal(result, true);
+    assert.deepEqual(posts.map(body => body.tool_name), Array(3).fill("AskUserQuestion"));
+    assert.equal(posts.at(-1).interaction_result, "accepted");
+    assert.deepEqual(owner.calls.map(f => f.method), ["bridge/initialize", "conversation/list", "conversation/attach",
+      "question/respond", "conversation/detach"]);
+    assert.deepEqual(owner.calls.find(f => f.method === "question/respond").params,
+      { conversationId: sid, requestId: "pending-call", answers: { q0: ["A"] } });
+  });
+}
 
 test("an attached IDE worker leaves once Clawd stops wanting native cards", async t => {
   const owner = await socketOwner(t, { snapshot: pendingStateFor("AskUserQuestion") });

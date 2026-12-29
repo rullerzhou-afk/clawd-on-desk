@@ -50,7 +50,7 @@ function findIdeEndpoints(metadata, options = {}) {
   const direct = readIdeEndpoint(metadata, options);
   options.trace?.({ stage: "direct", matched: !!direct });
   const endpoints = direct ? [direct] : [];
-  if (direct || !["darwin", "win32"].includes(platform)) return endpoints;
+  if (direct || !["darwin", "win32", "linux"].includes(platform)) return endpoints;
   // New IDEs launch one shared harness from the main app. The native-chat
   // worker, which owns the interaction ledger, is its sibling rather than its
   // parent. Verify the common CodeBuddy main app before consulting the private
@@ -68,7 +68,10 @@ function findIdeEndpoints(metadata, options = {}) {
       { encoding: "utf8", windowsHide: true, timeout: 1500, maxBuffer: 16384 })
       : execFileSync("ps", ["-o", "comm=", "-p", String(pid)],
         { encoding: "utf8", timeout: 500, maxBuffer: 16384 }));
-    const image = readImage(anchor).trim();
+    // Linux ps comm is a short process name, not the installed executable path.
+    const linux = platform === "linux";
+    const linuxImage = pid => fsApi.readlinkSync("/proc/" + pid + "/exe");
+    const image = linux ? linuxImage(anchor) : readImage(anchor).trim();
     options.trace?.({ stage: "anchor", pid: anchor, image });
     // 5.1.0 is named "WorkBuddy Code" on both platforms, but its product.json
     // still says CodeBuddy, and that decides below. WorkBuddy is another product.
@@ -77,12 +80,16 @@ function findIdeEndpoints(metadata, options = {}) {
       if (!/^[A-Za-z]:\\/.test(image) || path.win32.normalize(image) !== image
         || !/^(codebuddy[^\\]*|workbuddy code)\.exe$/i.test(path.win32.basename(image))) return endpoints;
       productFile = path.win32.join(path.win32.dirname(image), "resources", "app", "product.json");
+    } else if (linux) {
+      if (!path.isAbsolute(image) || path.normalize(image) !== image) return endpoints;
+      productFile = path.join(path.dirname(image), "resources/app/product.json");
     } else {
       const match = /^(\/.*\.app)\/Contents\/MacOS\/[^/]+$/.exec(image);
       if (!match || path.normalize(image) !== image) return endpoints;
       productFile = path.join(match[1], "Contents/Resources/app/product.json");
     }
     const product = JSON.parse(fsApi.readFileSync(productFile, "utf8"));
+    if (linux && product.applicationName !== path.basename(image)) return endpoints;
     if (![product.nameShort, product.applicationName, product.urlProtocol]
       .some(value => /codebuddy/i.test(value || ""))) return endpoints;
     // On Windows, 5.1.0 starts agent-harness.exe through a launcher that runs the
@@ -100,12 +107,18 @@ function findIdeEndpoints(metadata, options = {}) {
     for (const filename of candidates) {
       const pid = Number(filename.slice(0, -5));
       if (!alive(pid)) continue;
+      // Both Linux channels run the chat worker as a direct child of the
+      // same executable. A stale registry entry must not hide later workers.
+      if (linux) {
+        try { if (linuxImage(pid) !== image) continue; } catch { continue; }
+      }
       const endpoint = readIdeEndpoint({ pid_chain: [pid] }, options);
       if (!endpoint) continue;
       const candidateChain = options.readChain ? options.readChain(pid)
-        : createPidResolver({ startPid: pid, maxDepth: 12, platformConfig: getPlatformConfig() })().pidChain;
+        : createPidResolver({ startPid: pid, maxDepth: linux ? 2 : 12, platformConfig: getPlatformConfig() })().pidChain;
       options.trace?.({ stage: "candidate", pid, chain: candidateChain });
-      if (Array.isArray(candidateChain) && candidateChain.includes(mainApp)) endpoints.push(endpoint);
+      if (!Array.isArray(candidateChain)) continue;
+      if (linux ? candidateChain[1] === mainApp : candidateChain.includes(mainApp)) endpoints.push(endpoint);
       if (endpoints.length >= 16) break;
     }
   } catch {}

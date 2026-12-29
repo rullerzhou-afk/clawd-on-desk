@@ -91,7 +91,7 @@ Clawd can display the chat name from Cursor's standard desktop profile when Node
 
 **CodeBuddy** — uses Claude Code-compatible hooks in `~/.codebuddy/settings.json`. Install it from **Settings → AI Coding Tools** when you want local CodeBuddy tracking; after that Clawd keeps the hooks synced on launch while CodeBuddy remains enabled. The PermissionRequest entry uses the versioned marker `clawd-on-desk.permission.v1`; registration and uninstall leave unrelated HTTP hooks—including a third-party hook named only `clawd`—untouched. When it points at Clawd, the entry also sends an `X-Clawd-Agent-Id: codebuddy` header so approvals follow the CodeBuddy switches instead of Claude Code's. Bare `node hooks/codebuddy-install.js` preserves an existing marker-owned custom permission URL. Use `--permission-url local` to explicitly restore the local Clawd endpoint, or `--permission-url https://example/permission` to explicitly set a custom HTTP(S) endpoint.
 
-On reviewed local hook runtimes, CodeBuddy native questions support single choice, multiple
+On supported local versions, CodeBuddy native questions support single choice, multiple
 choices, and Other answers. Plan cards support preview, native approval, and
 feedback; the IDE button preserves the native permission-mode wording. An
 ordinary tool card can enable session trust through the existing second
@@ -99,16 +99,12 @@ confirmation; questions and plans remain manual. Submission stays visible
 until CodeBuddy confirms delivery. Unknown versions, Remote SSH/WSL native
 interactions, and uncertain delivery remain in CodeBuddy. See
 [CodeBuddy native interactions](codebuddy-native-interactions.md) for supported
-runtime versions, platform verification, and lifecycle details.
+hook versions, platform verification, and lifecycle details.
 
-macOS CLI/IDE, Windows CLI/IDE and Linux CLI have real native-interaction
-validation. IDE-only runtime exceptions are 2.185.0 and 2.190.0. CLI-only
-support includes exactly 2.191.3. The Windows UserCN app 5.0.0.45672353 reports hook
-runtime 2.188.1 and passed selected frozen-source regressions. The tested
-official Linux IDE lacks the reviewed bridge, and Linux
-session navigation remains unverified; CLI results do not establish IDE
-support. The [Linux evidence](../investigations/codebuddy-native-linux-evidence.md)
-records the exact tested release and remaining coverage.
+Clawd checks the client and version sent by the hook. The 5.1.0 IDE reports
+its bundled runtime (`2.190.0`). The 5.1.1 and 5.2.0 builds report their own
+IDE versions. On Linux, native cards require a local IDE with a conversation
+bridge. Session navigation is separate and remains unverified on Linux.
 
 **Grok Build** — uses Claude Code-compatible hooks in `~/.grok/hooks/clawd-on-desk.json` (or `$GROK_HOME/hooks/clawd-on-desk.json`). Install it from **Settings → AI Coding Tools** when you want local Grok tracking; after that Clawd keeps the hooks synced on launch while Grok remains enabled. You can also run `node hooks/grok-install.js` manually. Integration is **state + Notification only**: Grok has no blocking `PermissionRequest` hook, so Clawd never registers `/permission`. Allow/Deny stays in the Grok TUI. A permission prompt can still ring the pet via Notification.
 

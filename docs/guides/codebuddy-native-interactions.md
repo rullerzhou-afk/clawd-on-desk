@@ -47,13 +47,26 @@ switches changes.
 
 ## Support and verification
 
-Native compatibility is checked using the **hook runtime version**, which is
-different from the IDE's displayed application version. The current reviewed
-contracts accept runtime `2.188.x` from `2.188.1` and `2.189.x` from `2.189.0`.
-Three additional versions have been verified for one client only: IDE
-`2.185.0` and `2.190.0`, and CLI `2.191.3`. Each exception requires the
-exact runtime and client. Other combinations keep native controls in
-CodeBuddy while session tracking continues.
+Clawd checks the hook's `client` and `version` together. The 5.1.0 IDE reports
+its bundled runtime (`2.190.0`). The tested 5.1.1 and 5.2.0 builds report the
+IDE version. For example, 5.1.1 on macOS bundles runtime `2.191.3` but sends
+`CodeBuddyIDE` and `5.1.1`.
+
+| Hook client | Accepted hook versions |
+| --- | --- |
+| `CodeBuddyIDE` | `5.1.1` and later in 5.x, plus the earlier IDE runtimes `2.185.0` and `2.190.0` |
+| `CLI` | `2.191.3` and later in 2.x |
+| Both | Also retain `2.188.1` through the rest of 2.188.x and all of 2.189.x |
+
+Only plain three-part versions qualify. These ranges govern eligibility,
+not proof of compatibility: the local bridge, session, tool and receipt
+checks still apply. Other versions leave native decisions in CodeBuddy
+while session tracking continues.
+
+An IDE tool or plan approval is offered only when its native approval ID is
+the transcript tool call ID. Some 5.2 builds assign a separate approval UUID.
+Clawd leaves those approvals, including plan feedback and session trust, in
+CodeBuddy. Native questions continue to use the tool call ID.
 
 | Feature | Local CLI | Local IDE | Remote SSH / WSL |
 | --- | --- | --- | --- |
@@ -70,8 +83,12 @@ questions/plans do not travel over legacy Telegram/Feishu actionable cards.
 
 Real-consumer validation is recorded by carrier and platform:
 
-| Carrier / platform | Observed runtime | Verification |
+| Carrier / platform | Observed hook version | Verification |
 | --- | --- | --- |
+| WorkBuddy Code CN 5.1.0 on macOS, Windows and Linux | `2.190.0` | Questions, tool Allow/Deny, plan approval, plan feedback and session trust in the local IDE with a loopback model. |
+| WorkBuddy Code CN 5.1.1 on macOS | `5.1.1` | Same five cases. Tool and plan approvals used the original tool call ID. |
+| WorkBuddy Code CN Insiders 5.2.0 on macOS, Windows and Linux | `5.2.0` | Questions passed. Separate approval UUIDs for tools and plans remain in the IDE. |
+| macOS CodeBuddy Code CLI | `2.191.6` | Single choice, multiple choices and Other reached the next loopback model request. |
 | macOS CLI | `2.189.0` | Questions, plan approval/feedback, tool trust and uncertain receipts through visible Electron controls. |
 | macOS IDE | `2.188.1` | Questions, plan approval/feedback and tool trust through the real conversation bridge and visible Electron controls. |
 | macOS CLI and IDE Insiders | `2.191.3` (CLI), `2.190.0` (IDE) | Separate private-profile runs with real Electron controls for questions, plan approval, plan feedback and session trust. |
@@ -81,7 +98,7 @@ Real-consumer validation is recorded by carrier and platform:
 | Windows IDE, earlier runtime | Exact `2.185.0` IDE client | Reviewed client-specific exception: private first/follow-up questions, plan approval/feedback, native Allow/Deny, trust and app-exit checks passed. |
 | Windows IDE, UserCN app `5.0.0.45672353` | Hook `2.188.1` | The installed build's private profile passed frozen-source concurrent-hook question, plan feedback and trust/app-exit checks. Answers/feedback reached subsequent model requests; normal owned-app close left zero cards, grants and claims. |
 | Windows IDE, international app `5.1.0` (`WorkBuddy Code.exe`) | `2.190.0` | Signed-in app in the interactive desktop session with a private profile and a loopback model: questions, native Allow/Deny, plan approval, plan feedback and session trust. |
-| Linux IDE | Official app `4.12.0.37847260` | This package lacks the reviewed conversation bridge. Private startup did not complete authentication/webview readiness, and no hook runtime was measured; native interactions remain unverified. |
+| Linux IDE 4.12.0.37847260 | Not measured | This older build lacks the conversation bridge used by the 5.x IDE. |
 
 Linux terminal navigation was not verified: a bounded owned-window probe did
 not establish a session in its state owner and never called the focus owner.
@@ -156,15 +173,21 @@ Native interactions use the separate local `POST /codebuddy/interaction`:
    a newer persisted prompt prevents the previous plan's feedback from sending.
 3. IDE discovery reads private `~/.codebuddy/ide-acp/<pid>.json` endpoints from
    the observed ancestry. For a shared harness, it verifies the common
-   CodeBuddy application ancestor and each candidate's ancestry. It checks
-   `conversation/list` for the exact session before attaching. Question IDs,
-   text, options, and multi-select shape must agree with the transcript.
+   CodeBuddy application ancestor and each candidate's ancestry. On Linux,
+   a sibling must run the same executable directly under that IDE process;
+   the executable name must match the installed product's `applicationName`.
+   Clawd checks `conversation/list` for the exact session before attaching.
+   Question IDs, text, options, and multi-select shape must agree with the
+   transcript.
    State notifications arriving during attachment are buffered per connection
    and subscription; the latest matching state supersedes the attach snapshot.
    Both state and messages frames may carry state, but message-only frames are
    ignored and message bodies are not retained. Resolved, cancelled and new-turn
    updates prevent stale pending choices. Failed/disconnected attachments and
    bounded-buffer overflow discard the early state and leave decisions native.
+   IDE approvals require the same request ID as the transcript tool call.
+   Separate approval UUIDs are not inferred from tool names or snapshots and
+   stay in the IDE.
    A confirmed plan rejection does not confirm its feedback prompt. Feedback
    is accepted only after a nonempty submit request ID and queued=false response;
    RPC errors, timeouts and disconnects stay unconfirmed and are not retried.

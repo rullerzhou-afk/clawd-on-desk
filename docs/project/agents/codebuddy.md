@@ -24,7 +24,9 @@ This document holds the CodeBuddy integration constraints that were previously e
 - transcript 与 CodeBuddy 写入并发时会读到半行或变化的大小，只对这类内容问题有界重试；文件身份校验失败直接拒绝，不重读。仍读不到时返回 `undefined`，和「没有这个调用」的 `null` 分开：CLI 卡最多容忍连续 5 次轮询，已作选择的报 unknown，不能报 resolved-elsewhere。IDE 因读不到而撤回的卡，只有 Clawd 还没作决定时才能再次弹出；否则用户交还 CodeBuddy 后会被重新自动放行。
 - 识别 CodeBuddy 应用看 `product.json`，不看 macOS 包名：5.1.0 起应用叫 `WorkBuddy Code.app` / `WorkBuddy Code.exe`，内部仍是 CodeBuddy。Windows 还要先过文件名：`codebuddy*.exe` 或精确的 `workbuddy code.exe`。`WorkBuddy.app` / `WorkBuddy.exe` 是另一个产品，不能放进来，所以别写成 `workbuddy*`。hook 与 `src/server-windows-process-metadata.js` 的进程名单要一起改；启动恢复名单不收只属于 IDE 的 `WorkBuddy Code.exe`。
 - Windows 5.1.0 的 `agent-harness.exe` 上面多一层启动器：主程序 → 同一个 exe 跑 `agent-harness.js` → `agent-harness.exe`；macOS 和旧版 Windows 是主程序直接带 harness。`findIdeEndpoints` 遇到上一层是同一个 exe 时只再跨一步，聊天 worker 挂在主程序下面，不在启动器下面。
+- Linux 本机 IDE 的共享 harness 和聊天进程是同一主进程的直接子进程。直接查找失败后，用 `/proc/<pid>/exe` 确认主程序路径，核对同目录 `resources/app/product.json` 中的 CodeBuddy 标识和 `applicationName`。只接受可执行文件相同、父进程是该主程序的聊天端点，再按精确会话 ID 选择；不能用进程短名、工作目录或标题代替。
 - 授权返回后必须重新核对原生选项和 transcript（含计划正文，超过 64 KiB 不显示的也要比）再提交。普通工具批准以「该 requestId 离开仍在运行的同一回合」为送达，不能等工具跑完；自动放行后送达不明要补一张只读卡，并清掉 automationEligibility，否则会被再次自动放行吞掉。已提交待回执的卡不占全局快捷键。
+- IDE 工具和计划审批只在原生 requestId 等于 transcript 工具调用 ID 时接入。部分 5.2 构建使用独立审批 UUID。宿主提供可验证的调用或会话归属前，这些审批及其计划反馈、会话信任都交回 IDE，不能按工具名、唯一待批项或快照推断。问题仍按工具调用 ID 接入。
 
 ## Native testing
 
