@@ -304,29 +304,55 @@ describe("i18n locales", () => {
   });
 
   // A hint that tells people to press a button is only useful if it shows that button's own
-  // name, so the English text decides which hints must quote the label in every language.
+  // name. The English text decides which hints name a button.
   it("Settings hints name buttons by the label each locale shows", () => {
     const strings = loadSettingsI18nStrings();
     const en = strings.en;
-    const hintsQuoting = (quote) => Object.keys(en).filter((key) => (
-      typeof en[key] === "string" && en[key] !== quote && en[key].includes(quote)
+    const count = (text, part) => text.split(part).length - 1;
+    const hintsNaming = (name) => Object.keys(en).filter((key) => (
+      typeof en[key] === "string" && en[key] !== name && en[key].includes(name)
     ));
-    const buttons = [
-      { label: "remoteSshDeploy", hints: hintsQuoting(en.remoteSshDeploy) },
-      { label: "doctorFix", hints: hintsQuoting(`Doctor → ${en.doctorFix}`) },
-      { label: "remoteSshConnect", hints: ["remoteSshConnectWarnNoDeploy"] },
-    ];
-    for (const { label, hints } of buttons) {
-      assert.ok(hints.length > 0, `no English hint names ${label}`);
-      for (const lang of SUPPORTED_LANGS) {
-        const text = strings[lang][label];
-        for (const key of hints) {
-          assert.ok(
-            strings[lang][key].includes(text),
-            `settings.${lang}.${key} should name the "${text}" button`,
-          );
-        }
+
+    const deployHints = hintsNaming(en.remoteSshDeploy);
+    const fixHints = hintsNaming(`Doctor → ${en.doctorFix}`);
+    assert.ok(deployHints.includes("remoteSshProbeNodeMissing"), "English should name the full button too");
+    assert.ok(fixHints.length > 0);
+    for (const lang of SUPPORTED_LANGS) {
+      const locale = strings[lang];
+      for (const key of deployHints) {
+        // Counted, because one hint can name the button twice and get only one of them right.
+        const expected = count(en[key], en.remoteSshDeploy);
+        assert.ok(
+          count(locale[key], locale.remoteSshDeploy) >= expected,
+          `settings.${lang}.${key} should name the "${locale.remoteSshDeploy}" button`,
+        );
       }
+      for (const key of fixHints) {
+        // Only the text after "Doctor" counts: "repair" also appears earlier as a plain word.
+        const [, afterDoctor = ""] = locale[key].split("Doctor");
+        assert.ok(
+          afterDoctor.includes(locale.doctorFix),
+          `settings.${lang}.${key} should name the Doctor "${locale.doctorFix}" button`,
+        );
+      }
+      assert.ok(locale.remoteSshConnectWarnNoDeploy.includes(locale.remoteSshConnect), lang);
+      if (lang === "en") continue;
+      for (const key of [...deployHints, ...fixHints]) {
+        assert.doesNotMatch(
+          locale[key],
+          /Deploy \/ Repair Hooks|→ Fix\b|\bConnect\b/,
+          `settings.${lang}.${key} still names a button in English`,
+        );
+      }
+    }
+  });
+
+  // Doctor has no Fix button for hooks that only wait for approval in Codex.
+  it("sends unapproved Codex hooks to /hooks, not to Doctor", () => {
+    const strings = loadSettingsI18nStrings();
+    for (const lang of SUPPORTED_LANGS) {
+      assert.match(strings[lang].codexHookHealthReasonNeedsReview, /\/hooks/, lang);
+      assert.doesNotMatch(strings[lang].codexHookHealthReasonNeedsReview, /Doctor/, lang);
     }
   });
 
