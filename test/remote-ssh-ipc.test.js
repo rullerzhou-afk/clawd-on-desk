@@ -1812,6 +1812,10 @@ test("connectOnLaunchProfiles does not load identity when no flagged profile can
       { ...baseProfile, id: "p1", connectOnLaunch: true },
       { ...readyProfile, id: "p2", connectOnLaunch: false },
     ],
+    "two flagged profiles, neither deployed": [
+      { ...baseProfile, id: "p1", connectOnLaunch: true },
+      { ...baseProfile, id: "p2", connectOnLaunch: true },
+    ],
   };
   for (const [name, profiles] of Object.entries(cases)) {
     const ipcMain = mockIpcMain();
@@ -1821,9 +1825,10 @@ test("connectOnLaunchProfiles does not load identity when no flagged profile can
     let identityLoads = 0;
     let connects = 0;
     rt.connect = () => { connects += 1; };
+    const settingsController = mockSettingsController(profiles);
     const ipc = registerRemoteSshIpc({
       ipcMain,
-      settingsController: mockSettingsController(profiles),
+      settingsController,
       remoteSshRuntime: rt,
       BrowserWindow,
       enableProfileIsolation: true,
@@ -1837,19 +1842,51 @@ test("connectOnLaunchProfiles does not load identity when no flagged profile can
     assert.deepEqual(await ipc.connectOnLaunchProfiles(), [], name);
     assert.equal(identityLoads, 0, name);
     assert.equal(connects, 0, name);
-    assert.equal(logs.filter((line) => line.startsWith("connect-on-launch failed for p1 ")).length, 1, name);
+    for (const { id } of profiles.filter((profile) => profile.connectOnLaunch)) {
+      assert.equal(logs.filter((line) => line.startsWith(`connect-on-launch failed for ${id} `)).length, 1, `${name}: ${id}`);
+    }
+    // Read back from the controller: it holds its own copy of the profiles.
+    assert.deepEqual(settingsController.getSnapshot().remoteSsh.profiles, profiles, name);
+    assert.deepEqual(settingsController._commandCalls, [], name);
     ipc.dispose();
   }
+});
+
+test("connectOnLaunchProfiles connects a ready profile listed after a blocked one", async () => {
+  const ipcMain = mockIpcMain();
+  const { BrowserWindow } = mockBrowserWindow();
+  const rt = mockRuntime();
+  const connected = [];
+  rt.connect = (p) => { connected.push(p.id); };
+  const ipc = registerRemoteSshIpc({
+    ipcMain,
+    settingsController: mockSettingsController([
+      { ...baseProfile, id: "p1", connectOnLaunch: true },
+      { ...readyProfile, id: "p2", connectOnLaunch: true },
+    ]),
+    remoteSshRuntime: rt,
+    BrowserWindow,
+  });
+
+  assert.deepEqual(await ipc.connectOnLaunchProfiles(), ["p2"]);
+  assert.deepEqual(connected, ["p2"]);
+  ipc.dispose();
+});
+
+// Without a logger these handlers fail silently, so launch-time problems leave no trace.
+test("main gives Remote SSH IPC a logger", () => {
+  const mainSource = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
+  assert.match(mainSource, /const remoteSshLog = [^;]*formatRemoteSshLog\(args\)/);
+  assert.match(mainSource, /registerRemoteSshIpc\(\{[^}]*\n\s*log:\s*remoteSshLog\b/);
 });
 
 test("connectOnLaunchProfiles still says to deploy first when it skips the identity", async () => {
   const ipcMain = mockIpcMain();
   const { BrowserWindow } = mockBrowserWindow();
   const logs = [];
-  const profile = { ...baseProfile, connectOnLaunch: true };
   const ipc = registerRemoteSshIpc({
     ipcMain,
-    settingsController: mockSettingsController([profile]),
+    settingsController: mockSettingsController([{ ...baseProfile, connectOnLaunch: true }]),
     remoteSshRuntime: mockRuntime(),
     BrowserWindow,
     log: (...args) => logs.push(args.join(" ")),
@@ -1857,7 +1894,6 @@ test("connectOnLaunchProfiles still says to deploy first when it skips the ident
 
   await ipc.connectOnLaunchProfiles();
   assert.ok(logs.some((line) => /Deploy or repair hooks before connecting/.test(line)), logs.join("\n"));
-  assert.equal(profile.connectOnLaunch, true);
 
   const manual = await ipcMain.invoke("remoteSsh:connect", "p1");
   assert.equal(manual.status, "error");

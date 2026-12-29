@@ -5804,16 +5804,17 @@ registerDoctorIpc({
 // any spawned ssh / scp children.
 const { createRemoteSshRuntime } = require("./remote-ssh-runtime");
 const { registerRemoteSshIpc } = require("./remote-ssh-ipc");
-const { inspectEffectiveTransport } = require("./remote-ssh-transport");
+const { inspectEffectiveTransport, formatRemoteSshLog } = require("./remote-ssh-transport");
 const { createRemoteSshTransportCoordinator } = require("./remote-ssh-transport-coordinator");
 _remoteSshTransportCoordinator = createRemoteSshTransportCoordinator({
   inspectEffectiveTransport: (profile) => inspectEffectiveTransport(profile),
 });
+const remoteSshLog = (...args) => console.warn("Clawd remote-ssh:", formatRemoteSshLog(args));
 _remoteSshRuntime = createRemoteSshRuntime({
   getHookServerPort: () => getHookServerPort(),
   createProfileIngress: (options) => _server.openRemoteSshIngress(options),
   transportCoordinator: _remoteSshTransportCoordinator,
-  log: (...args) => console.warn("Clawd remote-ssh:", ...args),
+  log: remoteSshLog,
 });
 const _remoteSshIpc = registerRemoteSshIpc({
   ipcMain,
@@ -5824,6 +5825,7 @@ const _remoteSshIpc = registerRemoteSshIpc({
   isPackaged: app.isPackaged,
   getInstallationIdentity: ensureRemoteSshInstallationIdentity,
   enableProfileIsolation: process.env.CLAWD_ENABLE_EXPERIMENTAL_REMOTE_ISOLATION === "1",
+  log: remoteSshLog,
 });
 
 // ── Settings panel window ──
