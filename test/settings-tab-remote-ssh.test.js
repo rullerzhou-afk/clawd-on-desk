@@ -570,10 +570,10 @@ test("PR #1366 follow-up: leaving jump host mode prompts redeployment and busy p
 test("PR #1366 follow-up: all locales append gateway guidance after the original forward port advice", () => {
   const originalPortAdvice = {
     "en": "Remote port unavailable. Try again later. If you change the Remote Forward Port (23333-23337), run Deploy / Repair Hooks before connecting.",
-    "zh": "远端端口不可用，请稍后重试。若要更换远端转发端口（23333-23337），请先执行 Deploy / Repair Hooks，再连接。",
-    "zh-TW": "遠端連接埠無法使用，請稍後再試。若要更換遠端轉送連接埠（23333-23337），請先執行 Deploy / Repair Hooks，再連線。",
+    "zh": "远端端口不可用，请稍后重试。若要更换远端转发端口（23333-23337），请先点“部署 / 修复 Hook”，再连接。",
+    "zh-TW": "遠端連接埠無法使用，請稍後再試。若要更換遠端轉送連接埠（23333-23337），請先按「部署 / 修復 Hook」，再連線。",
     "ko": "원격 포트를 사용할 수 없습니다. 잠시 후 다시 시도하세요. 원격 포워드 포트(23333-23337)를 변경했다면 연결 전에 Hook 배포 / 복구를 실행하세요.",
-    "ja": "リモートポートを使用できません。しばらくしてから再試行してください。リモートフォワードポート (23333-23337) を変更した場合は、接続前に Deploy / Repair Hooks を実行してください。",
+    "ja": "リモートポートを使用できません。しばらくしてから再試行してください。リモートフォワードポート (23333-23337) を変更した場合は、接続前に Hook デプロイ / 修復を実行してください。",
     "pt-BR": "Porta remota indisponível. Tente mais tarde. Se você mudar a porta de encaminhamento remoto (23333-23337), rode Instalar / reparar hooks antes de conectar.",
     "es": "El puerto remoto no está disponible. Inténtalo de nuevo más tarde. Si cambias el puerto de reenvío remoto (23333-23337), ejecuta Desplegar / Reparar hooks antes de conectarte.",
   };
