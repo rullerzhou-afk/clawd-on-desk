@@ -176,6 +176,7 @@ let lastClaudeHookGuardNotice = null;
 // this process-local flag closes the small pre-commit window immediately.
 let claudeStatuslineIngressSuppressed = false;
 const codexOfficialTurns = new Map();
+const boundClaudeToolUseIds = new Set();
 const dshStateSequenceFence = createDshStateSequenceFence();
 // Grok Build turn-order fence: bounded, in-memory, injected into /state.
 const grokTurnFence = createGrokTurnFence();
@@ -1322,6 +1323,7 @@ function routeHttpRequest(req, res, remoteProfile = null) {
         createRequestHookRecorder,
         shouldDropForDnd,
         codexOfficialTurns,
+        boundClaudeToolUseIds,
         dshStateSequenceFence,
         grokTurnFence,
         captureForegroundWindowsTerminal: ctx.captureForegroundWindowsTerminal,

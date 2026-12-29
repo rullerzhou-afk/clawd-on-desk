@@ -711,9 +711,21 @@ describe("server-route-state POST", () => {
       const res = await callStatePost(JSON.stringify({ ...batch, ...extra }), {
         ctx: { pendingPermissions: [plan], isAgentEnabled: () => enabled },
       });
+      assert.strictEqual(res.statusCode, 204);
       assert.deepStrictEqual(res.calls.resolved, []);
       assert.deepStrictEqual(res.calls.updateSession, []);
     }
+  });
+
+  it("ignores a matching Claude batch ID in another session without blocking thinking", async () => {
+    const other = { ...makePlanPermission("other"), toolUseId: "plan" };
+    const res = await callStatePost(JSON.stringify({
+      agent_id: "claude-code", session_id: "sid", event: "PostToolBatch", state: "thinking",
+      prompt_id: "turn", tool_use_ids: ["plan"],
+    }), { ctx: { pendingPermissions: [other] } });
+    assert.strictEqual(res.statusCode, 200);
+    assert.deepStrictEqual(res.calls.resolved, []);
+    assert.strictEqual(res.calls.updateSession.length, 1);
   });
 
   it("settles a Claude question before pending permissions can veto batch thinking", async t => {
@@ -721,7 +733,7 @@ describe("server-route-state POST", () => {
     const toolName = "AskUserQuestion";
     const input = { questions: [{ question: "Pick one" }] };
     const question = {
-      ...makePlanPermission(rawId), toolName, toolInputFingerprint: buildToolInputFingerprint(input),
+      ...makePlanPermission(rawId), toolName, isElicitation: true, toolInputFingerprint: buildToolInputFingerprint(input),
       interaction: classifyPermissionInteraction({ agentId: "claude-code", toolName }),
     };
     const pendingPermissions = [];

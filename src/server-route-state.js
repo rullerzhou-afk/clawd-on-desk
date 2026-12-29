@@ -273,6 +273,7 @@ function handleStatePost(req, res, options) {
     createRequestHookRecorder,
     shouldDropForDnd,
     codexOfficialTurns,
+    boundClaudeToolUseIds = new Set(),
     dshStateSequenceFence = null,
     grokTurnFence = null,
     pathApi = path,
@@ -1159,18 +1160,20 @@ function handleStatePost(req, res, options) {
         // A finished batch proves its tools are over, not how the user answered,
         // so close those bubbles without a decision. Do it before the phase check
         // below, which ignores a batch while any approval is still pending.
-        if (event === "PostToolBatch" && hasExplicitPermissionLifecycleSession) {
-          for (const perm of pendingForSource()) {
-            if (!batchToolUseIds.includes(perm.toolUseId) || !isDecisionInteraction(perm.interaction)) continue;
-            ctx.resolvePermissionEntry(
-              perm, "no-decision", "User answered in terminal", NATIVE_TERMINAL_ANSWER_OPTIONS
-            );
+        if (event === "PostToolBatch") {
+          if (hasExplicitPermissionLifecycleSession) {
+            for (const perm of pendingForSource()) {
+              if (!batchToolUseIds.includes(perm.toolUseId) || !isDecisionInteraction(perm.interaction)) continue;
+              ctx.resolvePermissionEntry(
+                perm, "no-decision", "User answered in terminal", NATIVE_TERMINAL_ANSWER_OPTIONS
+              );
+            }
           }
-        }
-        if (event === "PostToolBatch" && pendingForSessionAgent().length) {
-          res.writeHead(204, { [CLAWD_SERVER_HEADER]: CLAWD_SERVER_ID });
-          res.end();
-          return;
+          if (pendingForSessionAgent().length) {
+            res.writeHead(204, { [CLAWD_SERVER_HEADER]: CLAWD_SERVER_ID });
+            res.end();
+            return;
+          }
         }
         // Consume phase evidence only after enablement, metadata-only and
         // state validation gates.
@@ -1187,10 +1190,11 @@ function handleStatePost(req, res, options) {
         const isRetiredClaudePhase = !!(claudeToolPhaseDecision && claudeToolPhaseDecision.retired);
         if (hasExplicitPermissionLifecycleSession && !isRetiredClaudePhase
           && agentId === "claude-code" && event === "PreToolUse") {
-          bindClaudeDecisionToolUseId(ctx.pendingPermissions, {
+          bindClaudeDecisionToolUseId(ctx.pendingPermissions, boundClaudeToolUseIds, {
             sessionId: sid, subagentId, toolName, toolUseId, toolInputFingerprint,
           });
         }
+        const isToolResult = event === "PostToolUse" || event === "PostToolUseFailure";
         const stateEventInteraction = classifyPermissionInteraction({
           agentId,
           toolName,
@@ -1221,7 +1225,7 @@ function handleStatePost(req, res, options) {
           // Claude's async hooks can arrive after a newer PermissionRequest.
           // A terminal answer can change the input (AskUserQuestion adds answers),
           // but it cannot change the decision kind or contradict a known tool ID.
-          if (agentId === "claude-code" && (event === "PostToolUse" || event === "PostToolUseFailure")) {
+          if (agentId === "claude-code" && isToolResult) {
             if (stateEventInteraction.intent !== candidate.interaction.intent) return;
             if (toolUseId && candidate.toolUseId && toolUseId !== candidate.toolUseId) return;
           }
@@ -1235,8 +1239,7 @@ function handleStatePost(req, res, options) {
             NATIVE_TERMINAL_ANSWER_OPTIONS
           );
         };
-        const permissionLifecycleEvent = event === "PostToolUse"
-          || event === "PostToolUseFailure"
+        const permissionLifecycleEvent = isToolResult
           || event === "Stop"
           || event === "SessionEnd"
           || event === "UserPromptSubmit"
@@ -1253,8 +1256,7 @@ function handleStatePost(req, res, options) {
             const authoritativeEnd = event === "SessionEnd" || (event === "SessionStart" && !duplicateCodebuddyStart);
             const newPrompt = event === "UserPromptSubmit" && nativeTurnId && nativeTurnId !== entry.nativeTurnId;
             const settled = nativeTurnId === entry.nativeTurnId && !entry.questionAwaitingDelivery
-              && (event === "Stop" || ((event === "PostToolUse" || event === "PostToolUseFailure")
-                && toolUseId === entry.toolUseId));
+              && (event === "Stop" || (isToolResult && toolUseId === entry.toolUseId));
             if (authoritativeEnd || newPrompt || settled) {
               ctx.resolvePermissionEntry(entry, "no-decision", "Native interruption ended", NATIVE_TERMINAL_ANSWER_OPTIONS);
             }
@@ -1264,8 +1266,11 @@ function handleStatePost(req, res, options) {
           && typeof ctx.debugLog === "function") {
           ctx.debugLog("state-permission-cleanup-skipped reason=missing-or-invalid-session-id");
         }
-        if (hasExplicitPermissionLifecycleSession
-          && (event === "PostToolUse" || event === "PostToolUseFailure" || event === "Stop")) {
+        // Once its bubble closes, a late result must not match a newer request even with identical input.
+        const isLateClaudeResult = agentId === "claude-code" && isToolResult
+          && boundClaudeToolUseIds.has(toolUseId)
+          && !pendingForSource().some(perm => perm.toolUseId === toolUseId);
+        if (hasExplicitPermissionLifecycleSession && !isLateClaudeResult && (isToolResult || event === "Stop")) {
           const perm = findPendingPermissionForStateEvent(
             ctx.pendingPermissions.filter(entry => !entry.isCodebuddyNative), {
             sessionId: sid,

@@ -232,19 +232,23 @@ async function waitForRoute(predicate, message, timeout = 5000) {
 describe("Claude pending decisions and asynchronous state hooks", () => {
   const source = { agent_id: "claude-code", session_id: "pending-decision" };
 
-  async function postHook(ctx, event, fields, expectedStatus = 200) {
-    const body = buildStateBody(event, { ...source, prompt_id: "turn", ...fields }, () => ({}));
-    const res = makeRes();
-    await new Promise((resolve) => {
-      res.end = resolve;
-      handleStatePost(makeReq(JSON.stringify(body)), res, {
-        ctx: { ...ctx, STATE_SVGS: { working: "working.svg", thinking: "thinking.svg" } },
-        createRequestHookRecorder: () => ({ acceptedUnlessDnd() {} }),
-        shouldDropForDnd: () => false,
-        codexOfficialTurns: new Map(),
+  function makePostHook(ctx) {
+    const options = {
+      ctx: { ...ctx, STATE_SVGS: { working: "working.svg", thinking: "thinking.svg", error: "error.svg" } },
+      createRequestHookRecorder: () => ({ acceptedUnlessDnd() {} }),
+      shouldDropForDnd: () => false,
+      codexOfficialTurns: new Map(),
+      boundClaudeToolUseIds: new Set(),
+    };
+    return async (event, fields, expectedStatus = 200) => {
+      const body = buildStateBody(event, { ...source, prompt_id: "turn", ...fields }, () => ({}));
+      const res = makeRes();
+      await new Promise((resolve) => {
+        res.end = resolve;
+        handleStatePost(makeReq(JSON.stringify(body)), res, options);
       });
-    });
-    assert.strictEqual(res.statusCode, expectedStatus);
+      assert.strictEqual(res.statusCode, expectedStatus);
+    };
   }
 
   it("keeps ExitPlanMode pending when an earlier Write result arrives", async () => {
@@ -254,13 +258,14 @@ describe("Claude pending decisions and asynchronous state hooks", () => {
     const [entry] = res.permission.pendingPermissions;
     assert.strictEqual(entry.toolUseId, "plan");
 
-    await postHook(res.ctx, "PostToolUse", { tool_name: "Write", tool_use_id: "earlier" });
+    const post = makePostHook(res.ctx);
+    await post("PostToolUse", { tool_name: "Write", tool_use_id: "earlier" });
     assert.strictEqual(res.body, "");
     assert.strictEqual(res.writableFinished, false);
     assert.strictEqual(res.destroyed, false);
     assert.strictEqual(res.permission.pendingPermissions[0], entry);
 
-    await postHook(res.ctx, "PostToolUse", { tool_name: "ExitPlanMode", tool_use_id: "plan" });
+    await post("PostToolUse", { tool_name: "ExitPlanMode", tool_use_id: "plan" });
     assert.strictEqual(res.permission.pendingPermissions.length, 0);
     assert.strictEqual(JSON.parse(res.body).hookSpecificOutput.decision.message, "User answered in terminal");
   });
@@ -271,17 +276,18 @@ describe("Claude pending decisions and asynchronous state hooks", () => {
       "off", { showPermissionBubble() {} });
     const { ctx } = res;
     const resolve = t.mock.method(ctx, "resolvePermissionEntry");
+    const post = makePostHook(ctx);
     const pending = res.permission.pendingPermissions;
     const write = { tool_name: "Write", tool_use_id: "writeH" };
     const batch = { tool_calls: [write, { tool_use_id: "planH" }] };
     assert.strictEqual(pending[0].toolUseId, null);
-    await postHook(ctx, "PreToolUse", write);
-    await postHook(ctx, "PreToolUse", { ...plan, tool_use_id: "planH" });
-    await postHook(ctx, "PostToolUse", write);
+    await post("PreToolUse", write);
+    await post("PreToolUse", { ...plan, tool_use_id: "planH" });
+    await post("PostToolUse", write);
     assert.strictEqual(pending[0].toolUseId, "planH");
     assert.strictEqual(res.destroyed, false);
 
-    await postHook(ctx, "PostToolBatch", batch);
+    await post("PostToolBatch", batch);
     assert.strictEqual(resolve.mock.callCount(), 1);
     assert.deepStrictEqual(resolve.mock.calls[0].arguments.slice(1), [
       "no-decision", "User answered in terminal", { disposition: { reason: "handed_to_terminal", decided: true } },
@@ -293,15 +299,59 @@ describe("Claude pending decisions and asynchronous state hooks", () => {
 
     const revised = { ...plan, tool_input: { ...plan.tool_input, plan: "Revised" } };
     const next = await callPermissionPost(JSON.stringify({ ...source, ...revised }), { ctx });
-    await postHook(ctx, "PreToolUse", { ...revised, tool_use_id: "planI" });
-    await postHook(ctx, "PostToolBatch", batch, 204);
-    await postHook(ctx, "PostToolUse", { ...plan, tool_use_id: "planH" });
+    await post("PreToolUse", { ...revised, tool_use_id: "planI" });
+    await post("PostToolBatch", batch, 204);
+    await post("PostToolUse", { ...plan, tool_use_id: "planH" });
     assert.strictEqual(pending.length, 1);
     assert.strictEqual(pending[0].res, next);
     assert.strictEqual(pending[0].toolUseId, "planI");
     assert.strictEqual(next.destroyed, false);
     assert.strictEqual(next.writableFinished, false);
   });
+
+  for (const [closedBy, lateEvent] of [
+    ["batch", "PostToolUse"], ["bubble", "PostToolUse"],
+    ["batch", "PostToolUseFailure"], ["batch", "PreToolUse"],
+  ]) {
+    it(`protects the next question from a late ${lateEvent} after the first closes via ${closedBy}`, async () => {
+      const ask = { tool_name: "AskUserQuestion", tool_input: { questions: [{ question: "Continue?" }] } };
+      const body = JSON.stringify({ ...source, ...ask });
+      const first = await callPermissionPostThroughAutomation(body, "off", { showPermissionBubble() {} });
+      const { ctx } = first;
+      const post = makePostHook(ctx);
+      const pending = ctx.pendingPermissions;
+      const a = { ...ask, tool_use_id: "a" };
+      await post("PreToolUse", a);
+      assert.strictEqual(pending[0].toolUseId, "a");
+      const answered = { ...ask.tool_input, answers: { "Continue?": "Yes" } };
+      if (closedBy === "bubble") {
+        pending[0].resolvedUpdatedInput = answered;
+        ctx.resolvePermissionEntry(pending[0], "allow");
+        assert.strictEqual(JSON.parse(first.body).hookSpecificOutput.decision.behavior, "allow");
+      } else {
+        await post("PostToolBatch", { tool_calls: [a] });
+      }
+      assert.strictEqual(pending.length, 0);
+
+      const next = await callPermissionPost(body, { ctx });
+      await post(lateEvent, closedBy === "bubble" ? { ...a, tool_input: answered } : a);
+      assert.strictEqual(ctx.calls.updateSession.at(-1)[2], lateEvent);
+      assert.strictEqual(pending.length, 1);
+      assert.strictEqual(pending[0].res, next);
+      assert.strictEqual(pending[0].toolUseId, null);
+      assert.strictEqual(next.destroyed, false);
+      assert.strictEqual(next.writableFinished, false);
+      assert.strictEqual(next.headersSent, false);
+      assert.strictEqual(next.body, "");
+
+      const b = { ...ask, tool_use_id: "b" };
+      await post("PreToolUse", b);
+      assert.strictEqual(pending[0].toolUseId, "b");
+      await post("PostToolUse", b);
+      assert.strictEqual(pending.length, 0);
+      assert.strictEqual(next.writableFinished, true);
+    });
+  }
 });
 
 describe("Claude ExitPlanMode updatedInput compatibility", () => {

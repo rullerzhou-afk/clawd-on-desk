@@ -126,6 +126,7 @@ function startServer(overrides) {
   api.startHttpServer();
   return {
     handler: http.getHandler(),
+    pendingPermissions: ctx.pendingPermissions,
     resolved,
   };
 }
@@ -245,8 +246,10 @@ describe("bindClaudeDecisionToolUseId", () => {
   it("does not bind ordinary tool approvals even with a matching fingerprint", () => {
     const tool = { ...source, toolName: "Bash" };
     const { ctx } = makeCtx({ pendingPermissions: [{ ...tool, res: {} }] });
-    bindClaudeDecisionToolUseId(ctx.pendingPermissions, { ...tool, toolUseId: "bash" });
+    const boundIds = new Set();
+    bindClaudeDecisionToolUseId(ctx.pendingPermissions, boundIds, { ...tool, toolUseId: "bash" });
     assert.strictEqual(ctx.pendingPermissions[0].toolUseId, undefined);
+    assert.strictEqual(boundIds.size, 0);
   });
 
   it("does not assign the same ID twice when PreToolUse repeats", () => {
@@ -254,12 +257,41 @@ describe("bindClaudeDecisionToolUseId", () => {
     const { ctx } = makeCtx({ pendingPermissions: [
       { ...plan, toolUseId: "first", res: {} }, { ...plan, res: {} },
     ] });
-    bindClaudeDecisionToolUseId(ctx.pendingPermissions, { ...plan, toolUseId: "first" });
+    const boundIds = new Set();
+    bindClaudeDecisionToolUseId(ctx.pendingPermissions, boundIds, { ...plan, toolUseId: "first" });
     assert.deepStrictEqual(ctx.pendingPermissions.map(perm => perm.toolUseId), ["first", undefined]);
+    assert.strictEqual(boundIds.size, 0);
+  });
+
+  it("remembers only the last 256 IDs bound to decisions", () => {
+    const plan = { ...source, toolName: "ExitPlanMode" };
+    const { ctx } = makeCtx({ pendingPermissions: [{ ...plan, res: {} }] });
+    const boundIds = new Set(Array.from({ length: 256 }, (_, i) => `tool-${i}`));
+    bindClaudeDecisionToolUseId(ctx.pendingPermissions, boundIds, { ...plan, toolUseId: "new" });
+    assert.strictEqual(boundIds.size, 256);
+    assert.ok(!boundIds.has("tool-0"));
+    assert.ok(boundIds.has("new"));
   });
 });
 
 describe("/state permission cleanup", () => {
+  it("remembers bound Claude IDs across requests even in another session", async () => {
+    const sessions = ["first", "second"];
+    const { handler, pendingPermissions } = startServer({
+      pendingPermissions: sessions.map(id => ({
+        sessionId: localSessionKey(id), res: {}, toolName: "ExitPlanMode", toolInputFingerprint: "same",
+      })),
+    });
+    for (const id of sessions) {
+      const res = await callHandler(handler, makeReq("POST", "/state", JSON.stringify({
+        agent_id: "claude-code", session_id: id, state: "working", event: "PreToolUse",
+        tool_name: "ExitPlanMode", tool_input_fingerprint: "same", tool_use_id: "a",
+      })));
+      assert.strictEqual(res.statusCode, 200);
+    }
+    assert.deepStrictEqual(pendingPermissions.map(perm => perm.toolUseId), ["a", undefined]);
+  });
+
   it("keeps lifecycle state but skips every permission side effect without an explicit session identity", async () => {
     const fallbackSessionId = localSessionKey("claude-code:default");
     for (const rawSessionId of [
