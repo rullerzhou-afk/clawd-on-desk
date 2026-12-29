@@ -17,12 +17,20 @@ const runtimePath = path.join(home, ".clawd", "runtime.json");
 const envBefore = { ...process.env };
 let core, openclaw, dsh, extensions;
 
+// Hook scripts give up after 100ms and the Pi/OMP extensions after 150ms, which a busy
+// machine can exceed. This file is about ports, not speed, so it lets them wait longer.
+const SEND_TIMEOUT_MS = 3000;
+
 // Load the actual deployed modules with extra test exports. Type stripping
-// removes only types; all discovery and network behavior below is production.
+// removes only types; apart from the longer limit above, all discovery and
+// network behavior below is production.
 async function instrument(relative, exports, ts = false) {
   let source = fs.readFileSync(path.join(root, relative), "utf8");
   if (ts) {
     source = stripTypeScriptTypes(source);
+    const limit = /const HTTP_TIMEOUT_MS = \d+;/;
+    assert.match(source, limit);
+    source = source.replace(limit, `const HTTP_TIMEOUT_MS = ${SEND_TIMEOUT_MS};`);
     source = source.replace(/from "(\.\/[^"\n]+)"/g, (_all, file) =>
       `from ${JSON.stringify(pathToFileURL(path.resolve(root, path.dirname(relative), file)).href)}`);
   }
@@ -147,7 +155,7 @@ test("restart hints persist independently, reject corrupt content, and never bec
 test("each native client sends to dynamic runtime and recovers its first send after a restart", async (t) => {
   const v1 = family("opencode"), mimo = family("mimocode"), v2 = family("opencode",true);
   const senders = [
-    ["CJS", body => new Promise(resolve => config.postStateToRunningServer(body,{runtimePort:config.readRuntimePort({runtimeConfigPath:runtimePath}),sshSecure:false},resolve))],
+    ["CJS", body => new Promise(resolve => config.postStateToRunningServer(body,{runtimePort:config.readRuntimePort({runtimeConfigPath:runtimePath}),sshSecure:false,timeoutMs:SEND_TIMEOUT_MS},resolve))],
     ["OpenCode v1",body => v1.__test.postStateToClawd(body)],
     ["MiMo",body => mimo.__test.postStateToClawd(body)],
     ["OpenCode v2",body => v2.__test.postStateToClawdV2(body)],
@@ -156,7 +164,14 @@ test("each native client sends to dynamic runtime and recovers its first send af
     ["Pi",body => extensions[0].postState(body)],
     ["OMP",body => extensions[1].postState(body)],
   ];
-  for (const [name,send] of senders) {
+  for (const [name,post] of senders) {
+    // Moving on before a delivery settles would race the client's port cache, and closing
+    // the listener under it would send this test's events on to a Clawd on the real ports.
+    const send = async body => {
+      const delivery = post(body);
+      assert.equal(typeof delivery?.then,"function",`${name} must report when its delivery settles`);
+      await delivery;
+    };
     const old = await listener(), next = await listener();
     t.after(() => old.close()); t.after(() => next.close());
     runtime(old.port);
