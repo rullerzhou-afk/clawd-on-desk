@@ -329,10 +329,11 @@ export function createOpenClawRuntime(options = {}) {
   };
 }
 
+// The hooks ignore the returned promise, so a slow Clawd never holds up OpenClaw.
 export function postStateToClawd(body) {
   const payload = JSON.stringify(body);
 
-  (async () => {
+  return (async () => {
     for (const port of getPortCandidates()) {
       if (await postJsonToPort(port, payload)) {
         cachedPort = port;
