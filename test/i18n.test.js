@@ -303,6 +303,33 @@ describe("i18n locales", () => {
     }
   });
 
+  // A hint that tells people to press a button is only useful if it shows that button's own
+  // name, so the English text decides which hints must quote the label in every language.
+  it("Settings hints name buttons by the label each locale shows", () => {
+    const strings = loadSettingsI18nStrings();
+    const en = strings.en;
+    const hintsQuoting = (quote) => Object.keys(en).filter((key) => (
+      typeof en[key] === "string" && en[key] !== quote && en[key].includes(quote)
+    ));
+    const buttons = [
+      { label: "remoteSshDeploy", hints: hintsQuoting(en.remoteSshDeploy) },
+      { label: "doctorFix", hints: hintsQuoting(`Doctor → ${en.doctorFix}`) },
+      { label: "remoteSshConnect", hints: ["remoteSshConnectWarnNoDeploy"] },
+    ];
+    for (const { label, hints } of buttons) {
+      assert.ok(hints.length > 0, `no English hint names ${label}`);
+      for (const lang of SUPPORTED_LANGS) {
+        const text = strings[lang][label];
+        for (const key of hints) {
+          assert.ok(
+            strings[lang][key].includes(text),
+            `settings.${lang}.${key} should name the "${text}" button`,
+          );
+        }
+      }
+    }
+  });
+
   it("localizes DSH generation changes using the visible integration action names", () => {
     const strings = loadSettingsI18nStrings();
     for (const lang of SUPPORTED_LANGS) {
