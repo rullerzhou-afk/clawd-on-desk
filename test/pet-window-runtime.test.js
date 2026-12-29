@@ -302,7 +302,7 @@ describe("display reconnect placement (#118)", () => {
     h.runtime.handleDisplayAdded(b);
     assert.deepEqual(h.runtime.getPetWindowBounds(), start);
   });
-  
+
   it("does not remember a removal that left the pet in place", () => {
     const h = setup();
     h.unplug(b);
