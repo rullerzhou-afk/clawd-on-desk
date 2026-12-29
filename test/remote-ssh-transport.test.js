@@ -168,7 +168,8 @@ test("remote SSH log lines mask nonces and install ids however they are written"
     `--routing-nonce ${nonce.toUpperCase()} failed`,
     JSON.stringify({ routingNonce: nonce, installId }),
     `EPERM: unlink 'C:\\Users\\u\\clawd_${installId}\\x'`,
-    // The id straddles the length limit, so masking has to happen before the cut.
+    // Cut short, by a caller or by the diagnostic length limit.
+    `failed for ${nonce.slice(0, 31)}`,
     `${"x ".repeat(500)}${installId}`,
   ];
   for (const line of lines) {
@@ -176,8 +177,11 @@ test("remote SSH log lines mask nonces and install ids however they are written"
     assert.doesNotMatch(logged, /ab12ab12|cd34cd34/i, line);
     assert.match(logged, /^remote uninstall failed: /);
   }
-  // The shared diagnostic redaction still applies.
-  assert.doesNotMatch(formatRemoteSshLog(["failed token=secret ProxyCommand gh cs ssh"]), /secret|gh cs/);
+  // The shared diagnostic redaction still applies, also to a token that starts with hex.
+  assert.doesNotMatch(
+    formatRemoteSshLog([`token=secret Bearer ${nonce}.signature`, "ProxyCommand gh cs ssh"]),
+    /ab12ab12|secret|signature|gh cs/,
+  );
 });
 
 test("remote SSH log lines keep the text needed to diagnose a failure", () => {
@@ -186,9 +190,8 @@ test("remote SSH log lines keep the text needed to diagnose a failure", () => {
     "connect-on-launch failed for p1 Deploy or repair hooks before connecting.",
   );
   assert.equal(formatRemoteSshLog(["probe child error:", undefined]), "probe child error: ");
-  // Commit ids and other hex of a different length are not credentials.
-  const commit = "e8e2b24664caf17690ae9d38fe4617f607e39a5e";
-  assert.equal(formatRemoteSshLog([commit]), commit);
+  const short = "exit 255 on port 23333 at 1798537646139 (e8e2b246)";
+  assert.equal(formatRemoteSshLog([short]), short);
 });
 
 test("transport diagnostics remove OpenSSH verbose command and path lines", () => {
