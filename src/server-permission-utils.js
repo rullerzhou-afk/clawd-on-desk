@@ -2,6 +2,7 @@
 
 const crypto = require("crypto");
 const { formatDetail } = require("./bubble-format");
+const { isDecisionInteraction } = require("./permission-automation-policy");
 
 // Truncate large string values in objects (recursive) — bubble only needs a preview
 const PREVIEW_MAX = 500;
@@ -18,6 +19,7 @@ const TOOL_MATCH_STRING_MAX = 240;
 const TOOL_MATCH_ARRAY_MAX = 16;
 const TOOL_MATCH_OBJECT_KEYS_MAX = 32;
 const TOOL_MATCH_DEPTH_MAX = 6;
+const MAX_BOUND_CLAUDE_TOOL_IDS = 256;
 const DETAIL_JSON_DEPTH_MAX = 8;
 const DETAIL_JSON_ARRAY_MAX = 64;
 const DETAIL_JSON_OBJECT_KEYS_MAX = 64;
@@ -399,6 +401,25 @@ function findPendingPermissionForStateEvent(pendingPermissions, options) {
   return allowSingletonFallback && sessionPending.length === 1 ? sessionPending[0] : null;
 }
 
+// Claude's PermissionRequest has no tool ID. In practice the same tool's PreToolUse
+// arrives just after it with the ID and the same input. An ID belongs to the first
+// bubble it was given to; while remembered, it is not given to another one.
+function bindClaudeDecisionToolUseId(pendingPermissions, boundToolUseIds, {
+  sessionId, subagentId, toolName, toolUseId, toolInputFingerprint,
+}) {
+  if (!pendingPermissions?.length || !toolUseId || !toolName || !toolInputFingerprint) return;
+  if (boundToolUseIds.has(toolUseId)) return;
+  const perm = findPendingPermissionForStateEvent(pendingPermissions, {
+    agentId: "claude-code", sessionId, subagentId, toolName, toolUseId, toolInputFingerprint,
+  });
+  if (!perm || perm.toolUseId || !isDecisionInteraction(perm.interaction)) return;
+  perm.toolUseId = toolUseId;
+  boundToolUseIds.add(toolUseId);
+  if (boundToolUseIds.size > MAX_BOUND_CLAUDE_TOOL_IDS) {
+    boundToolUseIds.delete(boundToolUseIds.values().next().value);
+  }
+}
+
 module.exports = {
   PREVIEW_MAX,
   DETAIL_TEXT_MAX_BYTES,
@@ -426,4 +447,5 @@ module.exports = {
   buildToolInputFingerprint,
   normalizeCodexPermissionToolInput,
   findPendingPermissionForStateEvent,
+  bindClaudeDecisionToolUseId,
 };
