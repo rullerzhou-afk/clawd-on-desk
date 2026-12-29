@@ -2877,7 +2877,11 @@ function createPetWindowRuntime(options = {}) {
     // moves it onto a surviving display.
     if (!pendingDisplayRestore && !dragLocked && lastPlacement
       && Number.isFinite(removedDisplay?.id) && removedDisplay.id !== -1
-      && lastPlacement.displayId === removedDisplay.id) {
+      && (lastPlacement.displayId === removedDisplay.id
+        // Several displays can vanish together, and the first event may name
+        // one the pet was not on. The clamp below would then overwrite
+        // lastPlacement before the pet's own display is reported.
+        || !getAllDisplays().some((item) => item.id === lastPlacement.displayId))) {
       pendingDisplayRestore = {
         displayId: lastPlacement.displayId,
         x: lastPlacement.x,
