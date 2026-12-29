@@ -1876,8 +1876,8 @@ test("connectOnLaunchProfiles connects a ready profile listed after a blocked on
 // Without a logger these handlers fail silently, so launch-time problems leave no trace.
 test("main gives Remote SSH IPC a logger", () => {
   const mainSource = fs.readFileSync(path.join(__dirname, "..", "src", "main.js"), "utf8");
-  assert.match(mainSource, /const remoteSshLog = \(\.\.\.args\) => console\.warn\(/);
-  assert.match(mainSource, /registerRemoteSshIpc\(\{[^}]*\blog: remoteSshLog,/);
+  assert.match(mainSource, /const remoteSshLog = [^;]*formatRemoteSshLog\(args\)/);
+  assert.match(mainSource, /registerRemoteSshIpc\(\{[^}]*\n\s*log:\s*remoteSshLog\b/);
 });
 
 test("connectOnLaunchProfiles still says to deploy first when it skips the identity", async () => {

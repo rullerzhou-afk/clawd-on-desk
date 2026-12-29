@@ -12,6 +12,7 @@ const {
   parseCodespacesProxyCommand,
   localTargetFingerprint,
   redactTransportDiagnostic,
+  formatRemoteSshLog,
   inspectEffectiveTransport,
 } = require("../src/remote-ssh-transport");
 
@@ -156,6 +157,38 @@ test("transport diagnostics redact identity paths, tokens, and ProxyCommand frag
   assert.doesNotMatch(redacted, /C:\\keys\\private/);
   assert.doesNotMatch(redacted, /secret|ghp_abcdefghijklmnopqrstuvwxyz|gh cs ssh/);
   assert.match(redacted, /\[identity-file\]|\[token\]|\[redacted\]/);
+});
+
+test("remote SSH log lines mask nonces and install ids however they are written", () => {
+  const nonce = "ab12".repeat(8);
+  const installId = "cd34".repeat(16);
+  const lines = [
+    `http://127.0.0.1:23333/permission?nonce=${nonce}`,
+    `http://127.0.0.1:23333/state/${nonce}`,
+    `--routing-nonce ${nonce.toUpperCase()} failed`,
+    JSON.stringify({ routingNonce: nonce, installId }),
+    `EPERM: unlink 'C:\\Users\\u\\clawd_${installId}\\x'`,
+    // The id straddles the length limit, so masking has to happen before the cut.
+    `${"x ".repeat(500)}${installId}`,
+  ];
+  for (const line of lines) {
+    const logged = formatRemoteSshLog(["remote uninstall failed:", line]);
+    assert.doesNotMatch(logged, /ab12ab12|cd34cd34/i, line);
+    assert.match(logged, /^remote uninstall failed: /);
+  }
+  // The shared diagnostic redaction still applies.
+  assert.doesNotMatch(formatRemoteSshLog(["failed token=secret ProxyCommand gh cs ssh"]), /secret|gh cs/);
+});
+
+test("remote SSH log lines keep the text needed to diagnose a failure", () => {
+  assert.equal(
+    formatRemoteSshLog(["connect-on-launch failed for", "p1", "Deploy or repair hooks before connecting."]),
+    "connect-on-launch failed for p1 Deploy or repair hooks before connecting.",
+  );
+  assert.equal(formatRemoteSshLog(["probe child error:", undefined]), "probe child error: ");
+  // Commit ids and other hex of a different length are not credentials.
+  const commit = "e8e2b24664caf17690ae9d38fe4617f607e39a5e";
+  assert.equal(formatRemoteSshLog([commit]), commit);
 });
 
 test("transport diagnostics remove OpenSSH verbose command and path lines", () => {

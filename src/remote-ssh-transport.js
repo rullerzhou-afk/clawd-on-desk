@@ -169,6 +169,18 @@ function redactTransportDiagnostic(value, profile) {
   return text.trim().slice(0, 1024);
 }
 
+// Log lines can quote remote output or a thrown error, which may carry a
+// routing nonce (32 hex) or an install id (64 hex) in a URL, JSON, flag or
+// path. Mask them by shape so no spelling gets through, and before the
+// diagnostic is cut to length.
+function formatRemoteSshLog(args) {
+  return args
+    .map((arg) => redactTransportDiagnostic(
+      String(arg ?? "").replace(/(?<![a-f0-9])(?:[a-f0-9]{64}|[a-f0-9]{32})(?![a-f0-9])/gi, "[id]"),
+    ))
+    .join(" ");
+}
+
 function localTargetFingerprint(profile) {
   return sha256(JSON.stringify({
     host: profile && profile.host || "",
@@ -361,5 +373,6 @@ module.exports = {
   localTargetFingerprint,
   destinationKey,
   redactTransportDiagnostic,
+  formatRemoteSshLog,
   inspectEffectiveTransport,
 };
