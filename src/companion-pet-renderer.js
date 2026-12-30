@@ -19,6 +19,18 @@ let bodyRatio = null;
 let onBody = false;
 let reportedOnBody = false;
 let lastScreen = { x: 0, y: 0 };
+// Eye tracking resolves its targets inside the artwork document once that document exists.
+let eyeTargets = null;
+let lastEye = { dx: 0, dy: 0 };
+let reacting = false;
+// Click gestures: a second click inside the window is a poke, a fourth is a flail. A press that
+// turns into a drag, or is held too long, is not a click.
+let clickCount = 0;
+let clickTimer = null;
+let pressPoint = null;
+const CLICK_WINDOW_MS = 400;
+const CLICK_MAX_HOLD_MS = 600;
+const CLICK_MAX_MOVE_PX = 6;
 
 // The main process resolves wardrobe ids against the pet's own theme, so the page only ever
 // receives a filter string and an asset file name it can validate.
@@ -60,6 +72,79 @@ function judgeByPointer(pointer) {
     onBody = !!pointer && pointerOnBody(rect, pointer.x * size.width, pointer.y * size.height, onBody);
   }
   reportOnBody();
+}
+
+function applyEyeMove(dx, dy) {
+  lastEye = { dx, dy };
+  if (!eyeTargets || reacting) return;
+  const { doc, eyes, body, shadow, cfg } = eyeTargets;
+  let eyeX = dx;
+  let eyeY = dy;
+  if (globalThis.petOutfit) {
+    try {
+      const limited = globalThis.petOutfit.eyeOffset(doc, dx, dy);
+      if (Array.isArray(limited)) {
+        eyeX = limited[0];
+        eyeY = limited[1];
+      }
+    } catch { /* an outfit without bounds must not break tracking */ }
+  }
+  eyes.setAttribute("transform", `translate(${eyeX}, ${eyeY})`);
+  const bdx = Math.round(dx * cfg.bodyScale * 2) / 2;
+  if (body) body.setAttribute("transform", `translate(${bdx}, 0)`);
+  if (shadow) {
+    const scaleX = 1 + Math.abs(bdx) * cfg.shadowStretch;
+    const shiftX = Math.round(bdx * cfg.shadowShift * 2) / 2;
+    shadow.setAttribute("transform", `translate(${shiftX}, 0) scale(${scaleX}, 1)`);
+  }
+}
+
+function attachEye(el, visual) {
+  eyeTargets = null;
+  const cfg = visual.eye;
+  if (!cfg || !cfg.ids || !cfg.ids.eyes || el.tagName !== "OBJECT") return;
+  let tries = 0;
+  const find = () => {
+    if (!el.isConnected) return;
+    const doc = el.contentDocument;
+    const eyes = doc && doc.getElementById(cfg.ids.eyes);
+    if (!eyes) {
+      if (++tries < 60) setTimeout(find, 16);
+      return;
+    }
+    eyeTargets = {
+      doc,
+      eyes,
+      body: cfg.ids.body ? doc.getElementById(cfg.ids.body) : null,
+      shadow: cfg.ids.shadow ? doc.getElementById(cfg.ids.shadow) : null,
+      cfg,
+    };
+    applyEyeMove(lastEye.dx, lastEye.dy);
+  };
+  find();
+}
+
+function registerClick(clientX) {
+  const body = bodyInPage();
+  const centerX = body ? (body.left + body.right) / 2 : pageSize().width / 2;
+  const side = clientX < centerX ? "left" : "right";
+  clickCount += 1;
+  if (clickTimer) {
+    clearTimeout(clickTimer);
+    clickTimer = null;
+  }
+  if (clickCount >= 4) {
+    clickCount = 0;
+    window.companionPet.click({ kind: "flail", side });
+    return;
+  }
+  if (clickCount >= 2) {
+    clickTimer = setTimeout(() => {
+      clickTimer = null;
+      clickCount = 0;
+      window.companionPet.click({ kind: "double", side });
+    }, CLICK_WINDOW_MS);
+  }
 }
 
 function applyTint(el, tint, hasOutfit) {
@@ -217,11 +302,18 @@ window.companionPet.onVisual(visual => {
     el.src = source;
   }
   media.replaceChildren(el);
+  reacting = !!visual.reaction;
   applyTint(el, visual.tint, !!(visual.outfit && visual.outfit.standing));
   applyOutfit(el, visual);
   const accessories = visual.accessories || {};
   applyAccessory(accessoryElements.head, accessories.head, el);
   applyAccessory(accessoryElements.mouth, accessories.mouth, el);
+  attachEye(el, visual);
+});
+
+window.companionPet.onEye((dx, dy) => {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+  applyEyeMove(dx, dy);
 });
 
 // Sent after the window was moved or resized by the main process (drag release, display
@@ -236,6 +328,7 @@ document.body.addEventListener("pointerdown", event => {
   // A press can land before the window has handed the mouse back; only the body starts a drag.
   if (!pointInRect(bodyInPage(), event.clientX, event.clientY, ENTER_MARGIN)) return;
   lastScreen = { x: event.screenX, y: event.screenY };
+  pressPoint = { x: event.clientX, y: event.clientY, at: Date.now() };
   pointerId = event.pointerId;
   document.body.setPointerCapture(pointerId);
   window.companionPet.drag("start", event.screenX, event.screenY);
@@ -243,6 +336,9 @@ document.body.addEventListener("pointerdown", event => {
 
 document.body.addEventListener("pointermove", event => {
   if (event.pointerId !== pointerId) return;
+  if (pressPoint && Math.hypot(event.clientX - pressPoint.x, event.clientY - pressPoint.y) > CLICK_MAX_MOVE_PX) {
+    pressPoint = null;
+  }
   lastScreen = { x: event.screenX, y: event.screenY };
   window.companionPet.drag("move", event.screenX, event.screenY);
 });
@@ -256,7 +352,10 @@ function finishDrag(screenX, screenY) {
 }
 document.body.addEventListener("pointerup", event => {
   if (event.pointerId !== pointerId) return;
+  const press = pressPoint;
+  pressPoint = null;
   finishDrag(event.screenX, event.screenY);
+  if (press && Date.now() - press.at <= CLICK_MAX_HOLD_MS) registerClick(event.clientX);
 });
 document.body.addEventListener("pointercancel", event => {
   if (event.pointerId !== pointerId) return;

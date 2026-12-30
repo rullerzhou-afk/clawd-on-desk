@@ -28,6 +28,14 @@ const DISPLAY_EVENTS = ["display-added", "display-removed", "display-metrics-cha
 // mouse, so there, while a pet holds the mouse for its body, the main process checks the
 // cursor and sends its position once the cursor is outside the window.
 const LEAVE_CHECK_MS = 100;
+const EYE = "companion:eye";
+const CLICK = "companion:click";
+// Eye tracking polls the global cursor, so it runs slower than the leave check.
+const EYE_POLL_MS = 80;
+// The sleep sequence only needs second-level resolution.
+const SLEEP_POLL_MS = 1000;
+const SAFE_REACTION_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/;
+const SLEEP_PHASES = ["yawning", "dozing", "collapsing", "sleeping"];
 
 function resolvePixelSize(sizeKey, area, sizes) {
   if (typeof sizeKey === "string" && /^P:\d+(?:\.\d+)?$/.test(sizeKey)) {
@@ -167,16 +175,18 @@ function slotFor(theme, field, payload, file, viewBox, mediaBox, stageSize) {
   return { payload, layout, follow };
 }
 
-function visualFor(themeData, state, lowPower, size, pet) {
+function visualFor(themeData, state, lowPower, size, pet, options = {}) {
   const { theme, bindings, assets } = themeData;
   // The standard full-size completion artwork is bound to "attention";
   // waiting for a decision uses the separate "notification" artwork.
   let key = state;
   if (state === "happy" && !bindings.happy?.files.length) key = "attention";
   if (["thinking", "juggling", "executing"].includes(state) && !bindings[state]?.files.length) key = "working";
-  const file = resolveVisualBinding(key, bindings, { pickStateFile: files => files[0] });
+  // A reaction plays a specific artwork file instead of the state's own binding.
+  const reactionFile = typeof options.file === "string" && options.file ? path.basename(options.file) : null;
+  const file = reactionFile || resolveVisualBinding(key, bindings, { pickStateFile: files => files[0] });
   if (!file) return null;
-  const paused = state === "sleeping" || (lowPower && state === "idle");
+  const paused = !reactionFile && (state === "sleeping" || (lowPower && state === "idle"));
   const scripted = !!(theme._builtin && theme.trustedRuntime?.scriptedSvgFiles?.includes(file));
   // Wardrobe is resolved against this pet's own theme, never the main pet's active theme.
   const outfit = resolvePetOutfitPayload(pet ? { [theme._id]: pet.outfit } : null, theme);
@@ -189,8 +199,12 @@ function visualFor(themeData, state, lowPower, size, pet) {
   // declare rendering.svgChannel: "object" because their spritesheet animation only runs inside
   // a live SVG document; as an <img> the pet never appears.
   const forceObject = theme?.rendering?.svgChannel === "object" && /\.svg$/i.test(file);
+  // Eye tracking needs the artwork's own SVG document, so those files are document-backed too.
+  const tracking = theme?.eyeTracking;
+  const eyeStates = tracking && tracking.enabled && Array.isArray(tracking.states) ? tracking.states : [];
+  const eyeTracked = !reactionFile && !paused && eyeStates.includes(state) && /\.svg$/i.test(file);
   // Idle companion pets never run a theme's eye-tracking script.
-  const object = (scripted && state !== "idle" && !paused) || forceObject || needsObject;
+  const object = (scripted && state !== "idle" && !paused) || forceObject || needsObject || eyeTracked;
   const rect = getAssetRectScreen(theme, { ...size, x: 0, y: 0 }, key, file);
   const body = bodyFor(themeData, key, file, size);
   const viewBox = resolveViewBox(theme, key, file);
@@ -204,6 +218,15 @@ function visualFor(themeData, state, lowPower, size, pet) {
   };
   // Following an animated body part needs the artwork's own SVG document.
   const needsFollow = !!(accessories.head.follow || accessories.mouth.follow);
+  const eye = eyeTracked && tracking.ids ? {
+    ids: { eyes: tracking.ids.eyes || null, body: tracking.ids.body || null, shadow: tracking.ids.shadow || null },
+    bodyScale: Number.isFinite(tracking.bodyScale) ? tracking.bodyScale : 0,
+    shadowStretch: Number.isFinite(tracking.shadowStretch) ? tracking.shadowStretch : 0,
+    shadowShift: Number.isFinite(tracking.shadowShift) ? tracking.shadowShift : 0,
+    maxOffset: Number.isFinite(tracking.maxOffset) ? tracking.maxOffset : 3,
+    eyeRatioX: Number.isFinite(tracking.eyeRatioX) ? tracking.eyeRatioX : 0.5,
+    eyeRatioY: Number.isFinite(tracking.eyeRatioY) ? tracking.eyeRatioY : 0.5,
+  } : null;
   return {
     url: pathToFileURL(assets.resolveAssetPath(file)).href, object: object || needsFollow, paused,
     width: rect.w / size.width, height: rect.h / size.height,
@@ -211,6 +234,9 @@ function visualFor(themeData, state, lowPower, size, pet) {
     ...(body ? { body } : {}),
     outfit: outfit.standing ? outfit : null,
     tint,
+    eyeId: theme?.eyeTracking?.ids?.eyes || null,
+    ...(eye ? { eye } : {}),
+    ...(reactionFile ? { reaction: true } : {}),
     accessories,
   };
 }
@@ -224,10 +250,16 @@ function createCompanionPetRuntime({
   let last = null;
   let observing = false;
   let disposed = false;
+  let eyeTimer = null;
+  let sleepTimer = null;
   // Electron forwards mouse moves of an ignored window only on macOS and Windows.
   const forwardsMouse = platform === "darwin" || platform === "win32";
   // Only Windows was seen to drop the page's mouseleave once the window catches the mouse.
   const watchesLeave = platform === "win32";
+
+  // ── sleep sequence ──────────────────────────────────────────────────────────
+  let cursorStillSince = Date.now();
+  let lastCursorPoint = null;
 
   function clampOptions(entry, allowEdgePinning = !!last?.options?.allowEdgePinning) {
     return { allowEdgePinning, theme: entry?.themeData?.theme || null };
@@ -389,13 +421,211 @@ function createCompanionPetRuntime({
     }
   }
 
+  function reactionEntry(theme, name) {
+    const entry = theme?.reactions?.[name];
+    if (!entry || typeof entry !== "object") return null;
+    const file = typeof entry.file === "string" && entry.file
+      ? entry.file
+      : (Array.isArray(entry.files) && typeof entry.files[0] === "string" ? entry.files[0] : null);
+    if (!file) return null;
+    const base = path.basename(file);
+    if (!SAFE_REACTION_FILE.test(base)) return null;
+    return { file: base, duration: Number.isFinite(entry.duration) ? entry.duration : null };
+  }
+
+  function startReaction(entry, resolved, fallbackDuration) {
+    if (!entry.themeData || !resolved || entry.win.isDestroyed()) return false;
+    const duration = Math.max(500, Math.min(20000, resolved.duration || fallbackDuration));
+    entry.reaction = { file: resolved.file, until: Date.now() + duration };
+    if (entry.reactionTimer) timers.clearTimeout(entry.reactionTimer);
+    entry.reactionTimer = timers.setTimeout(() => endReaction(entry), duration);
+    refreshVisual(entry);
+    send(entry);
+    return true;
+  }
+
+  function endReaction(entry) {
+    if (entry.reactionTimer) {
+      timers.clearTimeout(entry.reactionTimer);
+      entry.reactionTimer = null;
+    }
+    if (!entry.reaction) return;
+    entry.reaction = null;
+    if (entry.win.isDestroyed()) return;
+    refreshVisual(entry);
+    send(entry);
+  }
+
+  function eyeOffset(entry) {
+    const cfg = entry.visual && entry.visual.eye;
+    if (!cfg) return null;
+    const b = entry.win.getBounds();
+    const rectX = b.x + entry.visual.left * b.width;
+    const rectY = b.y + entry.visual.top * b.height;
+    const rectW = entry.visual.width * b.width;
+    const rectH = entry.visual.height * b.height;
+    if (![rectX, rectY, rectW, rectH].every(Number.isFinite) || rectW <= 0 || rectH <= 0) return null;
+    const point = screen.getCursorScreenPoint();
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
+    const relX = point.x - (rectX + rectW * cfg.eyeRatioX);
+    const relY = point.y - (rectY + rectH * cfg.eyeRatioY);
+    const dist = Math.hypot(relX, relY);
+    if (dist < 1) return { dx: 0, dy: 0 };
+    const scale = Math.min(1, dist / 300);
+    const max = cfg.maxOffset;
+    return {
+      dx: Math.max(-max * 0.85, Math.min(max * 0.85, (relX / dist) * max * scale)),
+      dy: Math.max(-max * 0.5, Math.min(max * 0.5, (relY / dist) * max * scale)),
+    };
+  }
+
+  function sleepTimings(entry) {
+    const t = entry.themeData?.theme?.timings || {};
+    const pick = (value, fallback) => (Number.isFinite(value) && value > 0 ? value : fallback);
+    return {
+      yawn: pick(t.yawnDuration, 3000),
+      wake: pick(t.wakeDuration, 1500),
+      deep: pick(t.deepSleepTimeout, 600000),
+      mouse: pick(t.mouseSleepTimeout, 60000),
+      collapse: 1000,
+    };
+  }
+
+  function hasStateFiles(entry, state) {
+    const binding = entry.themeData?.bindings?.[state];
+    return !!(binding && Array.isArray(binding.files) && binding.files.length);
+  }
+
+  function resolveSleepPhase(entry, wanted) {
+    const start = Math.max(0, SLEEP_PHASES.indexOf(wanted));
+    for (let i = start; i < SLEEP_PHASES.length; i++) if (hasStateFiles(entry, SLEEP_PHASES[i])) return SLEEP_PHASES[i];
+    return null;
+  }
+
+  function displayState(entry) {
+    const projected = entry.projected || "idle";
+    return projected === "idle" ? (entry.sleepPhase || "idle") : projected;
+  }
+
+  function applyDisplayState(entry) {
+    const next = displayState(entry);
+    if (entry.state === next) return;
+    entry.state = next;
+    if (entry.win.isDestroyed()) return;
+    refreshVisual(entry);
+    send(entry);
+  }
+
+  function setSleepPhase(entry, phase, duration) {
+    entry.sleepPhase = phase;
+    entry.sleepUntil = phase ? Date.now() + duration : 0;
+    applyDisplayState(entry);
+  }
+
+  function pollSleep() {
+    const now = Date.now();
+    const point = screen.getCursorScreenPoint();
+    if (point && (!lastCursorPoint || point.x !== lastCursorPoint.x || point.y !== lastCursorPoint.y)) {
+      lastCursorPoint = { x: point.x, y: point.y };
+      cursorStillSince = now;
+    }
+    for (const entry of entries.values()) {
+      if (entry.win.isDestroyed() || entry.reaction) continue;
+      const timings = sleepTimings(entry);
+      const projected = entry.projected || "idle";
+      if (projected !== "idle") {
+        if (!entry.sleepPhase) continue;
+        if (entry.sleepPhase === "waking") {
+          if (now >= entry.sleepUntil) setSleepPhase(entry, null, 0);
+          continue;
+        }
+        // Real work wakes the pet through the theme's wake artwork when it has one.
+        if (hasStateFiles(entry, "waking")) setSleepPhase(entry, "waking", timings.wake);
+        else setSleepPhase(entry, null, 0);
+        continue;
+      }
+      const phase = entry.sleepPhase;
+      if (phase === "waking") {
+        if (now >= entry.sleepUntil) setSleepPhase(entry, null, 0);
+        continue;
+      }
+      if (!phase) {
+        if (now - cursorStillSince < timings.mouse) continue;
+        const direct = entry.themeData?.theme?.sleepSequence?.mode === "direct";
+        const first = resolveSleepPhase(entry, direct ? "sleeping" : "yawning");
+        if (!first) continue;
+        setSleepPhase(entry, first, first === "yawning" ? timings.yawn : (first === "dozing" ? timings.deep : timings.collapse));
+        continue;
+      }
+      if (now < entry.sleepUntil) continue;
+      if (phase === "yawning") {
+        const next = resolveSleepPhase(entry, "dozing");
+        setSleepPhase(entry, next, next === "dozing" ? timings.deep : (next === "collapsing" ? timings.collapse : 0));
+      } else if (phase === "dozing") {
+        const next = resolveSleepPhase(entry, "collapsing");
+        setSleepPhase(entry, next, next === "collapsing" ? timings.collapse : 0);
+      } else if (phase === "collapsing") {
+        setSleepPhase(entry, resolveSleepPhase(entry, "sleeping"), 0);
+      }
+    }
+  }
+
+  function pollEyes() {
+    for (const entry of entries.values()) {
+      if (!entry.ready || entry.win.isDestroyed() || entry.reaction) continue;
+      const offset = eyeOffset(entry);
+      if (!offset) continue;
+      const dx = Math.round(offset.dx * 100) / 100;
+      const dy = Math.round(offset.dy * 100) / 100;
+      if (entry.eye && entry.eye.dx === dx && entry.eye.dy === dy) continue;
+      entry.eye = { dx, dy };
+      entry.win.webContents.send(EYE, dx, dy);
+    }
+  }
+
+  // The page counts clicks and reports the resolved gesture; the file is chosen here so the
+  // page can never ask for an arbitrary asset.
+  function click(event, payload) {
+    const entry = [...entries.values()].find(item => item.win.webContents === event.sender);
+    if (!entry || event.senderFrame !== event.sender.mainFrame) return;
+    const kind = payload && payload.kind;
+    if (kind !== "double" && kind !== "flail") return;
+    const theme = entry.themeData?.theme;
+    if (kind === "flail") {
+      startReaction(entry, reactionEntry(theme, "double"), 3500);
+      return;
+    }
+    const annoyed = reactionEntry(theme, "annoyed");
+    const side = reactionEntry(theme, payload && payload.side === "left" ? "clickLeft" : "clickRight");
+    const resolved = Math.random() < 0.5 && annoyed ? annoyed : (side || annoyed);
+    startReaction(entry, resolved, resolved === annoyed ? 3500 : 2500);
+  }
+
   function observe(active) {
     if (observing === active) return;
     observing = active;
     const method = active ? "on" : "removeListener";
     ipcMain[method](DRAG, drag);
     ipcMain[method](HIT, hit);
+    ipcMain[method](CLICK, click);
     for (const event of DISPLAY_EVENTS) screen[method](event, reclamp);
+    // unref: these polls must never be the reason a process stays alive.
+    if (active && !eyeTimer) {
+      eyeTimer = timers.setInterval(pollEyes, EYE_POLL_MS);
+      if (eyeTimer && typeof eyeTimer.unref === "function") eyeTimer.unref();
+    }
+    if (active && !sleepTimer) {
+      sleepTimer = timers.setInterval(pollSleep, SLEEP_POLL_MS);
+      if (sleepTimer && typeof sleepTimer.unref === "function") sleepTimer.unref();
+    }
+    if (!active && eyeTimer) {
+      timers.clearInterval(eyeTimer);
+      eyeTimer = null;
+    }
+    if (!active && sleepTimer) {
+      timers.clearInterval(sleepTimer);
+      sleepTimer = null;
+    }
   }
 
   // Deliberately the size read back from the window, not the requested one: the page sees the
@@ -419,7 +649,9 @@ function createCompanionPetRuntime({
 
   function refreshVisual(entry) {
     const bounds = entry.win.getBounds();
-    entry.visual = visualFor(entry.themeData, entry.state, entry.lowPower, bounds, entry.pet);
+    const reaction = entry.reaction && entry.reaction.until > Date.now() ? entry.reaction : null;
+    entry.visual = visualFor(entry.themeData, entry.state, entry.lowPower, bounds, entry.pet,
+      reaction ? { file: reaction.file } : {});
     // Without click-through (Linux) the whole window stays draggable, so the page must not
     // treat anything as transparent.
     if (entry.visual && !forwardsMouse) delete entry.visual.body;
@@ -447,7 +679,8 @@ function createCompanionPetRuntime({
         preload: path.join(__dirname, "preload-companion-pet.js") },
     });
     const entry = { win, pet, ready: false, shown: false, top: !!options.alwaysOnTop, ignoringMouse: true, wantsMouse: false,
-      requestedSize: { width: bounds.width, height: bounds.height } };
+      requestedSize: { width: bounds.width, height: bounds.height },
+      projected: "idle", sleepPhase: null, sleepUntil: 0, reaction: null, reactionTimer: null, eye: null };
     entries.set(pet.id, entry);
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("will-navigate", event => event.preventDefault());
@@ -497,6 +730,10 @@ function createCompanionPetRuntime({
     win.on("closed", () => {
       timers.clearInterval(entry.leaveTimer);
       entry.leaveTimer = null;
+      if (entry.reactionTimer) {
+        timers.clearTimeout(entry.reactionTimer);
+        entry.reactionTimer = null;
+      }
       if (entries.get(pet.id) === entry) entries.delete(pet.id);
       if (!entries.size) observe(false);
     });
@@ -548,10 +785,13 @@ function createCompanionPetRuntime({
         entry.themeData = loadVisualTheme(pet.theme, pet.variant, options.dark, loader);
         entry.key = key;
         entry.state = null;
+        entry.sleepPhase = null;
+        entry.sleepUntil = 0;
         geometryChanged = true;
       }
       const state = options.states instanceof Map ? options.states.get(pet.id) : options.states?.[pet.id];
-      const next = state || "idle";
+      entry.projected = state || "idle";
+      const next = displayState(entry);
       // A wardrobe change repaints the same artwork, so it refreshes without reloading the theme.
       const customKey = JSON.stringify([pet.outfit, pet.tint, pet.accessory, pet.mouthAccessory]);
       if (entry.state !== next || entry.lowPower !== !!options.lowPowerIdleMode || entry.customKey !== customKey) {

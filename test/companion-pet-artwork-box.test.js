@@ -48,8 +48,10 @@ function page() {
   const pet = {
     onVisual(callback) { this.callback = callback; },
     onPointer() {},
+    onEye() {},
     setHit() {},
     drag() {},
+    click() {},
   };
   Object.assign(context, { document, companionPet: pet });
   const src = path.join(__dirname, "../src");

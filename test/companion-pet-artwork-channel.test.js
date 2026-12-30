@@ -93,6 +93,8 @@ function runtimeWith(themeObject) {
   const win = wins.at(-1);
   win.handlers["did-finish-load"]();
   const visual = sent.filter(m => m.channel === "companion:visual").at(-1);
+  // The runtime polls the cursor and the sleep sequence; without this the test process never exits.
+  runtime.dispose();
   return { visual: visual && visual.payload, win, sent };
 }
 

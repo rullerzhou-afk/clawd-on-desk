@@ -62,11 +62,13 @@ function page() {
     });
   }
   const pet = {
-    hits: [], drags: [],
+    hits: [], drags: [], eyes: [], clicks: [],
     onVisual(callback) { this.callback = callback; },
     onPointer(callback) { this.pointerCallback = callback; },
+    onEye(callback) { this.eyeCallback = callback; },
     setHit(value) { this.hits.push(value); },
     drag(...args) { this.drags.push(args); },
+    click(payload) { this.clicks.push(payload); },
   };
   Object.assign(context, { document, companionPet: pet });
   const src = path.join(__dirname, "../src");
