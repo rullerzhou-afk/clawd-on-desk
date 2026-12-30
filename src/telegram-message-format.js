@@ -400,11 +400,11 @@ function renderLink(node, writer, context) {
   writer.close("a");
   let hostname = "";
   try { hostname = new URL(normalized).hostname; } catch {}
-  const labelLower = label.toLowerCase();
-  if (hostname && !labelLower.includes(hostname.toLowerCase()) && label !== normalized) {
-    writer.writePair(` (${hostname})`, ` (${normalized})`, {
-      atomic: true,
-    });
+  // HTML keeps the href even when the label already identifies the host.
+  // The plain fallback needs the full destination unless the label is that URL.
+  if (sanitizeTelegramUrl(label) !== normalized) {
+    const showHost = hostname && !label.toLowerCase().includes(hostname.toLowerCase());
+    writer.writePair(showHost ? ` (${hostname})` : "", ` (${normalized})`, { atomic: true });
   }
 }
 
