@@ -60,10 +60,16 @@ window.companionPet.onVisual(visual => {
   const generation = ++sequence;
   const source = visual.url + "?_t=" + generation;
   const el = document.createElement(visual.object ? "object" : "img");
+  // Same rules as the main pet's applyNormalizedLayoutStyle: the artwork is anchored to the
+  // bottom edge, and an <img> keeps its own aspect ratio instead of being stretched into the
+  // computed box. Pinning top plus a fixed height pushes themes whose rect starts below the
+  // window origin (imported Codex pets) out of view.
   el.style.width = (visual.width * 100) + "%";
-  el.style.height = (visual.height * 100) + "%";
   el.style.left = (visual.left * 100) + "%";
-  el.style.top = (visual.top * 100) + "%";
+  el.style.top = "auto";
+  el.style.bottom = ((1 - visual.top - visual.height) * 100) + "%";
+  if (el.tagName === "IMG") el.style.height = "auto";
+  else el.style.height = (visual.height * 100) + "%";
   if (visual.object) {
     el.type = "image/svg+xml";
     el.data = source;

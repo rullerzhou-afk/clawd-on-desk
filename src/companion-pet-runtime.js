@@ -120,8 +120,12 @@ function visualFor(themeData, state, lowPower, size) {
   if (!file) return null;
   const paused = state === "sleeping" || (lowPower && state === "idle");
   const scripted = !!(theme._builtin && theme.trustedRuntime?.scriptedSvgFiles?.includes(file));
+  // A theme can force the document-backed channel for every SVG it ships. Imported Codex pets
+  // declare rendering.svgChannel: "object" because their spritesheet animation only runs inside
+  // a live SVG document; as an <img> the pet never appears.
+  const forceObject = theme?.rendering?.svgChannel === "object" && /\.svg$/i.test(file);
   // Idle companion pets never run a theme's eye-tracking script.
-  const object = scripted && state !== "idle" && !paused;
+  const object = (scripted && state !== "idle" && !paused) || forceObject;
   const rect = getAssetRectScreen(theme, { ...size, x: 0, y: 0 }, key, file);
   const body = bodyFor(themeData, key, file, size);
   return {
