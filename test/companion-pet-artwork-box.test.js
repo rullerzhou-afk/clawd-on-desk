@@ -27,6 +27,7 @@ function page() {
   });
   const body = target({ replaceChildren() {}, setPointerCapture() {}, releasePointerCapture() {} });
   const documentElement = target({ clientWidth: 280, clientHeight: 280 });
+  const nodes = new Map();
   const document = target({
     body,
     documentElement,
@@ -35,7 +36,15 @@ function page() {
       created.push(el);
       return el;
     },
+    getElementById: id => nodes.get(id) || null,
   });
+  for (const id of ["companion-media", "companion-accessory-head", "companion-accessory-mouth"]) {
+    nodes.set(id, {
+      tagName: id.includes("accessory") ? "IMG" : "DIV",
+      style: {}, dataset: {}, isConnected: true,
+      addEventListener() {}, replaceChildren() {},
+    });
+  }
   const pet = {
     onVisual(callback) { this.callback = callback; },
     onPointer() {},
