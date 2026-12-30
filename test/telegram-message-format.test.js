@@ -54,6 +54,15 @@ test("redaction placeholders and raw Telegram tags remain escaped literal text",
   assert.match(message.html, /&lt;script&gt;x&lt;\/script&gt;/);
 });
 
+test("plain fallback keeps a link target even when its label names the host", () => {
+  const message = renderTelegramMarkdown("[example.com guide](https://example.com/docs/setup#install)");
+  assert.equal(message.html, '<a href="https://example.com/docs/setup#install">example.com guide</a>');
+  assert.equal(message.plainText, "example.com guide (https://example.com/docs/setup#install)");
+
+  const same = renderTelegramMarkdown("[https://example.com](https://example.com/)");
+  assert.equal(same.plainText, "https://example.com");
+});
+
 test("allows only credential-free HTTP links and visibly degrades rejected links and images", () => {
   const safe = renderTelegramMarkdown("[docs](https://example.com/a?x=1&y=2)");
   assert.match(safe.html, /<a href="https:\/\/example\.com\/a\?x=1&amp;y=2">docs<\/a> \(example\.com\)/);
