@@ -5,6 +5,25 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { atomicWriteJson } = require("./quota-credential-store");
 const { isValidDisplaySnapshot } = require("./work-area");
+const {
+  isPetOutfitId,
+  isPetTintId,
+  isPetAccessoryId,
+  isPetMouthAccessoryId,
+} = require("./pet-customization-catalog");
+
+// Per-pet wardrobe selections. Stored as stable ids only; the companion runtime resolves them
+// against the pet's own theme, so an id the theme cannot render simply shows as "none".
+const CUSTOM_KEYS = Object.freeze(["outfit", "tint", "accessory", "mouthAccessory"]);
+
+function isCustomId(key, value) {
+  if (typeof value !== "string") return false;
+  if (key === "outfit") return value === "none" || isPetOutfitId(value);
+  if (key === "tint") return isPetTintId(value);
+  if (key === "accessory") return isPetAccessoryId(value);
+  if (key === "mouthAccessory") return isPetMouthAccessoryId(value);
+  return false;
+}
 
 const empty = () => ({ version: 1, enabled: false, pets: [], assignments: {} });
 const newId = () => crypto.randomBytes(4).toString("hex");
@@ -23,6 +42,7 @@ function nameOf(name) {
 
 function petDefaults(id, name) {
   return { id, name: nameOf(name), visible: true, theme: "clawd", variant: "default", size: "P:9",
+    outfit: "none", tint: "none", accessory: "none", mouthAccessory: "none",
     x: 0, y: 0, positionSaved: false, positionDisplay: null };
 }
 
@@ -35,6 +55,11 @@ function validate(data) {
       || typeof p.visible !== "boolean" || !isThemeKey(p.theme) || !isThemeKey(p.variant) || !isSize(p.size)
       || !Number.isFinite(p.x) || !Number.isFinite(p.y) || typeof p.positionSaved !== "boolean"
       || (p.positionDisplay !== null && !isValidDisplaySnapshot(p.positionDisplay))) throw new Error("Invalid pet");
+    // Catalogs written before per-pet wardrobe support simply lack these keys, and an id that no
+    // longer exists must never lock the whole catalog: normalize instead of throwing.
+    for (const key of CUSTOM_KEYS) {
+      if (!isCustomId(key, p[key])) p[key] = "none";
+    }
     p.name = nameOf(p.name);
     ids.add(p.id);
   }
@@ -132,7 +157,7 @@ function createCompanionPetsStore(directory, sizes) {
     }
   }
 
-  function update({ op, id, name, enabled, visible, theme, size, agentId, position }) {
+  function update({ op, id, name, enabled, visible, theme, variant, value, size, agentId, position }) {
     if (locked) throw new Error("Pet catalog is read-only");
     const next = structuredClone(catalog);
     const pet = next.pets.find(p => p.id === id);
@@ -151,6 +176,14 @@ function createCompanionPetsStore(directory, sizes) {
     else if (op === "visibility") pet.visible = visible;
     else if (op === "rename") pet.name = nameOf(name);
     else if (op === "theme") { pet.theme = theme; pet.variant = "default"; }
+    else if (op === "variant") {
+      if (!isThemeKey(variant)) throw new Error("Unknown variant");
+      pet.variant = variant;
+    }
+    else if (CUSTOM_KEYS.includes(op)) {
+      if (!isCustomId(op, value)) throw new Error(`Unknown ${op}`);
+      pet[op] = value;
+    }
     else if (op === "size") pet.size = size;
     else if (op === "position") Object.assign(pet, {
       x: position.x, y: position.y, positionDisplay: position.positionDisplay, positionSaved: true,
