@@ -42,13 +42,33 @@ function page() {
     releasePointerCapture: id => captures.released.push(id),
   });
   const documentElement = fakeTarget({ clientWidth: 280, clientHeight: 280 });
-  const document = fakeTarget({ body, documentElement, createElement: () => ({ style: {}, isConnected: true, addEventListener() {} }) });
+  const nodes = new Map();
+  const document = fakeTarget({
+    body,
+    documentElement,
+    createElement: tag => {
+      const el = { tagName: String(tag).toUpperCase(), style: {}, isConnected: true, addEventListener() {} };
+      nodes.set("created-" + nodes.size, el);
+      return el;
+    },
+    // The page resolves its media and wardrobe layers by id when it loads.
+    getElementById: id => nodes.get(id) || null,
+  });
+  for (const id of ["companion-media", "companion-accessory-head", "companion-accessory-mouth"]) {
+    nodes.set(id, {
+      tagName: id.includes("accessory") ? "IMG" : "DIV",
+      style: {}, dataset: {}, isConnected: true,
+      addEventListener() {}, replaceChildren() {},
+    });
+  }
   const pet = {
-    hits: [], drags: [],
+    hits: [], drags: [], eyes: [], clicks: [],
     onVisual(callback) { this.callback = callback; },
     onPointer(callback) { this.pointerCallback = callback; },
+    onEye(callback) { this.eyeCallback = callback; },
     setHit(value) { this.hits.push(value); },
     drag(...args) { this.drags.push(args); },
+    click(payload) { this.clicks.push(payload); },
   };
   Object.assign(context, { document, companionPet: pet });
   const src = path.join(__dirname, "../src");

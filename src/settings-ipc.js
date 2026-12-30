@@ -876,6 +876,29 @@ function registerSettingsIpc(options = {}) {
     }
   });
 
+  // Companion pets only need a plain local theme list. This deliberately skips the decoration
+  // passes above, and never lets one unreadable theme blank the whole list.
+  handle("settings:companion-themes", () => {
+    const byId = new Map();
+    try {
+      for (const theme of themeLoader.discoverThemes()) {
+        byId.set(theme.id, { id: theme.id, name: theme.name, variants: [], capabilities: {} });
+      }
+      for (const meta of themeLoader.listThemesWithMetadata()) {
+        const base = byId.get(meta.id) || { id: meta.id, name: meta.name, variants: [], capabilities: {} };
+        byId.set(meta.id, {
+          id: meta.id,
+          name: meta.name || base.name,
+          variants: Array.isArray(meta.variants) ? meta.variants.map(v => ({ id: v.id, name: v.name })) : [],
+          capabilities: meta.capabilities || {},
+        });
+      }
+    } catch (err) {
+      console.warn("Clawd: settings:companion-themes failed:", err && err.message);
+    }
+    return [...byId.values()];
+  });
+
   // Official theme catalog + installed-state list. List-level `catalogStatus`
   // (offline/invalid) is separate from each card's per-theme state.
   handle("settings:list-official-themes", async (event) => {

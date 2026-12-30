@@ -95,7 +95,8 @@ test("imports prior pet ids, tool ownership and individual preferences exactly o
   assert.equal(catalog.enabled, true);
   assert.deepEqual(catalog.assignments, { codex: pet.id });
   assert.deepEqual(pet, {id: pet.id, name: "Snow", theme:"calico",variant:"night",size:"P:18",x:40,y:32,
-    positionSaved:true,positionDisplay:null,visible:false});
+    positionSaved:true,positionDisplay:null,visible:false,
+    outfit:"none",tint:"none",accessory:"none",mouthAccessory:"none"});
   assert.deepEqual(createCompanionPetsStore(dir).snapshot(), catalog);
   assert.deepEqual(JSON.parse(fs.readFileSync(file)), legacy);
 });

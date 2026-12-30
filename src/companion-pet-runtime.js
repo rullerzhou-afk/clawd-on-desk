@@ -5,9 +5,18 @@ const { pathToFileURL } = require("node:url");
 const themeLoader = require("./theme-loader");
 const { buildStateBindings, resolveVisualBinding } = require("./state-visual-resolver");
 const { buildDisplaySnapshot, findMatchingDisplay } = require("./work-area");
-const { getAssetRectScreen, fitViewBoxIntoRect, resolveViewBox } = require("./hit-geometry");
+const { getAssetRectScreen, fitViewBoxIntoRect, resolveViewBox, usesObjectChannel } = require("./hit-geometry");
 const { createHitboxRuntime, resolveHitBoxForSvg } = require("./state-hitbox-resolver");
 const { getProportionalPixelSize } = require("./size-utils");
+const miniGeometry = require("./companion-mini-geometry");
+const {
+  resolvePetOutfitPayload,
+  resolvePetTintPayload,
+  buildPetAccessoryPayload,
+  buildPetMouthAccessoryPayload,
+} = require("./pet-customization-catalog");
+const { resolveAccessoryDescriptor } = require("./pet-accessory-descriptor");
+const { computeStaticAccessoryLayout } = require("./pet-accessory-layout");
 const { computeStableVisibleContentMargins, getRestClampMargins } = require("./visible-margins");
 const { IME_EDIT_PET_FADE_OPACITY } = require("./topmost-runtime");
 
@@ -20,6 +29,34 @@ const DISPLAY_EVENTS = ["display-added", "display-removed", "display-metrics-cha
 // mouse, so there, while a pet holds the mouse for its body, the main process checks the
 // cursor and sends its position once the cursor is outside the window.
 const LEAVE_CHECK_MS = 100;
+const EYE = "companion:eye";
+const CLICK = "companion:click";
+// Eye tracking polls the global cursor, so it runs slower than the leave check.
+const EYE_POLL_MS = 80;
+// The sleep sequence only needs second-level resolution.
+const SLEEP_POLL_MS = 1000;
+const SAFE_REACTION_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/;
+const SLEEP_PHASES = ["yawning", "dozing", "collapsing", "sleeping"];
+// Docking: a pet released this close to a screen edge snaps into the corner and peeks out while
+// the pointer is over it.
+const MINI_CLIP = "companion:mini-clip";
+const MINI_MODE = "companion:mini-mode-change";
+// Peek transitions are rate limited so a pet straddling two displays can never oscillate.
+const MINI_TOGGLE_COOLDOWN_MS = 250;
+const MINI_MIN_DISPLAY_MS = 400;
+const MINI_AUTO_RETURN_MS = 4000;
+// The main pet's state mapping for a docked pet.
+const MINI_STATES = {
+  notification: "mini-alert",
+  attention: "mini-happy",
+  happy: "mini-happy",
+  working: "mini-working",
+  executing: "mini-working",
+  thinking: "mini-working",
+  juggling: "mini-working",
+  idle: "mini-idle",
+  sleeping: "mini-sleep",
+};
 
 function resolvePixelSize(sizeKey, area, sizes) {
   if (typeof sizeKey === "string" && /^P:\d+(?:\.\d+)?$/.test(sizeKey)) {
@@ -109,26 +146,145 @@ function bodyFor(themeData, key, file, size) {
   return { left: left / size.width, top: top / size.height, right: right / size.width, bottom: bottom / size.height };
 }
 
-function visualFor(themeData, state, lowPower, size) {
+// Resolves one wardrobe slot against this pet's own theme: the payload the page draws, the
+// placement the main process computed for it, and the animated part it may follow.
+function slotFor(theme, field, payload, file, viewBox, mediaBox, stageSize) {
+  if (!payload || payload.id === "none" || !payload.assetFile || !viewBox || !mediaBox) {
+    return { payload, layout: null, follow: null };
+  }
+  const attachments = theme?.customization?.[field];
+  if (!attachments) return { payload, layout: null, follow: null };
+  let descriptor = null;
+  try { descriptor = resolveAccessoryDescriptor({ attachments, itemId: payload.id, file }); } catch { return { payload, layout: null, follow: null }; }
+  if (!descriptor || typeof descriptor !== "object" || descriptor.visibility === "hidden") {
+    return { payload, layout: null, follow: null };
+  }
+  const frame = descriptor.staticFrame;
+  let layout = null;
+  if (frame && typeof frame === "object") {
+    try {
+      layout = computeStaticAccessoryLayout({
+        mediaBox,
+        viewBox,
+        frame,
+        accessory: { aspect: payload.aspect, widthScale: payload.widthScale, offsetY: payload.offsetY },
+        stageSize,
+      });
+    } catch { layout = null; }
+  }
+  let follow = null;
+  const target = descriptor.followTarget;
+  if (target && typeof target === "object" && target.frame && typeof target.id === "string"
+    && /^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$/.test(target.id)) {
+    const f = target.frame;
+    if ([f.cx, f.baseY, f.width].every(Number.isFinite) && f.width > 0) {
+      follow = {
+        id: target.id,
+        frame: { cx: f.cx, baseY: f.baseY, width: f.width },
+        normalizeReflection: target.normalizeReflection === "x" ? "x" : null,
+      };
+    }
+  }
+  if (layout && layout.matrix) {
+    const { a, b, c, d, e, f } = layout.matrix;
+    layout = [a, b, c, d, e, f, layout.width, layout.height].every(Number.isFinite)
+      ? { matrix: [a, b, c, d, e, f], width: layout.width, height: layout.height }
+      : null;
+  } else {
+    layout = null;
+  }
+  return { payload, layout, follow };
+}
+
+function visualFor(themeData, state, lowPower, size, pet, options = {}) {
   const { theme, bindings, assets } = themeData;
+  // A docked pet plays the theme's own mini artwork; the caller already resolved the mini state.
+  const mini = options.mini === true;
+  const effective = typeof options.state === "string" && options.state ? options.state : state;
   // The standard full-size completion artwork is bound to "attention";
   // waiting for a decision uses the separate "notification" artwork.
-  let key = state;
-  if (state === "happy" && !bindings.happy?.files.length) key = "attention";
-  if (["thinking", "juggling", "executing"].includes(state) && !bindings[state]?.files.length) key = "working";
-  const file = resolveVisualBinding(key, bindings, { pickStateFile: files => files[0] });
+  let key = effective;
+  if (!mini) {
+    if (effective === "happy" && !bindings.happy?.files.length) key = "attention";
+    if (["thinking", "juggling", "executing"].includes(effective) && !bindings[effective]?.files.length) key = "working";
+  } else if (!bindings[effective]?.files?.length) {
+    key = "mini-idle";
+  }
+  // A reaction plays a specific artwork file instead of the state's own binding.
+  const reactionFile = typeof options.file === "string" && options.file ? path.basename(options.file) : null;
+  const file = reactionFile || resolveVisualBinding(key, bindings, { pickStateFile: files => files[0] });
   if (!file) return null;
-  const paused = state === "sleeping" || (lowPower && state === "idle");
+  const paused = !reactionFile && (effective === "sleeping" || (lowPower && effective === "idle"));
   const scripted = !!(theme._builtin && theme.trustedRuntime?.scriptedSvgFiles?.includes(file));
+  // Wardrobe is resolved against this pet's own theme, never the main pet's active theme.
+  const outfit = resolvePetOutfitPayload(pet ? { [theme._id]: pet.outfit } : null, theme);
+  const tint = resolvePetTintPayload(pet?.tint, theme);
+  const headPayload = buildPetAccessoryPayload(pet?.accessory, theme);
+  const mouthPayload = buildPetMouthAccessoryPayload(pet?.mouthAccessory, theme);
+  // An outfit repaints the artwork's own SVG nodes, so that file must be document-backed.
+  const needsObject = !!outfit.standing && /\.svg$/i.test(file);
+  // A theme can force the document-backed channel for every SVG it ships. Imported Codex pets
+  // declare rendering.svgChannel: "object" because their spritesheet animation only runs inside
+  // a live SVG document; as an <img> the pet never appears.
+  const forceObject = theme?.rendering?.svgChannel === "object" && /\.svg$/i.test(file);
+  // Eye tracking needs the artwork's own SVG document, so those files are document-backed too.
+  const tracking = theme?.eyeTracking;
+  const eyeStates = tracking && tracking.enabled && Array.isArray(tracking.states) ? tracking.states : [];
+  const eyeTracked = !reactionFile && !paused && eyeStates.includes(effective) && /\.svg$/i.test(file);
+  // Mini artwork follows the theme's own channel rules, exactly like the main pet's renderer.
+  const objectChannel = mini && usesObjectChannel(theme, key, file);
   // Idle companion pets never run a theme's eye-tracking script.
-  const object = scripted && state !== "idle" && !paused;
+  const object = (scripted && effective !== "idle" && !paused) || forceObject || needsObject || eyeTracked || objectChannel;
   const rect = getAssetRectScreen(theme, { ...size, x: 0, y: 0 }, key, file);
   const body = bodyFor(themeData, key, file, size);
+  const viewBox = resolveViewBox(theme, key, file);
+  // Mini artwork is laid out by objectScale, and <object>/<img> use two different boxes. The page
+  // applies the ratios; the wardrobe layout is computed against the element box of the channel
+  // the page will actually use.
+  const objectScale = mini ? miniGeometry.objectScaleBox(theme, file, size, viewBox) : null;
+  // The page only applies what it is handed: measuring the element box there would drift
+  // whenever the drawn artwork is letterboxed inside its asset rectangle.
+  const mediaBoxFor = objectChannel => (objectScale
+    ? objectScale.boxFor(objectChannel)
+    : { x: rect.x, y: rect.y, width: rect.w, height: rect.h });
+  const stageSize = { width: size.width, height: size.height };
+  const accessoriesFor = objectChannel => {
+    const mediaBox = mediaBoxFor(objectChannel);
+    return {
+      head: slotFor(theme, "accessories", headPayload, file, viewBox, mediaBox, stageSize),
+      mouth: slotFor(theme, "mouthAccessories", mouthPayload, file, viewBox, mediaBox, stageSize),
+    };
+  };
+  let accessories = accessoriesFor(object);
+  // Following an animated body part needs the artwork's own SVG document.
+  let needsFollow = !!(accessories.head.follow || accessories.mouth.follow);
+  if (needsFollow && !object) {
+    // The page will use the document channel after all, so the wardrobe is laid out against it.
+    accessories = accessoriesFor(true);
+    needsFollow = !!(accessories.head.follow || accessories.mouth.follow);
+  }
+  const eye = eyeTracked && tracking.ids ? {
+    ids: { eyes: tracking.ids.eyes || null, body: tracking.ids.body || null, shadow: tracking.ids.shadow || null },
+    bodyScale: Number.isFinite(tracking.bodyScale) ? tracking.bodyScale : 0,
+    shadowStretch: Number.isFinite(tracking.shadowStretch) ? tracking.shadowStretch : 0,
+    shadowShift: Number.isFinite(tracking.shadowShift) ? tracking.shadowShift : 0,
+    maxOffset: Number.isFinite(tracking.maxOffset) ? tracking.maxOffset : 3,
+    eyeRatioX: Number.isFinite(tracking.eyeRatioX) ? tracking.eyeRatioX : 0.5,
+    eyeRatioY: Number.isFinite(tracking.eyeRatioY) ? tracking.eyeRatioY : 0.5,
+  } : null;
   return {
-    url: pathToFileURL(assets.resolveAssetPath(file)).href, object, paused,
+    url: pathToFileURL(assets.resolveAssetPath(file)).href, object: object || needsFollow, paused,
+    file, state: key,
     width: rect.w / size.width, height: rect.h / size.height,
     left: rect.x / size.width, top: rect.y / size.height,
     ...(body ? { body } : {}),
+    outfit: outfit.standing ? outfit : null,
+    tint,
+    eyeId: theme?.eyeTracking?.ids?.eyes || null,
+    ...(eye ? { eye } : {}),
+    ...(reactionFile ? { reaction: true } : {}),
+    ...(objectScale ? { objectScale: { object: objectScale.object, img: objectScale.img } } : {}),
+    accessories,
   };
 }
 
@@ -141,10 +297,16 @@ function createCompanionPetRuntime({
   let last = null;
   let observing = false;
   let disposed = false;
+  let eyeTimer = null;
+  let sleepTimer = null;
   // Electron forwards mouse moves of an ignored window only on macOS and Windows.
   const forwardsMouse = platform === "darwin" || platform === "win32";
   // Only Windows was seen to drop the page's mouseleave once the window catches the mouse.
   const watchesLeave = platform === "win32";
+
+  // ── sleep sequence ──────────────────────────────────────────────────────────
+  let cursorStillSince = Date.now();
+  let lastCursorPoint = null;
 
   function clampOptions(entry, allowEdgePinning = !!last?.options?.allowEdgePinning) {
     return { allowEdgePinning, theme: entry?.themeData?.theme || null };
@@ -174,16 +336,95 @@ function createCompanionPetRuntime({
   // written, and setPosition writes that read-back size back, so a dragged pet would grow with
   // every move. The runtime therefore remembers the size it requested and always writes that.
   function applyBounds(entry, bounds) {
-    entry.win.setBounds(bounds);
-    entry.requestedSize = { width: bounds.width, height: bounds.height };
+    const rect = {
+      x: Math.round(bounds.x), y: Math.round(bounds.y),
+      width: Math.round(bounds.width), height: Math.round(bounds.height),
+    };
+    entry.logical = rect;
+    entry.requestedSize = { width: rect.width, height: rect.height };
+    if (entry.win.isDestroyed()) return;
+    entry.win.setBounds(rect);
+  }
+
+  function sameRect(a, b) {
+    return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+  }
+
+  function topologySignature(displays) {
+    return (displays || []).map(d => {
+      const b = d && d.bounds;
+      const w = d && d.workArea;
+      return [d && d.id, b && b.x, b && b.y, b && b.width, b && b.height,
+        w && w.x, w && w.y, w && w.width, w && w.height].join(",");
+    }).join("|");
+  }
+
+  // One logical rect per pet is the truth while it is docked. Every reader (seam clip, pointer,
+  // eye offset, body rectangle) uses it and the physical window is reconciled towards it, so a
+  // frame the OS happened to drop can never make a docked edge look like it moved.
+  function logicalBounds(entry) {
+    if (!entry.logical) {
+      const b = entry.win.getBounds();
+      entry.logical = { x: b.x, y: b.y, width: b.width, height: b.height };
+    }
+    return entry.logical;
+  }
+
+  // Ask the OS for the logical rect; a bounded retry covers a dropped intermediate frame, and
+  // adopting the physical rect afterwards keeps the two from disagreeing forever.
+  function reconcile(entry, attempts = 3) {
+    if (entry.win.isDestroyed()) return;
+    const want = logicalBounds(entry);
+    let actual = entry.win.getBounds();
+    for (let i = 0; i < attempts; i++) {
+      if (sameRect(actual, want)) return;
+      entry.win.setBounds(want);
+      actual = entry.win.getBounds();
+    }
+    if (sameRect(actual, want)) return;
+    // A docked pet keeps its snap as the truth: adopting a refused position would make every
+    // later animation start from the gap and land back in it.
+    if (entry.mini && entry.mini.snap) return;
+    entry.logical = { x: actual.x, y: actual.y, width: actual.width, height: actual.height };
+    entry.requestedSize = { width: actual.width, height: actual.height };
   }
 
   function reclamp() {
+    const displays = screen.getAllDisplays();
+    const signature = topologySignature(displays);
     for (const entry of entries.values()) {
-      const b = entry.win.getBounds();
+      const b = logicalBounds(entry);
       const area = screen.getDisplayMatching(b).workArea;
       const size = resolvePixelSize(entry.pet.size, area, sizes);
-      applyBounds(entry, clamp({ ...b, ...size }, area, clampOptions(entry)));
+      const mini = entry.mini;
+      if (mini && !mini.exiting && mini.snap) {
+        // Only a real topology change may move a docked pet. Otherwise the frozen snap rect
+        // stands and the window is merely reconciled towards it.
+        if (signature !== mini.topology) {
+          const display = displays.find(item => item && item.id === mini.displayId) || null;
+          if (display) {
+            const snapSize = { width: mini.snap.width, height: mini.snap.height };
+            mini.workArea = display.workArea;
+            const x = miniGeometry.calcMiniX(display.workArea, snapSize, mini.edge, mini.ratio);
+            const y = miniGeometry.clampMiniY(display.workArea, mini.snap.y, snapSize.height);
+            mini.snap = { x, y, width: snapSize.width, height: snapSize.height };
+            mini.currentMiniX = x;
+            mini.seamBoundary = seamBoundaryFor(display, mini.edge, { y, height: snapSize.height }, displays);
+          }
+          mini.topology = signature;
+        }
+        const snap = mini.snap;
+        const target = mini.peeked
+          ? { width: snap.width, height: snap.height, y: snap.y,
+            x: miniGeometry.peekTargetX(snap.x, mini.edge, miniGeometry.peekMotion(entry.themeData && entry.themeData.theme, snap, "peek").offset) }
+          : { width: snap.width, height: snap.height, x: snap.x, y: snap.y };
+        // Same rule as the main pet: never rewrite a rect the window already has.
+        if (!sameRect(b, target)) applyBounds(entry, target);
+        reconcile(entry);
+        emitMini(entry);
+      } else {
+        applyBounds(entry, clamp({ ...b, ...size }, area, clampOptions(entry)));
+      }
       refreshVisualIfResized(entry);
       sendPointer(entry);
     }
@@ -220,7 +461,7 @@ function createCompanionPetRuntime({
     entry.leaveTimer = timers.setInterval(() => {
       // A drag or an open menu holds the mouse until it ends, and each sends the pointer itself.
       if (entry.drag || entry.menuOpen || entry.win.isDestroyed()) return;
-      if (!pointerInWindow(entry.win)) sendPointer(entry);
+      if (!pointerInWindow(entry)) sendPointer(entry);
     }, LEAVE_CHECK_MS);
   }
 
@@ -243,7 +484,7 @@ function createCompanionPetRuntime({
   // a body rectangle the whole window takes the mouse, so it is the body.
   function bodyRectOnScreen(entry) {
     if (!entry.visual) return null;
-    const b = entry.win.getBounds();
+    const b = logicalBounds(entry);
     const body = entry.visual.body;
     if (!body) return { x: b.x, y: b.y, width: b.width, height: b.height };
     return {
@@ -265,9 +506,14 @@ function createCompanionPetRuntime({
   function drag(event, phase, point) {
     const entry = [...entries.values()].find(item => item.win.webContents === event.sender);
     if (!entry || event.senderFrame !== event.sender.mainFrame) return;
+    // A docked pet is not draggable; a click is what brings it back out.
+    if (entry.mini && !entry.mini.exiting) return;
     if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
     if (phase === "start") {
-      const current = entry.win.getBounds();
+      const current = logicalBounds(entry);
+      // Grabbing a pet that is still flying out of a corner drops the mini context entirely, so
+      // the page never keeps a stale seam clip or mirror.
+      abortMini(entry);
       // Only the start position is kept. Every move reads the size from entry.requestedSize, so a
       // reclamp or a size change during the drag still applies.
       entry.drag = { point, origin: { x: current.x, y: current.y } };
@@ -294,6 +540,9 @@ function createCompanionPetRuntime({
     const display = screen.getDisplayMatching(b);
     const saved = clamp(b, display.workArea, clampOptions(entry));
     applyBounds(entry, saved);
+    // The corner is judged against where the pet was released, not against the clamped rect: a
+    // window that never rests past an edge could otherwise never reach the snap zone.
+    updateMiniFromDrag(entry, b);
     refreshVisualIfResized(entry);
     // A fallback switched on during the drag takes effect now that the mouse is released.
     updateMouse(entry);
@@ -306,37 +555,505 @@ function createCompanionPetRuntime({
     }
   }
 
+  function reactionEntry(theme, name) {
+    const entry = theme?.reactions?.[name];
+    if (!entry || typeof entry !== "object") return null;
+    const file = typeof entry.file === "string" && entry.file
+      ? entry.file
+      : (Array.isArray(entry.files) && typeof entry.files[0] === "string" ? entry.files[0] : null);
+    if (!file) return null;
+    const base = path.basename(file);
+    if (!SAFE_REACTION_FILE.test(base)) return null;
+    return { file: base, duration: Number.isFinite(entry.duration) ? entry.duration : null };
+  }
+
+  function startReaction(entry, resolved, fallbackDuration) {
+    if (!entry.themeData || !resolved || entry.win.isDestroyed()) return false;
+    const duration = Math.max(500, Math.min(20000, resolved.duration || fallbackDuration));
+    entry.reaction = { file: resolved.file, until: Date.now() + duration };
+    if (entry.reactionTimer) timers.clearTimeout(entry.reactionTimer);
+    entry.reactionTimer = timers.setTimeout(() => endReaction(entry), duration);
+    refreshVisual(entry);
+    send(entry);
+    return true;
+  }
+
+  function endReaction(entry) {
+    if (entry.reactionTimer) {
+      timers.clearTimeout(entry.reactionTimer);
+      entry.reactionTimer = null;
+    }
+    if (!entry.reaction) return;
+    entry.reaction = null;
+    if (entry.win.isDestroyed()) return;
+    refreshVisual(entry);
+    send(entry);
+  }
+
+  function eyeOffset(entry) {
+    const cfg = entry.visual && entry.visual.eye;
+    if (!cfg) return null;
+    const b = logicalBounds(entry);
+    const rectX = b.x + entry.visual.left * b.width;
+    const rectY = b.y + entry.visual.top * b.height;
+    const rectW = entry.visual.width * b.width;
+    const rectH = entry.visual.height * b.height;
+    if (![rectX, rectY, rectW, rectH].every(Number.isFinite) || rectW <= 0 || rectH <= 0) return null;
+    const point = screen.getCursorScreenPoint();
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
+    const relX = point.x - (rectX + rectW * cfg.eyeRatioX);
+    const relY = point.y - (rectY + rectH * cfg.eyeRatioY);
+    const dist = Math.hypot(relX, relY);
+    if (dist < 1) return { dx: 0, dy: 0 };
+    const scale = Math.min(1, dist / 300);
+    const max = cfg.maxOffset;
+    return {
+      dx: Math.max(-max * 0.85, Math.min(max * 0.85, (relX / dist) * max * scale)),
+      dy: Math.max(-max * 0.5, Math.min(max * 0.5, (relY / dist) * max * scale)),
+    };
+  }
+
+  function sleepTimings(entry) {
+    const t = entry.themeData?.theme?.timings || {};
+    const pick = (value, fallback) => (Number.isFinite(value) && value > 0 ? value : fallback);
+    return {
+      yawn: pick(t.yawnDuration, 3000),
+      wake: pick(t.wakeDuration, 1500),
+      deep: pick(t.deepSleepTimeout, 600000),
+      mouse: pick(t.mouseSleepTimeout, 60000),
+      collapse: 1000,
+    };
+  }
+
+  function hasStateFiles(entry, state) {
+    const binding = entry.themeData?.bindings?.[state];
+    return !!(binding && Array.isArray(binding.files) && binding.files.length);
+  }
+
+  function resolveSleepPhase(entry, wanted) {
+    const start = Math.max(0, SLEEP_PHASES.indexOf(wanted));
+    for (let i = start; i < SLEEP_PHASES.length; i++) if (hasStateFiles(entry, SLEEP_PHASES[i])) return SLEEP_PHASES[i];
+    return null;
+  }
+
+  function displayState(entry) {
+    const projected = entry.projected || "idle";
+    return projected === "idle" ? (entry.sleepPhase || "idle") : projected;
+  }
+
+  function applyDisplayState(entry) {
+    const next = displayState(entry);
+    if (entry.state === next) return;
+    entry.state = next;
+    if (entry.win.isDestroyed()) return;
+    refreshVisual(entry);
+    send(entry);
+  }
+
+  function setSleepPhase(entry, phase, duration) {
+    entry.sleepPhase = phase;
+    entry.sleepUntil = phase ? Date.now() + duration : 0;
+    applyDisplayState(entry);
+  }
+
+  function pollSleep() {
+    const now = Date.now();
+    const point = screen.getCursorScreenPoint();
+    if (point && (!lastCursorPoint || point.x !== lastCursorPoint.x || point.y !== lastCursorPoint.y)) {
+      lastCursorPoint = { x: point.x, y: point.y };
+      cursorStillSince = now;
+    }
+    for (const entry of entries.values()) {
+      if (entry.win.isDestroyed() || entry.reaction) continue;
+      const timings = sleepTimings(entry);
+      const projected = entry.projected || "idle";
+      if (projected !== "idle") {
+        if (!entry.sleepPhase) continue;
+        if (entry.sleepPhase === "waking") {
+          if (now >= entry.sleepUntil) setSleepPhase(entry, null, 0);
+          continue;
+        }
+        // Real work wakes the pet through the theme's wake artwork when it has one.
+        if (hasStateFiles(entry, "waking")) setSleepPhase(entry, "waking", timings.wake);
+        else setSleepPhase(entry, null, 0);
+        continue;
+      }
+      const phase = entry.sleepPhase;
+      if (phase === "waking") {
+        if (now >= entry.sleepUntil) setSleepPhase(entry, null, 0);
+        continue;
+      }
+      if (!phase) {
+        if (now - cursorStillSince < timings.mouse) continue;
+        const direct = entry.themeData?.theme?.sleepSequence?.mode === "direct";
+        const first = resolveSleepPhase(entry, direct ? "sleeping" : "yawning");
+        if (!first) continue;
+        setSleepPhase(entry, first, first === "yawning" ? timings.yawn : (first === "dozing" ? timings.deep : timings.collapse));
+        continue;
+      }
+      if (now < entry.sleepUntil) continue;
+      if (phase === "yawning") {
+        const next = resolveSleepPhase(entry, "dozing");
+        setSleepPhase(entry, next, next === "dozing" ? timings.deep : (next === "collapsing" ? timings.collapse : 0));
+      } else if (phase === "dozing") {
+        const next = resolveSleepPhase(entry, "collapsing");
+        setSleepPhase(entry, next, next === "collapsing" ? timings.collapse : 0);
+      } else if (phase === "collapsing") {
+        setSleepPhase(entry, resolveSleepPhase(entry, "sleeping"), 0);
+      }
+    }
+  }
+
+  // ── docking (mini mode) ────────────────────────────────────────────────────
+
+  // Corner docking needs the theme's own mini artwork, which is exactly what miniMode.supported
+  // declares: imported Codex pets have none and say so, while Clawd-family themes ship their own.
+  function supportsMini(entry) {
+    const theme = entry.themeData && entry.themeData.theme;
+    return !!(theme && theme.miniMode && theme.miniMode.supported === true);
+  }
+
+  function miniSizeOf(entry) {
+    const b = logicalBounds(entry);
+    return { width: b.width, height: b.height };
+  }
+
+  function miniStateFor(state) {
+    return MINI_STATES[state] || "mini-idle";
+  }
+
+  function seamBoundaryFor(display, edge, win, displays) {
+    if (!display || !display.workArea || !win) return null;
+    return miniGeometry.seamBoundary({
+      displays,
+      workArea: display.workArea,
+      yMid: win.y + win.height / 2,
+      edge,
+    });
+  }
+
+  function emitMini(entry) {
+    if (entry.win.isDestroyed()) return;
+    const mini = entry.mini;
+    const fraction = mini
+      ? miniGeometry.seamClipFraction({ windowBounds: logicalBounds(entry), seamBoundary: mini.seamBoundary })
+      : null;
+    entry.win.webContents.send(MINI_CLIP, fraction === null ? null : { fraction, edge: mini.edge });
+  }
+
+  // Drops the mini context without animating: used when a drag grabs the pet mid-flight.
+  function abortMini(entry) {
+    if (entry.miniTimer) {
+      timers.clearInterval(entry.miniTimer);
+      entry.miniTimer = null;
+    }
+    if (entry.miniEnterTimer) {
+      timers.clearTimeout(entry.miniEnterTimer);
+      entry.miniEnterTimer = null;
+    }
+    if (entry.miniStateTimer) {
+      timers.clearTimeout(entry.miniStateTimer);
+      entry.miniStateTimer = null;
+    }
+    if (!entry.mini) return;
+    entry.mini = null;
+    entry.miniState = null;
+    if (entry.win.isDestroyed()) return;
+    entry.win.webContents.send(MINI_CLIP, null);
+    entry.win.webContents.send(MINI_MODE, false);
+  }
+
+  function setMiniState(entry, state) {
+    if (entry.miniState === state) return;
+    const now = Date.now();
+    // Hold a state for its minimum display time, then let it settle back to mini-idle.
+    if (entry.miniStateAt && now - entry.miniStateAt < MINI_MIN_DISPLAY_MS
+      && state !== "mini-idle" && state !== "mini-peek" && state !== "mini-enter") {
+      if (entry.miniStateTimer) timers.clearTimeout(entry.miniStateTimer);
+      entry.miniStateTimer = timers.setTimeout(() => setMiniState(entry, state), MINI_MIN_DISPLAY_MS);
+      return;
+    }
+    entry.miniState = state;
+    entry.miniStateAt = now;
+    refreshVisual(entry);
+    send(entry);
+    if (entry.miniStateTimer) timers.clearTimeout(entry.miniStateTimer);
+    if (state !== "mini-idle" && state !== "mini-enter" && state !== "mini-peek") {
+      entry.miniStateTimer = timers.setTimeout(() => {
+        entry.miniStateTimer = null;
+        if (entry.mini && !entry.mini.transitioning && !entry.mini.exiting && !entry.mini.peeked) {
+          setMiniState(entry, miniStateFor(entry.projected || "idle"));
+        }
+      }, MINI_AUTO_RETURN_MS);
+    }
+  }
+
+  // Every frame writes an explicit size, so no path can mix a frozen mini size with a
+  // SIZES-based one. The final frame is reconciled against the logical rect.
+  function animateMini(entry, from, to, size, durationMs, parabola, done) {
+    if (entry.miniTimer) {
+      timers.clearInterval(entry.miniTimer);
+      entry.miniTimer = null;
+    }
+    const started = Date.now();
+    entry.miniTimer = timers.setInterval(() => {
+      if (entry.win.isDestroyed()) {
+        timers.clearInterval(entry.miniTimer);
+        entry.miniTimer = null;
+        return;
+      }
+      const t = Math.min(1, (Date.now() - started) / durationMs);
+      const point = parabola
+        ? miniGeometry.jumpPoint(from.x, from.y, to.x, to.y, t)
+        : { x: miniGeometry.slideX(from.x, to.x, t), y: from.y };
+      applyBounds(entry, { width: size.width, height: size.height, x: point.x, y: point.y });
+      emitMini(entry);
+      onGeometryChanged();
+      if (t < 1) return;
+      timers.clearInterval(entry.miniTimer);
+      entry.miniTimer = null;
+      // Land exactly on the target, then let the window prove it got there.
+      applyBounds(entry, { width: size.width, height: size.height, x: to.x, y: to.y });
+      reconcile(entry);
+      emitMini(entry);
+      if (done) done();
+    }, miniGeometry.FRAME_MS);
+  }
+
+  function enterMini(entry, edge, workArea, display) {
+    const theme = entry.themeData && entry.themeData.theme;
+    const ratio = theme && theme.miniMode && Number.isFinite(theme.miniMode.offsetRatio)
+      ? theme.miniMode.offsetRatio
+      : 0.486;
+    const size = miniSizeOf(entry);
+    const b = logicalBounds(entry);
+    const currentMiniX = miniGeometry.calcMiniX(workArea, size, edge, ratio);
+    const targetY = miniGeometry.clampMiniY(workArea, b.y, size.height);
+    // Electron returns fresh display objects on every call, so the snapped display must be
+    // handed down instead of being looked up by workArea identity.
+    const displays = screen.getAllDisplays();
+    entry.mini = {
+      edge, workArea, ratio, currentMiniX,
+      // One canonical rect for the whole mini session: every animation derives its end point
+      // from this snap, so entering, peeking and leaving can never disagree about "home".
+      size: { width: size.width, height: size.height },
+      snap: { x: currentMiniX, y: targetY, width: size.width, height: size.height },
+      displayId: display && display.id != null ? display.id : null,
+      topology: topologySignature(displays),
+      preMini: { x: b.x, y: b.y },
+      seamBoundary: seamBoundaryFor(display, edge, { y: b.y, height: size.height }, displays),
+      transitioning: true,
+      peeked: false,
+      lastToggle: 0,
+    };
+    entry.win.webContents.send(MINI_MODE, true, edge);
+    setMiniState(entry, "mini-enter");
+    if (entry.miniEnterTimer) timers.clearTimeout(entry.miniEnterTimer);
+    const miniRef = entry.mini;
+    animateMini(entry, { x: b.x, y: b.y }, { x: currentMiniX, y: targetY }, size, miniGeometry.SLIDE_DURATION_MS, false, () => {
+      // The timer must belong to this mini session; a stale one used to end an unrelated entry.
+      if (entry.mini !== miniRef) return;
+      entry.miniEnterTimer = timers.setTimeout(() => {
+        entry.miniEnterTimer = null;
+        if (entry.mini !== miniRef) return;
+        miniRef.transitioning = false;
+        // Settling only changes the artwork, never the window.
+        setMiniState(entry, miniStateFor(entry.projected || "idle"));
+      }, miniGeometry.ENTER_FALLBACK_MS);
+    });
+  }
+
+  function exitMini(entry) {
+    const mini = entry.mini;
+    if (!mini || mini.exiting) return;
+    const size = mini.snap
+      ? { width: mini.snap.width, height: mini.snap.height }
+      : miniSizeOf(entry);
+    const b = logicalBounds(entry);
+    const target = miniGeometry.exitRestingBounds({
+      preMiniX: mini.preMini.x, preMiniY: mini.preMini.y, size, workArea: mini.workArea, edge: mini.edge,
+    });
+    // The main pet keeps its mini context until the jump lands, so the seam clip stays live.
+    mini.exiting = true;
+    if (entry.miniEnterTimer) {
+      timers.clearTimeout(entry.miniEnterTimer);
+      entry.miniEnterTimer = null;
+    }
+    if (entry.miniStateTimer) {
+      timers.clearTimeout(entry.miniStateTimer);
+      entry.miniStateTimer = null;
+    }
+    entry.miniState = null;
+    animateMini(entry, { x: b.x, y: b.y }, { x: target.x, y: target.y }, size, miniGeometry.JUMP_DURATION_MS, true, () => {
+      if (entry.win.isDestroyed()) return;
+      entry.mini = null;
+      entry.win.webContents.send(MINI_CLIP, null);
+      entry.win.webContents.send(MINI_MODE, false);
+      refreshVisual(entry);
+      send(entry);
+    });
+  }
+
+  function updateMiniFromDrag(entry, released) {
+    if (!supportsMini(entry)) {
+      entry.mini = null;
+      entry.miniState = null;
+      return;
+    }
+    const snap = miniGeometry.findSnapEdge(released, miniSizeOf(entry), screen.getAllDisplays());
+    if (!snap) {
+      entry.mini = null;
+      entry.miniState = null;
+      return;
+    }
+    enterMini(entry, snap.edge, snap.workArea, snap.display || null);
+  }
+
+  function updateMiniPeek(entry) {
+    const mini = entry.mini;
+    if (!mini || mini.transitioning || mini.exiting || entry.win.isDestroyed()) return;
+    if (!mini.snap) return;
+    // A running animation owns the window; judging it here would read a moving rect.
+    if (entry.miniTimer) return;
+    const now = Date.now();
+    if (now - (mini.lastToggle || 0) < MINI_TOGGLE_COOLDOWN_MS) return;
+    const point = screen.getCursorScreenPoint();
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
+    // Judge against the frozen snap, never the moving window: otherwise a peeked pet keeps its
+    // own cursor region under the pointer and never peeks back out.
+    const snap = mini.snap;
+    const range = visibleXRange(entry, snap);
+    const inVisible = point.x >= range.min - 25 && point.x < range.max + 25
+      && point.y >= snap.y - 8 && point.y < snap.y + snap.height + 8;
+    const inDocked = point.x >= snap.x - 25 && point.x < snap.x + snap.width + 25
+      && point.y >= snap.y - 8 && point.y < snap.y + snap.height + 8;
+    // Hysteresis: enter over the visible sliver, leave only once clear of the whole docked rect.
+    const inside = mini.peeked ? inDocked : inVisible;
+    if (inside === mini.peeked) return;
+    mini.peeked = inside;
+    mini.lastToggle = now;
+    const motion = miniGeometry.peekMotion(entry.themeData && entry.themeData.theme, snap, "peek");
+    const targetX = inside ? miniGeometry.peekTargetX(snap.x, mini.edge, motion.offset) : snap.x;
+    const size = { width: snap.width, height: snap.height };
+    setMiniState(entry, inside ? "mini-peek" : miniStateFor(entry.projected || "idle"));
+    // Start from where the window really is: retracting from the snap would make the pet jump
+    // to the corner first and only then slide, which reads as a bounce.
+    const current = logicalBounds(entry);
+    animateMini(entry, { x: current.x, y: current.y }, { x: targetX, y: snap.y }, size, motion.durationMs, false, null);
+  }
+
+  function pollEyes() {
+    for (const entry of entries.values()) {
+      updateMiniPeek(entry);
+      if (!entry.ready || entry.win.isDestroyed() || entry.reaction) continue;
+      const offset = eyeOffset(entry);
+      if (!offset) continue;
+      const dx = Math.round(offset.dx * 100) / 100;
+      const dy = Math.round(offset.dy * 100) / 100;
+      if (entry.eye && entry.eye.dx === dx && entry.eye.dy === dy) continue;
+      entry.eye = { dx, dy };
+      entry.win.webContents.send(EYE, dx, dy);
+    }
+  }
+
+  // The page counts clicks and reports the resolved gesture; the file is chosen here so the
+  // page can never ask for an arbitrary asset.
+  function click(event, payload) {
+    const entry = [...entries.values()].find(item => item.win.webContents === event.sender);
+    if (!entry || event.senderFrame !== event.sender.mainFrame) return;
+    const kind = payload && payload.kind;
+    if (kind === "single") {
+      // A click is what pulls a docked pet all the way back out, and it stays out.
+      if (entry.mini && !entry.mini.exiting) exitMini(entry);
+      return;
+    }
+    if (kind !== "double" && kind !== "flail") return;
+    // A docked pet does not react to pokes; the first click already brings it back out.
+    if (entry.mini) return;
+    const theme = entry.themeData?.theme;
+    if (kind === "flail") {
+      startReaction(entry, reactionEntry(theme, "double"), 3500);
+      return;
+    }
+    const annoyed = reactionEntry(theme, "annoyed");
+    const side = reactionEntry(theme, payload && payload.side === "left" ? "clickLeft" : "clickRight");
+    const resolved = Math.random() < 0.5 && annoyed ? annoyed : (side || annoyed);
+    startReaction(entry, resolved, resolved === annoyed ? 3500 : 2500);
+  }
+
   function observe(active) {
     if (observing === active) return;
     observing = active;
     const method = active ? "on" : "removeListener";
     ipcMain[method](DRAG, drag);
     ipcMain[method](HIT, hit);
+    ipcMain[method](CLICK, click);
     for (const event of DISPLAY_EVENTS) screen[method](event, reclamp);
+    // unref: these polls must never be the reason a process stays alive.
+    if (active && !eyeTimer) {
+      eyeTimer = timers.setInterval(pollEyes, EYE_POLL_MS);
+      if (eyeTimer && typeof eyeTimer.unref === "function") eyeTimer.unref();
+    }
+    if (active && !sleepTimer) {
+      sleepTimer = timers.setInterval(pollSleep, SLEEP_POLL_MS);
+      if (sleepTimer && typeof sleepTimer.unref === "function") sleepTimer.unref();
+    }
+    if (!active && eyeTimer) {
+      timers.clearInterval(eyeTimer);
+      eyeTimer = null;
+    }
+    if (!active && sleepTimer) {
+      timers.clearInterval(sleepTimer);
+      sleepTimer = null;
+    }
   }
 
-  // Deliberately the size read back from the window, not the requested one: the page sees the
-  // window as it really is, so the pointer and body ratios have to follow the real size.
-  function pointerInWindow(win) {
-    const b = win.getBounds();
+  // The part of a docked window that sits on the neighbouring display must not react to input.
+  function visibleXRange(entry, bounds) {
+    const mini = entry && entry.mini;
+    if (!mini || !Number.isFinite(mini.seamBoundary)) return { min: bounds.x, max: bounds.x + bounds.width };
+    if (mini.edge === "right") return { min: bounds.x, max: Math.min(bounds.x + bounds.width, mini.seamBoundary) };
+    return { min: Math.max(bounds.x, mini.seamBoundary), max: bounds.x + bounds.width };
+  }
+
+  // Judged against the logical rect, which is what the page was told and what a docked pet's
+  // seam clip and animations are derived from.
+  function pointerInWindow(entry) {
+    const b = logicalBounds(entry);
     const p = screen.getCursorScreenPoint();
-    if (p.x < b.x || p.y < b.y || p.x >= b.x + b.width || p.y >= b.y + b.height) return null;
+    const range = visibleXRange(entry, b);
+    if (p.x < range.min || p.y < b.y || p.x >= range.max || p.y >= b.y + b.height) return null;
     return { x: (p.x - b.x) / b.width, y: (p.y - b.y) / b.height };
   }
 
   function send(entry) {
-    if (entry.ready && entry.visual) entry.win.webContents.send("companion:visual", { ...entry.visual, pointer: pointerInWindow(entry.win) });
+    if (entry.ready && entry.visual) entry.win.webContents.send("companion:visual", { ...entry.visual, pointer: pointerInWindow(entry) });
   }
 
   // The page judges the pointer against the window as it last heard of it, so tell it again
   // whenever the window moved or resized without the pointer moving.
   function sendPointer(entry) {
-    if (entry.ready && !entry.win.isDestroyed()) entry.win.webContents.send(POINTER, pointerInWindow(entry.win));
+    if (entry.ready && !entry.win.isDestroyed()) entry.win.webContents.send(POINTER, pointerInWindow(entry));
   }
 
   function refreshVisual(entry) {
-    const bounds = entry.win.getBounds();
-    entry.visual = visualFor(entry.themeData, entry.state, entry.lowPower, bounds);
+    const bounds = logicalBounds(entry);
+    const reaction = entry.reaction && entry.reaction.until > Date.now() ? entry.reaction : null;
+    const options = reaction
+      ? { file: reaction.file }
+      : (entry.mini ? { mini: true, state: entry.miniState || miniStateFor(entry.projected || "idle") } : {});
+    entry.visual = visualFor(entry.themeData, entry.state, entry.lowPower, bounds, entry.pet, options);
+    if (entry.visual && entry.mini) {
+      const theme = entry.themeData && entry.themeData.theme;
+      // The page composes the same two mirrors as the main pet: the left-edge mirror on the
+      // facing stage, and the per-state asset-direction flip.
+      entry.visual.inMiniMode = true;
+      entry.visual.miniLeftFlip = entry.mini.edge === "left";
+      entry.visual.miniFlipAssets = !!(theme && theme.miniMode && theme.miniMode.flipAssets);
+      entry.visual.glyphFlips = (theme && theme.miniMode && theme.miniMode.glyphFlips) || {};
+    }
+    // Every visual carries a fresh seam clip; animation frames alone can leave the page stale.
+    emitMini(entry);
     // Without click-through (Linux) the whole window stays draggable, so the page must not
     // treat anything as transparent.
     if (entry.visual && !forwardsMouse) delete entry.visual.body;
@@ -347,7 +1064,7 @@ function createCompanionPetRuntime({
   // The body rectangle is in window ratios, so a new size means a new rectangle.
   function refreshVisualIfResized(entry) {
     if (!entry.visualSize) return;
-    const bounds = entry.win.getBounds();
+    const bounds = logicalBounds(entry);
     if (bounds.width === entry.visualSize.width && bounds.height === entry.visualSize.height) return;
     refreshVisual(entry);
     send(entry);
@@ -359,12 +1076,16 @@ function createCompanionPetRuntime({
       ...bounds, title: pet.name, show: false, frame: false, transparent: true, skipTaskbar: true,
       alwaysOnTop: !!options.alwaysOnTop, focusable: false, hasShadow: false, resizable: false,
       fullscreenable: false, maximizable: false, minimizable: false, autoHideMenuBar: true,
+      // Docked pets rest partly past a screen edge; without this the OS may pull the window back.
+      enableLargerThanScreen: true,
       ...(platform === "darwin" ? { type: "panel", roundedCorners: false } : {}),
       webPreferences: { sandbox: true, nodeIntegration: false, contextIsolation: true,
         preload: path.join(__dirname, "preload-companion-pet.js") },
     });
     const entry = { win, pet, ready: false, shown: false, top: !!options.alwaysOnTop, ignoringMouse: true, wantsMouse: false,
-      requestedSize: { width: bounds.width, height: bounds.height } };
+      requestedSize: { width: bounds.width, height: bounds.height },
+      logical: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+      projected: "idle", sleepPhase: null, sleepUntil: 0, reaction: null, reactionTimer: null, eye: null };
     entries.set(pet.id, entry);
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("will-navigate", event => event.preventDefault());
@@ -414,6 +1135,22 @@ function createCompanionPetRuntime({
     win.on("closed", () => {
       timers.clearInterval(entry.leaveTimer);
       entry.leaveTimer = null;
+      if (entry.miniTimer) {
+        timers.clearInterval(entry.miniTimer);
+        entry.miniTimer = null;
+      }
+      if (entry.miniEnterTimer) {
+        timers.clearTimeout(entry.miniEnterTimer);
+        entry.miniEnterTimer = null;
+      }
+      if (entry.miniStateTimer) {
+        timers.clearTimeout(entry.miniStateTimer);
+        entry.miniStateTimer = null;
+      }
+      if (entry.reactionTimer) {
+        timers.clearTimeout(entry.reactionTimer);
+        entry.reactionTimer = null;
+      }
       if (entries.get(pet.id) === entry) entries.delete(pet.id);
       if (!entries.size) observe(false);
     });
@@ -439,15 +1176,20 @@ function createCompanionPetRuntime({
     for (const pet of visible) {
       const entry = entries.get(pet.id) || open(pet, options);
       if (entry.pet.name !== pet.name) entry.win.setTitle(pet.name);
+      // A docked pet owns its rect: a size or pinning change must never clamp it back onto the
+      // screen, which is what left a gap between the pet and the edge it is docked to.
+      const docked = !!(entry.mini && !entry.mini.exiting);
       if (entry.pet.size !== pet.size) {
-        const b = entry.win.getBounds();
+        const b = logicalBounds(entry);
         const area = screen.getDisplayMatching(b).workArea;
-        applyBounds(entry, clamp({ ...b, ...resolvePixelSize(pet.size, area, sizes) }, area, clampOptions(entry, allowEdgePinning)));
+        if (!docked) {
+          applyBounds(entry, clamp({ ...b, ...resolvePixelSize(pet.size, area, sizes) }, area, clampOptions(entry, allowEdgePinning)));
+        }
         refreshVisualIfResized(entry);
         sendPointer(entry);
         geometryChanged = true;
-      } else if (prevEdgePinning && !allowEdgePinning) {
-        const b = entry.win.getBounds();
+      } else if (prevEdgePinning && !allowEdgePinning && !docked) {
+        const b = logicalBounds(entry);
         applyBounds(entry, clamp({ ...b, ...entry.requestedSize }, screen.getDisplayMatching(b).workArea, clampOptions(entry, false)));
         refreshVisualIfResized(entry);
         sendPointer(entry);
@@ -465,13 +1207,26 @@ function createCompanionPetRuntime({
         entry.themeData = loadVisualTheme(pet.theme, pet.variant, options.dark, loader);
         entry.key = key;
         entry.state = null;
+        entry.sleepPhase = null;
+        entry.sleepUntil = 0;
         geometryChanged = true;
+        // A docked pet switched to a theme without mini artwork leaves the corner instead of
+        // keeping a pose that theme cannot draw.
+        if (entry.mini && !entry.mini.exiting && !supportsMini(entry)) exitMini(entry);
       }
       const state = options.states instanceof Map ? options.states.get(pet.id) : options.states?.[pet.id];
-      const next = state || "idle";
-      if (entry.state !== next || entry.lowPower !== !!options.lowPowerIdleMode) {
+      entry.projected = state || "idle";
+      if (entry.mini && !entry.mini.transitioning && !entry.mini.exiting && !entry.mini.peeked) {
+        const wanted = miniStateFor(entry.projected);
+        if (wanted !== entry.miniState) setMiniState(entry, wanted);
+      }
+      const next = displayState(entry);
+      // A wardrobe change repaints the same artwork, so it refreshes without reloading the theme.
+      const customKey = JSON.stringify([pet.outfit, pet.tint, pet.accessory, pet.mouthAccessory]);
+      if (entry.state !== next || entry.lowPower !== !!options.lowPowerIdleMode || entry.customKey !== customKey) {
         entry.state = next;
         entry.lowPower = !!options.lowPowerIdleMode;
+        entry.customKey = customKey;
         refreshVisual(entry);
         send(entry);
         geometryChanged = true;

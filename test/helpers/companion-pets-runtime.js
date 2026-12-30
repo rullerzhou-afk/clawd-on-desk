@@ -19,11 +19,18 @@ function fixture(t, { platform = "darwin", loader, scale = 1, handsOverMenu = tr
   themeLoader.init(path.join(__dirname, "../../src"), directory);
   // Records every interval the runtime starts and clears, and hands each call to the clock of
   // that moment, so a mocked clock is used when the test enabled one.
-  const intervals = { started: [], cleared: [] };
+  const intervals = { started: [], cleared: [], periods: [], leaveIds: [] };
   const timers = {
-    setInterval: (...args) => { const id = globalThis.setInterval(...args); intervals.started.push(id); return id; },
+    setInterval: (fn, ms, ...rest) => {
+      const id = globalThis.setInterval(fn, ms, ...rest);
+      intervals.started.push(id);
+      intervals.periods.push(ms);
+      if (ms === 100) intervals.leaveIds.push(id);
+      return id;
+    },
     clearInterval: id => { intervals.cleared.push(id); globalThis.clearInterval(id); },
   };
+
   const wins = [], menus = [], saved = [], hidden = [];
   // Every menu the runtime opens, with the callback that closes it. A menu opened from the
   // companion window itself also records that window.
@@ -123,6 +130,14 @@ function fixture(t, { platform = "darwin", loader, scale = 1, handsOverMenu = tr
     displays, cursor, mouseSwitches, pointerMessages, intervals, shown, geometry,
     opacityWrites: win => win.calls.filter(call => call[0] === "setOpacity").map(call => call[1]) };
 }
+
+
+// The runtime also polls the cursor for eye tracking and the sleep sequence, so a test that
+// means "the leave check is running" counts only the leave-check interval (100ms). The polls
+// stay alive for the whole runtime, so "every interval was cleared" means every leave check.
+const leaveChecks = f => f.intervals.periods.filter(ms => ms === 100).length;
+const leaveStarted = f => f.intervals.started.filter(id => f.intervals.leaveIds.includes(id));
+const leaveCleared = f => f.intervals.cleared.filter(id => f.intervals.leaveIds.includes(id));
 
 test("companion windows exist only for visible pets and use a single sandboxed, non-focusing surface per pet", t => {
   const f = fixture(t);
@@ -371,8 +386,15 @@ test("PR #1434 follow-up: visuals leave out the body rectangle when the theme ha
   assert.equal(w.messages.at(-1).body, undefined);
 });
 
+// A theme loader whose themes cannot dock, for the cases that only exercise clamping and the
+// pointer: a release past a screen edge would otherwise snap the pet into the corner.
+const noDocking = { ...themeLoader, loadTheme: (id, opts) => {
+  const theme = themeLoader.loadTheme(id, opts);
+  return { ...theme, miniMode: { ...theme.miniMode, supported: false } };
+} };
+
 test("PR #1434 follow-up: a resized window gets a new visual after reclamp, drag release and edge-pin removal, while a plain move does not", t => {
-  const f = fixture(t);
+  const f = fixture(t, { loader: noDocking });
   const secondScreen = { id: 1, bounds: { x: 1200, y: 0, width: 1200, height: 900 } };
   f.runtime.sync({ ...f.catalog, pets: [{ ...f.pet, x: 2120, y: 570, positionSaved: true, positionDisplay: secondScreen }] });
   const w = f.wins[0];
@@ -453,7 +475,7 @@ test("PR #1434 follow-up: the body rectangle is computed with the fallback key, 
 });
 
 test("PR #1434 follow-up: a window that only moved tells the page where the pointer is, after a drag release, reclamp and dropping edge pinning", t => {
-  const f = fixture(t);
+  const f = fixture(t, { loader: noDocking });
   const secondScreen = { id: 1, bounds: { x: 1200, y: 0, width: 1200, height: 900 } };
   const onSecondScreen = { ...f.pet, x: 2120, y: 570, positionSaved: true, positionDisplay: secondScreen };
   f.runtime.sync({ ...f.catalog, pets: [onSecondScreen] });
@@ -798,7 +820,7 @@ test("PR #1434 follow-up: the leave check stays quiet while the companion menu i
   t.mock.timers.enable({ apis: ["setInterval"] });
   f.cursorInside();
   f.hit(true);
-  assert.equal(f.intervals.started.length, 1, "the check is running");
+  assert.equal(leaveChecks(f), 1, "the check is running");
   f.w.webContents.emit("context-menu");
   f.cursorOutside();
   t.mock.timers.tick(100);
@@ -838,7 +860,7 @@ test("PR #1434 follow-up: a menu the popup function does not take leaves the lea
   t.mock.timers.enable({ apis: ["setInterval"] });
   f.cursorInside();
   f.hit(true);
-  assert.equal(f.intervals.started.length, 1, "the check is running");
+  assert.equal(leaveChecks(f), 1, "the check is running");
   f.w.webContents.emit("context-menu");
   assert.equal(f.popups.length, 1, "the menu was offered");
   f.cursorOutside();
@@ -907,14 +929,14 @@ test("PR #1434 follow-up: a hit report during the open menu is honoured, and the
   f.cursorInside();
   f.hit(true);
   assert.deepEqual(f.mouseSwitches(f.w).at(-1), catching);
-  assert.equal(f.intervals.started.length, 1, "the check is running");
+  assert.equal(leaveChecks(f), 1, "the check is running");
   f.w.webContents.emit("context-menu");
   const closeMenu = f.popups.at(-1).onClose;
 
   f.cursorOutside();
   f.hit(false);
   assert.deepEqual(f.mouseSwitches(f.w).at(-1), ignoring, "the page's report releases the mouse while the menu is open");
-  assert.deepEqual(f.intervals.cleared, f.intervals.started, "so the check stops");
+  assert.deepEqual(leaveCleared(f), leaveStarted(f), "so the check stops");
   t.mock.timers.tick(300);
   assert.deepEqual(f.pointerMessages(f.w), [], "nothing is sent while nothing holds the mouse");
 
@@ -926,7 +948,7 @@ test("PR #1434 follow-up: a hit report during the open menu is honoured, and the
   f.cursorInside();
   f.hit(true);
   assert.deepEqual(f.mouseSwitches(f.w).at(-1), catching, "the window catches the mouse again");
-  assert.equal(f.intervals.started.length, 2, "and the check starts again");
+  assert.equal(leaveChecks(f), 2, "and the check starts again");
   f.cursorOutside();
   t.mock.timers.tick(100);
   assert.deepEqual(f.pointerMessages(f.w), [null, null], "and reports the pointer leaving");
@@ -951,7 +973,7 @@ test("PR #1434 follow-up: the leave check never starts without a body rectangle,
     }
     t.mock.timers.tick(100);
     t.mock.timers.tick(100);
-    assert.deepEqual(f.intervals.started, [], `${why}: no interval is started`);
+    assert.deepEqual(leaveStarted(f), [], `${why}: no interval is started`);
     assert.deepEqual(f.pointerMessages(f.w), [], `${why}: nothing is sent`);
     f.runtime.dispose();
     t.mock.timers.reset();
@@ -964,9 +986,9 @@ test("PR #1434 follow-up: closing or disposing a pet window clears its leave che
     const f = heldPet(t, { platform: "win32" });
     f.cursorInside();
     f.hit(true);
-    assert.equal(f.intervals.started.length, 1, "the check is running");
+    assert.equal(leaveChecks(f), 1, "the check is running");
     close(f);
-    assert.deepEqual(f.intervals.cleared, f.intervals.started, "the interval is cleared");
+    assert.deepEqual(leaveCleared(f), leaveStarted(f), "the interval is cleared");
     assert.doesNotThrow(() => t.mock.timers.tick(300));
     assert.deepEqual(f.pointerMessages(f.w), [], "nothing is sent afterwards");
     t.mock.timers.reset();
@@ -981,7 +1003,7 @@ test("PR #1434 follow-up: the leave check follows the body rectangle while a pet
   appears.cursorOutside();
   appears.hit(true);
   assert.deepEqual(appears.mouseSwitches(appears.w).at(-1), ["setIgnoreMouseEvents", false, { forward: true }]);
-  assert.deepEqual(appears.intervals.started, [], "without a body rectangle the whole window counts as the body");
+  assert.deepEqual(leaveStarted(appears), [], "without a body rectangle the whole window counts as the body");
 
   bodies.state.withBody = true;
   appears.runtime.invalidateThemes();
@@ -995,12 +1017,12 @@ test("PR #1434 follow-up: the leave check follows the body rectangle while a pet
   const vanishes = heldPet(t, { platform: "win32", loader: bodies.loader });
   vanishes.cursorInside();
   vanishes.hit(true);
-  assert.equal(vanishes.intervals.started.length, 1, "the check is running");
+  assert.equal(leaveChecks(vanishes), 1, "the check is running");
 
   bodies.state.withBody = false;
   vanishes.runtime.invalidateThemes();
   assert.equal(vanishes.w.messages.at(-1).body, undefined, "the reloaded theme has no body rectangle");
-  assert.deepEqual(vanishes.intervals.cleared, vanishes.intervals.started, "the check is cleared once the body rectangle is gone");
+  assert.deepEqual(leaveCleared(vanishes), leaveStarted(vanishes), "the check is cleared once the body rectangle is gone");
   vanishes.cursorOutside();
   t.mock.timers.tick(300);
   assert.deepEqual(vanishes.pointerMessages(vanishes.w), [], "nothing is sent for a window that is all body");
