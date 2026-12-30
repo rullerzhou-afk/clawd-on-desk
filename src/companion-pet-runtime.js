@@ -8,6 +8,14 @@ const { buildDisplaySnapshot, findMatchingDisplay } = require("./work-area");
 const { getAssetRectScreen, fitViewBoxIntoRect, resolveViewBox } = require("./hit-geometry");
 const { createHitboxRuntime, resolveHitBoxForSvg } = require("./state-hitbox-resolver");
 const { getProportionalPixelSize } = require("./size-utils");
+const {
+  resolvePetOutfitPayload,
+  resolvePetTintPayload,
+  buildPetAccessoryPayload,
+  buildPetMouthAccessoryPayload,
+} = require("./pet-customization-catalog");
+const { resolveAccessoryDescriptor } = require("./pet-accessory-descriptor");
+const { computeStaticAccessoryLayout } = require("./pet-accessory-layout");
 const { computeStableVisibleContentMargins, getRestClampMargins } = require("./visible-margins");
 const { IME_EDIT_PET_FADE_OPACITY } = require("./topmost-runtime");
 
@@ -109,7 +117,57 @@ function bodyFor(themeData, key, file, size) {
   return { left: left / size.width, top: top / size.height, right: right / size.width, bottom: bottom / size.height };
 }
 
-function visualFor(themeData, state, lowPower, size) {
+// Resolves one wardrobe slot against this pet's own theme: the payload the page draws, the
+// placement the main process computed for it, and the animated part it may follow.
+function slotFor(theme, field, payload, file, viewBox, mediaBox, stageSize) {
+  if (!payload || payload.id === "none" || !payload.assetFile || !viewBox || !mediaBox) {
+    return { payload, layout: null, follow: null };
+  }
+  const attachments = theme?.customization?.[field];
+  if (!attachments) return { payload, layout: null, follow: null };
+  let descriptor = null;
+  try { descriptor = resolveAccessoryDescriptor({ attachments, itemId: payload.id, file }); } catch { return { payload, layout: null, follow: null }; }
+  if (!descriptor || typeof descriptor !== "object" || descriptor.visibility === "hidden") {
+    return { payload, layout: null, follow: null };
+  }
+  const frame = descriptor.staticFrame;
+  let layout = null;
+  if (frame && typeof frame === "object") {
+    try {
+      layout = computeStaticAccessoryLayout({
+        mediaBox,
+        viewBox,
+        frame,
+        accessory: { aspect: payload.aspect, widthScale: payload.widthScale, offsetY: payload.offsetY },
+        stageSize,
+      });
+    } catch { layout = null; }
+  }
+  let follow = null;
+  const target = descriptor.followTarget;
+  if (target && typeof target === "object" && target.frame && typeof target.id === "string"
+    && /^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$/.test(target.id)) {
+    const f = target.frame;
+    if ([f.cx, f.baseY, f.width].every(Number.isFinite) && f.width > 0) {
+      follow = {
+        id: target.id,
+        frame: { cx: f.cx, baseY: f.baseY, width: f.width },
+        normalizeReflection: target.normalizeReflection === "x" ? "x" : null,
+      };
+    }
+  }
+  if (layout && layout.matrix) {
+    const { a, b, c, d, e, f } = layout.matrix;
+    layout = [a, b, c, d, e, f, layout.width, layout.height].every(Number.isFinite)
+      ? { matrix: [a, b, c, d, e, f], width: layout.width, height: layout.height }
+      : null;
+  } else {
+    layout = null;
+  }
+  return { payload, layout, follow };
+}
+
+function visualFor(themeData, state, lowPower, size, pet) {
   const { theme, bindings, assets } = themeData;
   // The standard full-size completion artwork is bound to "attention";
   // waiting for a decision uses the separate "notification" artwork.
@@ -120,15 +178,40 @@ function visualFor(themeData, state, lowPower, size) {
   if (!file) return null;
   const paused = state === "sleeping" || (lowPower && state === "idle");
   const scripted = !!(theme._builtin && theme.trustedRuntime?.scriptedSvgFiles?.includes(file));
+  // Wardrobe is resolved against this pet's own theme, never the main pet's active theme.
+  const outfit = resolvePetOutfitPayload(pet ? { [theme._id]: pet.outfit } : null, theme);
+  const tint = resolvePetTintPayload(pet?.tint, theme);
+  const headPayload = buildPetAccessoryPayload(pet?.accessory, theme);
+  const mouthPayload = buildPetMouthAccessoryPayload(pet?.mouthAccessory, theme);
+  // An outfit repaints the artwork's own SVG nodes, so that file must be document-backed.
+  const needsObject = !!outfit.standing && /\.svg$/i.test(file);
+  // A theme can force the document-backed channel for every SVG it ships. Imported Codex pets
+  // declare rendering.svgChannel: "object" because their spritesheet animation only runs inside
+  // a live SVG document; as an <img> the pet never appears.
+  const forceObject = theme?.rendering?.svgChannel === "object" && /\.svg$/i.test(file);
   // Idle companion pets never run a theme's eye-tracking script.
-  const object = scripted && state !== "idle" && !paused;
+  const object = (scripted && state !== "idle" && !paused) || forceObject || needsObject;
   const rect = getAssetRectScreen(theme, { ...size, x: 0, y: 0 }, key, file);
   const body = bodyFor(themeData, key, file, size);
+  const viewBox = resolveViewBox(theme, key, file);
+  // The page only applies what it is handed: measuring the element box there would drift
+  // whenever the drawn artwork is letterboxed inside its asset rectangle.
+  const mediaBox = { x: rect.x, y: rect.y, width: rect.w, height: rect.h };
+  const stageSize = { width: size.width, height: size.height };
+  const accessories = {
+    head: slotFor(theme, "accessories", headPayload, file, viewBox, mediaBox, stageSize),
+    mouth: slotFor(theme, "mouthAccessories", mouthPayload, file, viewBox, mediaBox, stageSize),
+  };
+  // Following an animated body part needs the artwork's own SVG document.
+  const needsFollow = !!(accessories.head.follow || accessories.mouth.follow);
   return {
-    url: pathToFileURL(assets.resolveAssetPath(file)).href, object, paused,
+    url: pathToFileURL(assets.resolveAssetPath(file)).href, object: object || needsFollow, paused,
     width: rect.w / size.width, height: rect.h / size.height,
     left: rect.x / size.width, top: rect.y / size.height,
     ...(body ? { body } : {}),
+    outfit: outfit.standing ? outfit : null,
+    tint,
+    accessories,
   };
 }
 
@@ -336,7 +419,7 @@ function createCompanionPetRuntime({
 
   function refreshVisual(entry) {
     const bounds = entry.win.getBounds();
-    entry.visual = visualFor(entry.themeData, entry.state, entry.lowPower, bounds);
+    entry.visual = visualFor(entry.themeData, entry.state, entry.lowPower, bounds, entry.pet);
     // Without click-through (Linux) the whole window stays draggable, so the page must not
     // treat anything as transparent.
     if (entry.visual && !forwardsMouse) delete entry.visual.body;
@@ -469,9 +552,12 @@ function createCompanionPetRuntime({
       }
       const state = options.states instanceof Map ? options.states.get(pet.id) : options.states?.[pet.id];
       const next = state || "idle";
-      if (entry.state !== next || entry.lowPower !== !!options.lowPowerIdleMode) {
+      // A wardrobe change repaints the same artwork, so it refreshes without reloading the theme.
+      const customKey = JSON.stringify([pet.outfit, pet.tint, pet.accessory, pet.mouthAccessory]);
+      if (entry.state !== next || entry.lowPower !== !!options.lowPowerIdleMode || entry.customKey !== customKey) {
         entry.state = next;
         entry.lowPower = !!options.lowPowerIdleMode;
+        entry.customKey = customKey;
         refreshVisual(entry);
         send(entry);
         geometryChanged = true;

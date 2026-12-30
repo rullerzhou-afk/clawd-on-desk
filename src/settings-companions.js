@@ -7,6 +7,8 @@
   let lastRequest = 0;
   let themes = [{ id: "clawd", name: "Clawd" }];
   let themeRequest = null;
+  let customOptions = null;
+  let customOptionsRequest = null;
   let expandedSizePetId = null;
   let draggingSizePetId = null;
 
@@ -48,7 +50,9 @@
       if (request !== lastRequest) return;
       if (result.status !== "ok") throw new Error(result.message);
       // Moving a window only changes its saved position. Keep any open picker or name editor intact.
-      const nextPets = result.pets.map(({ id, name, visible, theme, size }) => ({ id, name, visible, theme, size }));
+      const nextPets = result.pets.map(({ id, name, visible, theme, variant, size, outfit, tint, accessory, mouthAccessory }) => (
+        { id, name, visible, theme, variant, size, outfit, tint, accessory, mouthAccessory }
+      ));
       const petsChanged = enabled !== result.enabled || JSON.stringify(nextPets) !== JSON.stringify(pets);
       const assignmentsChanged = JSON.stringify(assignments) !== JSON.stringify(result.assignments);
       enabled = result.enabled;
@@ -97,12 +101,97 @@
   function refreshThemes(context) {
     if (themeRequest) return;
     // Only locally available themes can be rendered. This scan never fetches an online catalog.
-    themeRequest = window.settingsAPI.listThemes().then(list => {
-      const next = list.map(({ id, name }) => ({ id, name }));
+    const api = window.settingsAPI;
+    const request = typeof api.companionThemes === "function" ? api.companionThemes() : api.listThemes();
+    themeRequest = request.then(list => {
+      const next = list.map(({ id, name, variants, capabilities }) => ({ id, name, variants, capabilities }));
       if (!next.length || JSON.stringify(next) === JSON.stringify(themes)) return;
       themes = next;
       if (root.ClawdSettingsCore.state.activeTab === "pet") context.ops.requestRender({ content: true, preserveScroll: true });
     }).catch(err => context.ops.showToast(err.message, { error: true })).finally(() => { themeRequest = null; });
+  }
+
+  // Wardrobe catalogs are global; the per-theme capabilities decide what actually renders.
+  function refreshCustomOptions(context) {
+    if (customOptions || customOptionsRequest) return;
+    const api = window.settingsAPI;
+    if (!api.getPetTintOptions || !api.getPetAccessoryOptions || !api.getPetMouthAccessoryOptions) return;
+    customOptionsRequest = Promise.all([
+      api.getPetTintOptions(), api.getPetAccessoryOptions(), api.getPetMouthAccessoryOptions(),
+    ]).then(([tint, accessory, mouth]) => {
+      customOptions = { tint: tint || [], accessory: accessory || [], mouth: mouth || [] };
+      if (root.ClawdSettingsCore.state.activeTab === "pet") context.ops.requestRender({ content: true, preserveScroll: true });
+    }).catch(() => {
+      customOptions = { tint: [], accessory: [], mouth: [] };
+    }).finally(() => { customOptionsRequest = null; });
+  }
+
+  function optionLabel(helpers, entry) {
+    const key = entry.labelKey;
+    const text = key ? helpers.t(key) : null;
+    return text && text !== key ? text : entry.id;
+  }
+
+  // One row of per-pet wardrobe selects, showing only what this pet's theme can render.
+  function buildCustomRow(pet, context) {
+    const { helpers, readers } = context;
+    const act = (op, data) => perform({ op, id: pet.id, ...data }, context);
+    const theme = themes.find(entry => entry.id === pet.theme) || null;
+    const capabilities = theme?.capabilities || {};
+    const lang = typeof readers?.getLang === "function" ? readers.getLang() : null;
+    const variantOptions = (theme?.variants?.length ? theme.variants : [{ id: "default", name: "default" }])
+      .map(entry => ({
+        value: entry.id,
+        label: typeof entry.name === "string" ? entry.name : (entry.name?.[lang] || entry.name?.en || entry.id),
+      }));
+    const outfitOptions = [{ id: "none", labelKey: "accessoryNone" }, ...(capabilities.outfits || [])]
+      .map(entry => ({ value: entry.id, label: optionLabel(helpers, entry) }));
+    const catalogs = customOptions || { tint: [], accessory: [], mouth: [] };
+    const toOptions = list => list.map(entry => ({ value: entry.id, label: optionLabel(helpers, entry) }));
+
+    const row = document.createElement("div");
+    row.className = "row companion-custom-row";
+    const field = (labelKey, key, options, value, onChange) => {
+      const labelText = helpers.t(labelKey);
+      const wrapper = document.createElement("div");
+      wrapper.className = "pet-assignment";
+      const text = document.createElement("span");
+      text.textContent = labelText;
+      const select = helpers.buildSettingsSelect({
+        ariaLabel: labelText + " · " + pet.name,
+        focusKey: "companion-" + key + "-" + pet.id,
+        viewportPlacement: "down",
+        options,
+        value: options.some(option => option.value === value) ? value : options[0]?.value,
+        onChange,
+      });
+      wrapper.append(text, select.element);
+      return wrapper;
+    };
+
+    // A select that cannot change anything is worse than no select at all.
+    const fields = [];
+    if (variantOptions.length > 1) {
+      fields.push(field("themeVariantStripLabel", "variant", variantOptions, pet.variant || "default",
+        value => act("variant", { variant: value })));
+    }
+    if (Array.isArray(capabilities.outfits) && capabilities.outfits.length) {
+      fields.push(field("rowPetOutfit", "outfit", outfitOptions, pet.outfit || "none", value => act("outfit", { value })));
+    }
+    if (capabilities.petTint === true) {
+      fields.push(field("rowPetColor", "tint", toOptions(catalogs.tint), pet.tint || "none", value => act("tint", { value })));
+    }
+    if (capabilities.accessories === true) {
+      fields.push(field("rowPetAccessory", "accessory", toOptions(catalogs.accessory), pet.accessory || "none",
+        value => act("accessory", { value })));
+    }
+    if (capabilities.mouthAccessories === true) {
+      fields.push(field("rowPetMouthAccessory", "mouthAccessory", toOptions(catalogs.mouth), pet.mouthAccessory || "none",
+        value => act("mouthAccessory", { value })));
+    }
+    if (!fields.length) return null;
+    row.append(...fields);
+    return row;
   }
 
   function buildName(pet, context) {
@@ -244,7 +333,10 @@
     remove.setAttribute("aria-label", helpers.t("companionDelete") + " · " + pet.name);
     remove.addEventListener("click", () => void act("delete"));
     row.append(dot, buildName(pet, context), theme.element, sizeBtn, toggle.element, remove);
-    return expanded ? [row, buildSizeSliderSubrow(pet, sizeBtn, context)] : [row];
+    const custom = buildCustomRow(pet, context);
+    const rows = custom ? [row, custom] : [row];
+    if (expanded) rows.push(buildSizeSliderSubrow(pet, sizeBtn, context));
+    return rows;
   }
 
   function render(parent, context) {
@@ -286,7 +378,10 @@
       field.addEventListener("keydown", event => { if (event.key === "Enter" && !event.isComposing) void create(); });
       createRow.append(field, add);
       rows.push(createRow, ...pets.flatMap(pet => buildPetRows(pet, context)));
-      if (pets.length) refreshThemes(context);
+      if (pets.length) {
+        refreshThemes(context);
+        refreshCustomOptions(context);
+      }
     }
     parent.appendChild(helpers.buildSection("", rows));
   }

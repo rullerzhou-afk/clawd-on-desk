@@ -20,6 +20,17 @@ let onBody = false;
 let reportedOnBody = false;
 let lastScreen = { x: 0, y: 0 };
 
+// The main process resolves wardrobe ids against the pet's own theme, so the page only ever
+// receives a filter string and an asset file name it can validate.
+const SAFE_FILTER = /^(?:(?:hue-rotate|saturate|brightness|contrast|sepia|grayscale|invert|opacity)\(\s*-?\d+(?:\.\d+)?(?:deg|%)?\s*\)\s*)+$/;
+const SAFE_ASSET_FILE = /^[a-z][a-z0-9-]{0,63}\.svg$/;
+
+const media = document.getElementById("companion-media");
+const accessoryElements = {
+  head: document.getElementById("companion-accessory-head"),
+  mouth: document.getElementById("companion-accessory-mouth"),
+};
+
 function pageSize() {
   return { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight };
 }
@@ -51,6 +62,122 @@ function judgeByPointer(pointer) {
   reportOnBody();
 }
 
+function applyTint(el, tint, hasOutfit) {
+  if (!el) return;
+  // An outfit repaints the body itself, so a tint on top of it would double-colour the pet.
+  const filter = !hasOutfit && tint && typeof tint.filter === "string" && SAFE_FILTER.test(tint.filter)
+    ? tint.filter
+    : "";
+  el.style.filter = filter;
+}
+
+function applyOutfit(el, visual) {
+  const outfit = visual.outfit;
+  if (!el || !outfit || !outfit.standing || el.tagName !== "OBJECT" || typeof visual.file !== "string") return;
+  const paint = () => {
+    try {
+      const doc = el.contentDocument;
+      if (doc && globalThis.petOutfit) globalThis.petOutfit.apply(doc, visual.file, outfit, visual.eyeId || null);
+    } catch { /* a cross-document failure must never break the visual */ }
+  };
+  if (el.contentDocument && el.contentDocument.documentElement) paint();
+  else el.addEventListener("load", paint, { once: true });
+}
+
+function hideAccessory(el) {
+  if (!el) return;
+  el.style.visibility = "hidden";
+  el.style.display = "none";
+}
+
+function applyLayout(el, layout) {
+  const m = layout.matrix;
+  el.style.width = `${layout.width}px`;
+  el.style.height = `${layout.height}px`;
+  el.style.transform = `matrix(${m[0]}, ${m[1]}, ${m[2]}, ${m[3]}, ${m[4]}, ${m[5]})`;
+  el.style.visibility = "visible";
+  el.style.display = "block";
+}
+
+function mediaBox(el) {
+  if (!el) return null;
+  const box = {
+    x: el.offsetLeft,
+    y: el.offsetTop,
+    width: el.clientWidth || el.offsetWidth,
+    height: el.clientHeight || el.offsetHeight,
+  };
+  if (![box.x, box.y, box.width, box.height].every(Number.isFinite) || box.width <= 0 || box.height <= 0) return null;
+  return box;
+}
+
+function stopFollow(el) {
+  if (el && el.followFrame) {
+    cancelAnimationFrame(el.followFrame);
+    el.followFrame = 0;
+  }
+}
+
+// An accessory that follows an animated body part is re-projected every frame from the target's
+// own transform, so it stays glued to a head that breathes or bobs.
+function startFollow(el, slot, mediaEl) {
+  const follow = slot.follow;
+  const payload = slot.payload;
+  if (!follow || !follow.id || !follow.frame || !mediaEl || mediaEl.tagName !== "OBJECT") return;
+  const accessory = { aspect: payload.aspect, widthScale: payload.widthScale, offsetY: payload.offsetY };
+  const tick = () => {
+    el.followFrame = 0;
+    if (!el.isConnected || !mediaEl.isConnected) return;
+    let layout = null;
+    try {
+      const doc = mediaEl.contentDocument;
+      const target = doc && doc.getElementById(follow.id);
+      const ctm = target && typeof target.getCTM === "function" ? target.getCTM() : null;
+      const box = mediaBox(mediaEl);
+      if (ctm && box && window.petAccessoryLayout) {
+        layout = window.petAccessoryLayout.computeDynamicAccessoryLayout({
+          mediaOffset: { x: box.x, y: box.y },
+          matrix: { a: ctm.a, b: ctm.b, c: ctm.c, d: ctm.d, e: ctm.e, f: ctm.f },
+          frame: follow.frame,
+          accessory,
+          normalizeReflection: follow.normalizeReflection || undefined,
+          stageSize: pageSize(),
+        });
+      }
+    } catch { layout = null; }
+    if (layout && layout.matrix
+      && [layout.matrix.a, layout.matrix.b, layout.matrix.c, layout.matrix.d, layout.matrix.e, layout.matrix.f,
+        layout.width, layout.height].every(Number.isFinite)) {
+      applyLayout(el, { matrix: [layout.matrix.a, layout.matrix.b, layout.matrix.c, layout.matrix.d, layout.matrix.e, layout.matrix.f], width: layout.width, height: layout.height });
+    }
+    el.followFrame = requestAnimationFrame(tick);
+  };
+  el.followFrame = requestAnimationFrame(tick);
+}
+
+function applyAccessory(el, slot, mediaEl) {
+  if (!el) return;
+  stopFollow(el);
+  const payload = slot && slot.payload;
+  const layout = slot && slot.layout;
+  const matrix = layout && layout.matrix;
+  if (!payload || payload.id === "none" || !payload.assetFile || !SAFE_ASSET_FILE.test(payload.assetFile)) {
+    hideAccessory(el);
+    return;
+  }
+  if (el.dataset.assetFile !== payload.assetFile) {
+    el.dataset.assetFile = payload.assetFile;
+    el.src = `../assets/accessories/${payload.assetFile}`;
+  }
+  if (!matrix || !Array.isArray(matrix) || matrix.length !== 6 || !matrix.every(Number.isFinite)
+    || !Number.isFinite(layout.width) || !Number.isFinite(layout.height)) {
+    hideAccessory(el);
+    return;
+  }
+  applyLayout(el, layout);
+  if (slot.follow) startFollow(el, slot, mediaEl);
+}
+
 window.companionPet.onVisual(visual => {
   bodyRatio = visual.body || null;
   // While dragging the window follows the pointer, so the position that came with the
@@ -60,10 +187,16 @@ window.companionPet.onVisual(visual => {
   const generation = ++sequence;
   const source = visual.url + "?_t=" + generation;
   const el = document.createElement(visual.object ? "object" : "img");
+  // Same rules as the main pet's applyNormalizedLayoutStyle: the artwork is anchored to the
+  // bottom edge, and an <img> keeps its own aspect ratio instead of being stretched into the
+  // computed box. Pinning top plus a fixed height pushes themes whose rect starts below the
+  // window origin (imported Codex pets) out of view.
   el.style.width = (visual.width * 100) + "%";
-  el.style.height = (visual.height * 100) + "%";
   el.style.left = (visual.left * 100) + "%";
-  el.style.top = (visual.top * 100) + "%";
+  el.style.top = "auto";
+  el.style.bottom = ((1 - visual.top - visual.height) * 100) + "%";
+  if (el.tagName === "IMG") el.style.height = "auto";
+  else el.style.height = (visual.height * 100) + "%";
   if (visual.object) {
     el.type = "image/svg+xml";
     el.data = source;
@@ -83,7 +216,12 @@ window.companionPet.onVisual(visual => {
     }, { once: true });
     el.src = source;
   }
-  document.body.replaceChildren(el);
+  media.replaceChildren(el);
+  applyTint(el, visual.tint, !!(visual.outfit && visual.outfit.standing));
+  applyOutfit(el, visual);
+  const accessories = visual.accessories || {};
+  applyAccessory(accessoryElements.head, accessories.head, el);
+  applyAccessory(accessoryElements.mouth, accessories.mouth, el);
 });
 
 // Sent after the window was moved or resized by the main process (drag release, display

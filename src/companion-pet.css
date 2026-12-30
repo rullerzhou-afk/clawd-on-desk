@@ -14,5 +14,26 @@ body:active { cursor: grabbing; }
 body > * {
   position: absolute;
   pointer-events: none;
-  object-fit: contain;
+}
+
+/* The artwork lives in its own full-window layer so wardrobe items can be layered above it. */
+#companion-media {
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+}
+
+#companion-media > * {
+  position: absolute;
+  pointer-events: none;
+}
+
+#companion-accessory-head,
+#companion-accessory-mouth {
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  visibility: hidden;
+  display: none;
 }
