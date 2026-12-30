@@ -16,6 +16,32 @@ body > * {
   pointer-events: none;
 }
 
+/* Each stage is a full-window layer, exactly like the main pet's #pet-clip /
+   #pet-facing-stage / #pet-asset-direction-stage chain. clip-path is applied before transform,
+   so the seam clip must live on an unmirrored layer and the left-edge mirror on a child;
+   otherwise the flip would also flip the clip region. */
+#companion-clip,
+#companion-facing,
+#companion-asset-direction {
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+}
+
+#companion-clip > *,
+#companion-facing > *,
+#companion-asset-direction > * {
+  position: absolute;
+  pointer-events: none;
+}
+
+/* Same rule as the main pet's .mini-left: an independent scale about the window centre, on the
+   stage below the clip so the seam clip itself is never mirrored. */
+#companion-clip.mini-left #companion-facing {
+  scale: -1 1;
+}
+
 /* The artwork lives in its own full-window layer so wardrobe items can be layered above it. */
 #companion-media {
   left: 0;

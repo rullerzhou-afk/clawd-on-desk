@@ -386,8 +386,15 @@ test("PR #1434 follow-up: visuals leave out the body rectangle when the theme ha
   assert.equal(w.messages.at(-1).body, undefined);
 });
 
+// A theme loader whose themes cannot dock, for the cases that only exercise clamping and the
+// pointer: a release past a screen edge would otherwise snap the pet into the corner.
+const noDocking = { ...themeLoader, loadTheme: (id, opts) => {
+  const theme = themeLoader.loadTheme(id, opts);
+  return { ...theme, miniMode: { ...theme.miniMode, supported: false } };
+} };
+
 test("PR #1434 follow-up: a resized window gets a new visual after reclamp, drag release and edge-pin removal, while a plain move does not", t => {
-  const f = fixture(t);
+  const f = fixture(t, { loader: noDocking });
   const secondScreen = { id: 1, bounds: { x: 1200, y: 0, width: 1200, height: 900 } };
   f.runtime.sync({ ...f.catalog, pets: [{ ...f.pet, x: 2120, y: 570, positionSaved: true, positionDisplay: secondScreen }] });
   const w = f.wins[0];
@@ -468,7 +475,7 @@ test("PR #1434 follow-up: the body rectangle is computed with the fallback key, 
 });
 
 test("PR #1434 follow-up: a window that only moved tells the page where the pointer is, after a drag release, reclamp and dropping edge pinning", t => {
-  const f = fixture(t);
+  const f = fixture(t, { loader: noDocking });
   const secondScreen = { id: 1, bounds: { x: 1200, y: 0, width: 1200, height: 900 } };
   const onSecondScreen = { ...f.pet, x: 2120, y: 570, positionSaved: true, positionDisplay: secondScreen };
   f.runtime.sync({ ...f.catalog, pets: [onSecondScreen] });

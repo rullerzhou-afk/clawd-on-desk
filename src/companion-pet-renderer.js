@@ -38,6 +38,9 @@ const SAFE_FILTER = /^(?:(?:hue-rotate|saturate|brightness|contrast|sepia|graysc
 const SAFE_ASSET_FILE = /^[a-z][a-z0-9-]{0,63}\.svg$/;
 
 const media = document.getElementById("companion-media");
+const clipStage = document.getElementById("companion-clip");
+const facingStage = document.getElementById("companion-facing");
+const assetDirectionStage = document.getElementById("companion-asset-direction");
 const accessoryElements = {
   head: document.getElementById("companion-accessory-head"),
   mouth: document.getElementById("companion-accessory-mouth"),
@@ -128,6 +131,9 @@ function registerClick(clientX) {
   const body = bodyInPage();
   const centerX = body ? (body.left + body.right) / 2 : pageSize().width / 2;
   const side = clientX < centerX ? "left" : "right";
+  // The main process only acts on this while the pet is docked, where a single click is what
+  // brings it back out.
+  window.companionPet.click({ kind: "single", side });
   clickCount += 1;
   if (clickTimer) {
     clearTimeout(clickTimer);
@@ -263,6 +269,87 @@ function applyAccessory(el, slot, mediaEl) {
   if (slot.follow) startFollow(el, slot, mediaEl);
 }
 
+// ── docking (mini mode) ────────────────────────────────────────────────────
+// The main process owns docking: it sends the seam clip every frame and the mode on every
+// change, so the page never derives either from a possibly stale visual.
+let stageClip = null;
+let miniLeftFlip = false;
+let assetFlip = false;
+let glyphFlips = {};
+let mediaElement = null;
+
+function computeFlip(state, visual) {
+  const mirror = window.petAccessoryMirror;
+  const ctx = {
+    file: visual.file,
+    petOnRightSide: false,
+    rightSideMirrorFiles: [],
+    miniFlipAssets: visual.miniFlipAssets === true,
+    inMiniMode: visual.inMiniMode === true,
+    miniPreEntryMode: false,
+    miniLeftFlip: visual.miniLeftFlip === true,
+    hasRoamVisual: false,
+    roamHeadingLeft: false,
+    roamFlipAssets: false,
+  };
+  assetFlip = !!(mirror && typeof mirror.shouldFlipAssetDirection === "function"
+    && mirror.shouldFlipAssetDirection(state, ctx));
+}
+
+function applyStage() {
+  if (clipStage) {
+    if (stageClip && Number.isFinite(stageClip.fraction)) {
+      // Percentages, like the main pet: they follow a window resize without a new clip message.
+      clipStage.style.clipPath = stageClip.edge === "left"
+        ? "inset(0 0 0 " + (stageClip.fraction * 100).toFixed(4) + "%)"
+        : "inset(0 " + ((1 - stageClip.fraction) * 100).toFixed(4) + "% 0 0)";
+    } else {
+      clipStage.style.clipPath = "";
+    }
+    // The left-edge mirror comes from a class, exactly like the main pet's .mini-left rule.
+    clipStage.classList.toggle("mini-left", miniLeftFlip);
+  }
+  // The main pet flips an inner asset-direction stage per state, not the whole pet.
+  if (assetDirectionStage) assetDirectionStage.style.scale = assetFlip ? "-1 1" : "none";
+}
+
+// Counter-flip asymmetric pixel-art glyphs inside the SVG so they survive the mirrored stage;
+// only the glyph shape is flipped, its CSS animation direction is untouched.
+function applyGlyphCompensation() {
+  const el = mediaElement;
+  if (!el || el.tagName !== "OBJECT") return;
+  try {
+    const doc = el.contentDocument;
+    if (!doc) return;
+    const win = el.contentWindow;
+    if (win && typeof win.__clawdSetGlyphFlipCompensation === "function") {
+      win.__clawdSetGlyphFlipCompensation(miniLeftFlip);
+    }
+    for (const [id, width] of Object.entries(glyphFlips)) {
+      const node = doc.getElementById(id);
+      if (!node) continue;
+      if (miniLeftFlip) node.setAttribute("transform", "translate(" + width + ", 0) scale(-1, 1)");
+      else node.removeAttribute("transform");
+    }
+  } catch { /* a cross-document failure must never break the visual */ }
+}
+
+if (typeof window.companionPet.onMiniClip === "function") {
+  window.companionPet.onMiniClip(clip => {
+    stageClip = clip || null;
+    applyStage();
+  });
+}
+
+if (typeof window.companionPet.onMiniMode === "function") {
+  window.companionPet.onMiniMode((enabled, edge) => {
+    miniLeftFlip = !!enabled && edge === "left";
+    if (!enabled) stageClip = null;
+    applyStage();
+    applyGlyphCompensation();
+  });
+}
+
 window.companionPet.onVisual(visual => {
   bodyRatio = visual.body || null;
   // While dragging the window follows the pointer, so the position that came with the
@@ -272,16 +359,28 @@ window.companionPet.onVisual(visual => {
   const generation = ++sequence;
   const source = visual.url + "?_t=" + generation;
   const el = document.createElement(visual.object ? "object" : "img");
-  // Same rules as the main pet's applyNormalizedLayoutStyle: the artwork is anchored to the
-  // bottom edge, and an <img> keeps its own aspect ratio instead of being stretched into the
-  // computed box. Pinning top plus a fixed height pushes themes whose rect starts below the
-  // window origin (imported Codex pets) out of view.
-  el.style.width = (visual.width * 100) + "%";
-  el.style.left = (visual.left * 100) + "%";
-  el.style.top = "auto";
-  el.style.bottom = ((1 - visual.top - visual.height) * 100) + "%";
-  if (el.tagName === "IMG") el.style.height = "auto";
-  else el.style.height = (visual.height * 100) + "%";
+  const objectScale = visual.objectScale;
+  if (objectScale && typeof objectScale === "object") {
+    // Same box rules as the main pet's applyObjectScaleStyle: two channels, bottom-anchored,
+    // with the theme's per-file pixel offset applied.
+    const box = el.tagName === "OBJECT" ? objectScale.object : objectScale.img;
+    el.style.width = (box.width * 100) + "%";
+    el.style.left = "calc(" + (box.left * 100) + "% + " + box.offsetPxX + "px)";
+    el.style.top = "auto";
+    el.style.bottom = "calc(" + (box.bottom * 100) + "% + " + box.offsetPxY + "px)";
+    el.style.height = el.tagName === "IMG" ? "auto" : (box.height * 100) + "%";
+  } else {
+    // Same rules as the main pet's applyNormalizedLayoutStyle: the artwork is anchored to the
+    // bottom edge, and an <img> keeps its own aspect ratio instead of being stretched into the
+    // computed box. Pinning top plus a fixed height pushes themes whose rect starts below the
+    // window origin (imported Codex pets) out of view.
+    el.style.width = (visual.width * 100) + "%";
+    el.style.left = (visual.left * 100) + "%";
+    el.style.top = "auto";
+    el.style.bottom = ((1 - visual.top - visual.height) * 100) + "%";
+    if (el.tagName === "IMG") el.style.height = "auto";
+    else el.style.height = (visual.height * 100) + "%";
+  }
   if (visual.object) {
     el.type = "image/svg+xml";
     el.data = source;
@@ -302,6 +401,13 @@ window.companionPet.onVisual(visual => {
     el.src = source;
   }
   media.replaceChildren(el);
+  mediaElement = el;
+  glyphFlips = (visual.glyphFlips && typeof visual.glyphFlips === "object") ? visual.glyphFlips : {};
+  miniLeftFlip = visual.miniLeftFlip === true;
+  computeFlip(visual.state || "idle", visual);
+  applyStage();
+  if (el.tagName === "OBJECT") el.addEventListener("load", () => applyGlyphCompensation(), { once: true });
+  applyGlyphCompensation();
   reacting = !!visual.reaction;
   applyTint(el, visual.tint, !!(visual.outfit && visual.outfit.standing));
   applyOutfit(el, visual);

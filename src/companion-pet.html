@@ -6,13 +6,22 @@
   <link rel="stylesheet" href="companion-pet.css">
   <script src="companion-pet-hit.js"></script>
   <script src="pet-outfit.js"></script>
+  <script src="pet-accessory-mirror.js"></script>
   <script src="pet-accessory-layout.js"></script>
   <script src="companion-pet-renderer.js" defer></script>
   <title></title>
 </head>
 <body>
-  <div id="companion-media"></div>
-  <img id="companion-accessory-head" alt="" draggable="false">
-  <img id="companion-accessory-mouth" alt="" draggable="false">
+  <!-- Same layering as the main pet: the seam clip lives on an unmirrored wrapper, the left-edge
+       mirror on the facing stage below it, and the per-state asset flip on the innermost stage. -->
+  <div id="companion-clip">
+    <div id="companion-facing">
+      <div id="companion-asset-direction">
+        <div id="companion-media"></div>
+        <img id="companion-accessory-head" alt="" draggable="false">
+        <img id="companion-accessory-mouth" alt="" draggable="false">
+      </div>
+    </div>
+  </div>
 </body>
 </html>
