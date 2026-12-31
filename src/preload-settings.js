@@ -228,6 +228,7 @@ contextBridge.exposeInMainWorld("settingsAPI", {
   getStartupRenderState: () => ipcRenderer.invoke("settings:get-startup-render-state"),
   openExternal: (url) => ipcRenderer.invoke("settings:open-external", url),
   listThemes: () => ipcRenderer.invoke("settings:list-themes"),
+  companionThemes: () => ipcRenderer.invoke("settings:companion-themes"),
   listOfficialThemes: () => ipcRenderer.invoke("settings:list-official-themes"),
   installOfficialTheme: (themeId) => ipcRenderer.invoke("settings:install-official-theme", themeId),
   cancelOfficialThemeInstall: () => ipcRenderer.invoke("settings:cancel-official-theme-install"),
