@@ -19,6 +19,7 @@ const { resolveAccessoryDescriptor } = require("./pet-accessory-descriptor");
 const { computeStaticAccessoryLayout } = require("./pet-accessory-layout");
 const { computeStableVisibleContentMargins, getRestClampMargins } = require("./visible-margins");
 const { IME_EDIT_PET_FADE_OPACITY } = require("./topmost-runtime");
+const { getRightSideMirrorFiles, resolveMirroredFile } = require("./mirrored-files");
 
 const PAGE = path.join(__dirname, "companion-pet.html");
 const DRAG = "companion:drag";
@@ -37,6 +38,16 @@ const EYE_POLL_MS = 80;
 const SLEEP_POLL_MS = 1000;
 const SAFE_REACTION_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/;
 const SLEEP_PHASES = ["yawning", "dozing", "collapsing", "sleeping"];
+// Spin detection: circling the cursor around a pet makes it dizzy, exactly as the main pet's
+// src/tick.js does. Two full circles of signed angular displacement, measured around the
+// eye-tracking origin, and only while the pet rests in plain idle.
+const SPIN_THRESHOLD = Math.PI * 4;
+const SPIN_IDLE_RESET_MS = 500;
+const SPIN_MIN_RADIUS = 24;
+const DIZZY_COOLDOWN_MS = 12000;
+// An idle pet plays one random beat from its theme's idle pool once the cursor has been still
+// for the theme's mouseIdleTimeout, then returns to rest. Each idle period gets one attempt.
+const IDLE_LOOK_DEFAULT_DURATION_MS = 6500;
 // Docking: a pet released this close to a screen edge snaps into the corner and peeks out while
 // the pointer is over it.
 const MINI_CLIP = "companion:mini-clip";
@@ -212,8 +223,14 @@ function visualFor(themeData, state, lowPower, size, pet, options = {}) {
   }
   // A reaction plays a specific artwork file instead of the state's own binding.
   const reactionFile = typeof options.file === "string" && options.file ? path.basename(options.file) : null;
-  const file = reactionFile || resolveVisualBinding(key, bindings, { pickStateFile: files => files[0] });
+  let file = reactionFile || resolveVisualBinding(key, bindings, { pickStateFile: files => files[0] });
   if (!file) return null;
+  // An idle animation that opts into mirroring plays mirrored while the pet sits on the right
+  // half of its display; a theme may ship a pre-mirrored variant for glyphs that read backwards.
+  const rightSideMirrorFiles = mini ? [] : getRightSideMirrorFiles(theme);
+  const petOnRightSide = options.petOnRightSide === true;
+  const mirrored = !mini && effective === "idle" && petOnRightSide && rightSideMirrorFiles.includes(file);
+  if (mirrored) file = resolveMirroredFile(theme, file, true);
   const paused = !reactionFile && (effective === "sleeping" || (lowPower && effective === "idle"));
   const scripted = !!(theme._builtin && theme.trustedRuntime?.scriptedSvgFiles?.includes(file));
   // Wardrobe is resolved against this pet's own theme, never the main pet's active theme.
@@ -231,8 +248,10 @@ function visualFor(themeData, state, lowPower, size, pet, options = {}) {
   const tracking = theme?.eyeTracking;
   const eyeStates = tracking && tracking.enabled && Array.isArray(tracking.states) ? tracking.states : [];
   const eyeTracked = !reactionFile && !paused && eyeStates.includes(effective) && /\.svg$/i.test(file);
-  // Mini artwork follows the theme's own channel rules, exactly like the main pet's renderer.
-  const objectChannel = mini && usesObjectChannel(theme, key, file);
+  // Mini artwork and explicitly requested files follow the theme's own channel rules, exactly
+  // like the main pet's renderer: a file listed in rendering.objectChannelFiles only animates
+  // inside a live SVG document.
+  const objectChannel = (mini || !!reactionFile) && usesObjectChannel(theme, key, file);
   // Idle companion pets never run a theme's eye-tracking script.
   const object = (scripted && effective !== "idle" && !paused) || forceObject || needsObject || eyeTracked || objectChannel;
   const rect = getAssetRectScreen(theme, { ...size, x: 0, y: 0 }, key, file);
@@ -284,6 +303,9 @@ function visualFor(themeData, state, lowPower, size, pet, options = {}) {
     ...(eye ? { eye } : {}),
     ...(reactionFile ? { reaction: true } : {}),
     ...(objectScale ? { objectScale: { object: objectScale.object, img: objectScale.img } } : {}),
+    // The page composes the asset-direction flip from the same rule the main pet uses.
+    petOnRightSide,
+    rightSideMirrorFiles,
     accessories,
   };
 }
@@ -307,6 +329,8 @@ function createCompanionPetRuntime({
   // ── sleep sequence ──────────────────────────────────────────────────────────
   let cursorStillSince = Date.now();
   let lastCursorPoint = null;
+  // Easter egg cooldowns are per theme and artwork, shared by every pet using that theme.
+  const easterEggPlayedAt = new Map();
 
   function clampOptions(entry, allowEdgePinning = !!last?.options?.allowEdgePinning) {
     return { allowEdgePinning, theme: entry?.themeData?.theme || null };
@@ -516,12 +540,15 @@ function createCompanionPetRuntime({
       abortMini(entry);
       // Only the start position is kept. Every move reads the size from entry.requestedSize, so a
       // reclamp or a size change during the drag still applies.
-      entry.drag = { point, origin: { x: current.x, y: current.y } };
+      entry.drag = { point, origin: { x: current.x, y: current.y }, lastX: point.x };
       return;
     }
     // A release whose press never arrived still ends whatever the page thinks is dragging.
     if (!entry.drag) {
-      if (phase === "end") sendPointer(entry);
+      if (phase === "end") {
+        endDragReaction(entry);
+        sendPointer(entry);
+      }
       return;
     }
     if (phase !== "move" && phase !== "end") return;
@@ -532,11 +559,16 @@ function createCompanionPetRuntime({
       y: Math.round(start.origin.y + point.y - start.point.y),
     };
     if (phase === "move") {
+      // The drag pose follows the direction of travel, like the main pet's hit window does.
+      const stepDx = point.x - start.lastX;
+      if (stepDx !== 0) setDragReaction(entry, stepDx < 0 ? "left" : "right");
+      start.lastX = point.x;
       applyBounds(entry, b);
       onGeometryChanged();
       return;
     }
     entry.drag = null;
+    endDragReaction(entry);
     const display = screen.getDisplayMatching(b);
     const saved = clamp(b, display.workArea, clampOptions(entry));
     applyBounds(entry, saved);
@@ -630,6 +662,213 @@ function createCompanionPetRuntime({
     return !!(binding && Array.isArray(binding.files) && binding.files.length);
   }
 
+  // ── dizzy ─────────────────────────────────────────────────────────────────
+
+  // Dizzy needs both halves the main pet requires: artwork for the state, and a positive
+  // auto-return so the pet cannot stay dizzy forever.
+  function supportsDizzy(entry) {
+    const theme = entry.themeData?.theme;
+    const files = theme?.states?.dizzy;
+    const autoReturn = theme?.timings?.autoReturn?.dizzy;
+    return !!(Array.isArray(files) && files.length > 0 && Number.isFinite(autoReturn) && autoReturn > 0);
+  }
+
+  // The eye-tracking origin the spin is measured around, in screen coordinates.
+  function eyeOrigin(entry) {
+    const visual = entry.visual;
+    const tracking = entry.themeData?.theme?.eyeTracking;
+    if (!visual || !tracking) return null;
+    const b = logicalBounds(entry);
+    const rectX = b.x + visual.left * b.width;
+    const rectY = b.y + visual.top * b.height;
+    const rectW = visual.width * b.width;
+    const rectH = visual.height * b.height;
+    if (![rectX, rectY, rectW, rectH].every(Number.isFinite) || rectW <= 0 || rectH <= 0) return null;
+    return {
+      x: rectX + rectW * (Number.isFinite(tracking.eyeRatioX) ? tracking.eyeRatioX : 0.5),
+      y: rectY + rectH * (Number.isFinite(tracking.eyeRatioY) ? tracking.eyeRatioY : 0.5),
+    };
+  }
+
+  function resetSpin(entry) {
+    entry.spin.angle = null;
+    entry.spin.accumulated = 0;
+    entry.spin.lastAt = 0;
+  }
+
+  function startDizzy(entry) {
+    const autoReturn = entry.themeData?.theme?.timings?.autoReturn?.dizzy;
+    if (!Number.isFinite(autoReturn) || autoReturn <= 0) return;
+    entry.dizzyUntil = Date.now() + autoReturn;
+    // The eyes rest while the pet is dizzy, exactly as the main pet sends eye-move 0,0.
+    entry.eye = { dx: 0, dy: 0 };
+    if (!entry.win.isDestroyed()) entry.win.webContents.send(EYE, 0, 0);
+    applyDisplayState(entry);
+    if (entry.dizzyTimer) timers.clearTimeout(entry.dizzyTimer);
+    entry.dizzyTimer = timers.setTimeout(() => endDizzy(entry), autoReturn);
+  }
+
+  function endDizzy(entry) {
+    entry.dizzyTimer = null;
+    entry.dizzyUntil = 0;
+    if (entry.win.isDestroyed()) return;
+    applyDisplayState(entry);
+  }
+
+  // Signed angular displacement around the eye origin: circling one way builds toward the
+  // threshold while back-and-forth wiggling cancels out. The meter restarts after a pause or
+  // when the cursor is too close to the origin, where the angle is mostly jitter.
+  function updateSpin(entry) {
+    if (!supportsDizzy(entry)) return;
+    if (entry.mini || entry.reaction || entry.dragReaction || entry.drag) return;
+    if (displayState(entry) !== "idle") {
+      resetSpin(entry);
+      return;
+    }
+    const origin = eyeOrigin(entry);
+    if (!origin) return;
+    const point = screen.getCursorScreenPoint();
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return;
+    const relX = point.x - origin.x;
+    const relY = point.y - origin.y;
+    const now = Date.now();
+    const spin = entry.spin;
+    if (Math.hypot(relX, relY) < SPIN_MIN_RADIUS) {
+      spin.angle = null;
+      spin.accumulated = 0;
+    } else {
+      const angle = Math.atan2(relY, relX);
+      const stalled = spin.lastAt > 0 && (now - spin.lastAt) > SPIN_IDLE_RESET_MS;
+      if (spin.angle === null || stalled) {
+        spin.accumulated = 0;
+      } else {
+        let delta = angle - spin.angle;
+        if (delta > Math.PI) delta -= 2 * Math.PI;
+        if (delta < -Math.PI) delta += 2 * Math.PI;
+        spin.accumulated += delta;
+        if (Math.abs(spin.accumulated) >= SPIN_THRESHOLD && now > spin.cooldownUntil) {
+          spin.accumulated = 0;
+          spin.angle = null;
+          spin.lastAt = 0;
+          spin.cooldownUntil = now + DIZZY_COOLDOWN_MS;
+          startDizzy(entry);
+          return;
+        }
+      }
+      spin.angle = angle;
+    }
+    spin.lastAt = now;
+  }
+
+  // ── idle beats ────────────────────────────────────────────────────────────
+
+  function safeArtwork(file) {
+    if (typeof file !== "string" || !file) return null;
+    const base = path.basename(file);
+    return SAFE_REACTION_FILE.test(base) ? base : null;
+  }
+
+  function idlePool(entry) {
+    const pool = entry.themeData?.theme?.idleAnimations;
+    if (!Array.isArray(pool)) return [];
+    return pool
+      .map(item => (item && typeof item === "object" ? {
+        file: safeArtwork(item.file),
+        duration: Number.isFinite(item.duration) && item.duration > 0 ? item.duration : IDLE_LOOK_DEFAULT_DURATION_MS,
+      } : null))
+      .filter(item => item && item.file);
+  }
+
+  // An easter egg only plays for the exact wardrobe combination it asks for, and only once per
+  // cooldown; the chance roll is what keeps it a surprise.
+  function chooseEasterEgg(entry) {
+    const eggs = entry.themeData?.theme?.idleEasterEggs;
+    if (!Array.isArray(eggs)) return null;
+    const now = Date.now();
+    const eligible = [];
+    for (const egg of eggs) {
+      if (!egg || typeof egg !== "object") continue;
+      const file = safeArtwork(egg.file);
+      if (!file) continue;
+      const requires = egg.requiresAccessories;
+      if (!requires || typeof requires !== "object") continue;
+      if (requires.head !== entry.pet.accessory || requires.mouth !== entry.pet.mouthAccessory) continue;
+      const key = `${entry.themeData.theme._id || ""}|${file}`;
+      const lastPlayedAt = easterEggPlayedAt.get(key);
+      const cooldownMs = Number.isFinite(egg.cooldownMs) ? egg.cooldownMs : 0;
+      if (Number.isFinite(lastPlayedAt) && now < lastPlayedAt + cooldownMs) continue;
+      eligible.push({
+        file,
+        key,
+        duration: Number.isFinite(egg.duration) && egg.duration > 0 ? egg.duration : IDLE_LOOK_DEFAULT_DURATION_MS,
+      });
+    }
+    if (!eligible.length) return null;
+    const pick = eligible[Math.floor(Math.random() * eligible.length)];
+    const chance = Number.isFinite(eggs.find(egg => egg && safeArtwork(egg.file) === pick.file)?.chance)
+      ? eggs.find(egg => egg && safeArtwork(egg.file) === pick.file).chance
+      : 1;
+    if (Math.random() >= chance) return null;
+    return pick;
+  }
+
+  // One beat per idle period: the cursor has been still for the theme's mouseIdleTimeout and the
+  // pet is resting in plain idle with nothing else owning its artwork.
+  function maybePlayIdleBeat(entry, now) {
+    if (entry.idleLookPlayed) return;
+    if (entry.reaction || entry.dragReaction || entry.drag || entry.mini) return;
+    if (displayState(entry) !== "idle") return;
+    const timeout = entry.themeData?.theme?.timings?.mouseIdleTimeout;
+    if (!Number.isFinite(timeout) || timeout <= 0) return;
+    if (now - cursorStillSince < timeout) return;
+    entry.idleLookPlayed = true;
+    const egg = chooseEasterEgg(entry);
+    if (egg) {
+      easterEggPlayedAt.set(egg.key, now);
+      startReaction(entry, egg, IDLE_LOOK_DEFAULT_DURATION_MS);
+      return;
+    }
+    const pool = idlePool(entry);
+    if (!pool.length) return;
+    startReaction(entry, pool[Math.floor(Math.random() * pool.length)], IDLE_LOOK_DEFAULT_DURATION_MS);
+  }
+
+  // ── drag reaction ─────────────────────────────────────────────────────────
+
+  function dragReactionFile(entry, direction) {
+    const drag = entry.themeData?.theme?.reactions?.drag;
+    if (!drag || typeof drag !== "object") return null;
+    if (direction === "left" && typeof drag.fileLeft === "string") return safeArtwork(drag.fileLeft);
+    if (direction === "right" && typeof drag.fileRight === "string") return safeArtwork(drag.fileRight);
+    return safeArtwork(drag.file);
+  }
+
+  function setDragReaction(entry, direction) {
+    const file = dragReactionFile(entry, direction);
+    if (!file) return;
+    if (entry.dragReaction && entry.dragReaction.file === file) return;
+    entry.dragReaction = { file };
+    if (entry.win.isDestroyed()) return;
+    refreshVisual(entry);
+    send(entry);
+  }
+
+  function endDragReaction(entry) {
+    if (!entry.dragReaction) return;
+    entry.dragReaction = null;
+    if (entry.win.isDestroyed()) return;
+    refreshVisual(entry);
+    send(entry);
+  }
+
+  function petOnRightSide(entry) {
+    const b = logicalBounds(entry);
+    const display = screen.getDisplayMatching(b);
+    const bounds = display && display.bounds;
+    if (!bounds || !(bounds.width > 0)) return false;
+    return b.x + b.width / 2 > bounds.x + bounds.width / 2;
+  }
+
   function resolveSleepPhase(entry, wanted) {
     const start = Math.max(0, SLEEP_PHASES.indexOf(wanted));
     for (let i = start; i < SLEEP_PHASES.length; i++) if (hasStateFiles(entry, SLEEP_PHASES[i])) return SLEEP_PHASES[i];
@@ -637,6 +876,9 @@ function createCompanionPetRuntime({
   }
 
   function displayState(entry) {
+    // Dizzy is a real state with its own artwork and its own auto-return, so it outranks the
+    // resting idle pose for as long as it lasts.
+    if (entry.dizzyUntil && Date.now() < entry.dizzyUntil) return "dizzy";
     const projected = entry.projected || "idle";
     return projected === "idle" ? (entry.sleepPhase || "idle") : projected;
   }
@@ -659,12 +901,15 @@ function createCompanionPetRuntime({
   function pollSleep() {
     const now = Date.now();
     const point = screen.getCursorScreenPoint();
-    if (point && (!lastCursorPoint || point.x !== lastCursorPoint.x || point.y !== lastCursorPoint.y)) {
+    const moved = !!point && (!lastCursorPoint || point.x !== lastCursorPoint.x || point.y !== lastCursorPoint.y);
+    if (moved) {
       lastCursorPoint = { x: point.x, y: point.y };
       cursorStillSince = now;
     }
     for (const entry of entries.values()) {
       if (entry.win.isDestroyed() || entry.reaction) continue;
+      // A cursor move starts a fresh idle period, so the next beat may play again.
+      if (moved) entry.idleLookPlayed = false;
       const timings = sleepTimings(entry);
       const projected = entry.projected || "idle";
       if (projected !== "idle") {
@@ -678,6 +923,9 @@ function createCompanionPetRuntime({
         else setSleepPhase(entry, null, 0);
         continue;
       }
+      // The idle beat comes before the sleep sequence: it plays on the shorter timeout.
+      maybePlayIdleBeat(entry, now);
+      if (entry.reaction) continue;
       const phase = entry.sleepPhase;
       if (phase === "waking") {
         if (now >= entry.sleepUntil) setSleepPhase(entry, null, 0);
@@ -945,7 +1193,10 @@ function createCompanionPetRuntime({
   function pollEyes() {
     for (const entry of entries.values()) {
       updateMiniPeek(entry);
+      updateSpin(entry);
       if (!entry.ready || entry.win.isDestroyed() || entry.reaction) continue;
+      // A dizzy pet rests its eyes; the spin detector already sent the reset.
+      if (entry.dizzyUntil && Date.now() < entry.dizzyUntil) continue;
       const offset = eyeOffset(entry);
       if (!offset) continue;
       const dx = Math.round(offset.dx * 100) / 100;
@@ -1039,9 +1290,12 @@ function createCompanionPetRuntime({
   function refreshVisual(entry) {
     const bounds = logicalBounds(entry);
     const reaction = entry.reaction && entry.reaction.until > Date.now() ? entry.reaction : null;
-    const options = reaction
-      ? { file: reaction.file }
+    // A drag pose outranks a timed reaction: the pet is being held right now.
+    const held = entry.dragReaction || reaction;
+    const options = held
+      ? { file: held.file }
       : (entry.mini ? { mini: true, state: entry.miniState || miniStateFor(entry.projected || "idle") } : {});
+    options.petOnRightSide = petOnRightSide(entry);
     entry.visual = visualFor(entry.themeData, entry.state, entry.lowPower, bounds, entry.pet, options);
     if (entry.visual && entry.mini) {
       const theme = entry.themeData && entry.themeData.theme;
@@ -1085,7 +1339,9 @@ function createCompanionPetRuntime({
     const entry = { win, pet, ready: false, shown: false, top: !!options.alwaysOnTop, ignoringMouse: true, wantsMouse: false,
       requestedSize: { width: bounds.width, height: bounds.height },
       logical: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
-      projected: "idle", sleepPhase: null, sleepUntil: 0, reaction: null, reactionTimer: null, eye: null };
+      projected: "idle", sleepPhase: null, sleepUntil: 0, reaction: null, reactionTimer: null, eye: null,
+      dizzyUntil: 0, dizzyTimer: null, dragReaction: null, idleLookPlayed: false,
+      spin: { angle: null, accumulated: 0, lastAt: 0, cooldownUntil: 0 } };
     entries.set(pet.id, entry);
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("will-navigate", event => event.preventDefault());
@@ -1125,6 +1381,8 @@ function createCompanionPetRuntime({
       // It also forgets a drag in progress and never sends its end, so the drag ends here.
       entry.wantsMouse = false;
       entry.drag = null;
+      // A reloaded page forgets a drag pose too, so the runtime drops it as well.
+      entry.dragReaction = null;
       if (forwardsMouse) setIgnoringMouse(entry, true, true);
       send(entry);
       win.showInactive();
@@ -1150,6 +1408,10 @@ function createCompanionPetRuntime({
       if (entry.reactionTimer) {
         timers.clearTimeout(entry.reactionTimer);
         entry.reactionTimer = null;
+      }
+      if (entry.dizzyTimer) {
+        timers.clearTimeout(entry.dizzyTimer);
+        entry.dizzyTimer = null;
       }
       if (entries.get(pet.id) === entry) entries.delete(pet.id);
       if (!entries.size) observe(false);

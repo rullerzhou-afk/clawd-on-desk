@@ -282,8 +282,10 @@ function computeFlip(state, visual) {
   const mirror = window.petAccessoryMirror;
   const ctx = {
     file: visual.file,
-    petOnRightSide: false,
-    rightSideMirrorFiles: [],
+    // An idle animation that opts into mirroring flips while the pet sits on the right half of
+    // its display; the main process resolves both facts against the pet's own theme.
+    petOnRightSide: visual.petOnRightSide === true,
+    rightSideMirrorFiles: Array.isArray(visual.rightSideMirrorFiles) ? visual.rightSideMirrorFiles : [],
     miniFlipAssets: visual.miniFlipAssets === true,
     inMiniMode: visual.inMiniMode === true,
     miniPreEntryMode: false,

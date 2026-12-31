@@ -386,11 +386,12 @@ test("PR #1434 follow-up: visuals leave out the body rectangle when the theme ha
   assert.equal(w.messages.at(-1).body, undefined);
 });
 
-// A theme loader whose themes cannot dock, for the cases that only exercise clamping and the
-// pointer: a release past a screen edge would otherwise snap the pet into the corner.
+// A theme loader whose themes cannot dock and have no drag pose, for the cases that only
+// exercise clamping, the pointer and window sizes: a release past a screen edge would otherwise
+// snap the pet into the corner, and a drag would swap in the theme's drag artwork.
 const noDocking = { ...themeLoader, loadTheme: (id, opts) => {
   const theme = themeLoader.loadTheme(id, opts);
-  return { ...theme, miniMode: { ...theme.miniMode, supported: false } };
+  return { ...theme, miniMode: { ...theme.miniMode, supported: false }, reactions: null };
 } };
 
 test("PR #1434 follow-up: a resized window gets a new visual after reclamp, drag release and edge-pin removal, while a plain move does not", t => {
@@ -564,7 +565,7 @@ function assertWrittenSize(writes, width, height, label) {
 }
 
 test("PR #1434 follow-up: a companion keeps its size while being dragged, and across drags, at a fractional Windows scale", t => {
-  const f = fixture(t, { platform: "win32", scale: 1.25, sizes: SCALED_PET });
+  const f = fixture(t, { platform: "win32", scale: 1.25, sizes: SCALED_PET, loader: noDocking });
   f.runtime.sync(f.catalog);
   const w = f.wins[0];
   const before = w.getBounds();
