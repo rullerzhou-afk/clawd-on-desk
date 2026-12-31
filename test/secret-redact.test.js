@@ -106,9 +106,9 @@ test("redactSecrets masks Slack webhook URLs", () => {
 test("redactSecrets masks the password in a URL and keeps the rest", () => {
   assert.equal(
     redactSecrets("psql postgres://admin:S3cretPw9@db.internal:5432/app"),
-    "psql postgres://admin:<redacted>@db.internal:5432/app",
+    "psql postgres://admin:[REDACTED]@db.internal:5432/app",
   );
-  assert.equal(redactSecrets("redis://:p@ssw0rd@cache:6379"), "redis://:<redacted>@cache:6379");
+  assert.equal(redactSecrets("redis://:p@ssw0rd@cache:6379"), "redis://:[REDACTED]@cache:6379");
   for (const plain of [
     "http://localhost:3000/users/@me",
     "http://localhost:3000?email=a@example.com",

@@ -29,10 +29,11 @@ function redactSecrets(value) {
     "<redacted:private-key>",
   );
   // Password in a URL's userinfo (postgres://user:password@host). The user name
-  // and host stay readable.
+  // and host stay readable. No angle brackets in the marker: the updater's own
+  // userinfo rule stops at them and would then leave the user name in.
   text = text.replace(
     /\b([a-z][a-z0-9+.-]*:\/\/[^\s/?#:@"'<>]*:)[^\s/?#"'<>]+(?=@)/gi,
-    "$1<redacted>",
+    "$1[REDACTED]",
   );
   // Telegram bot token (digits:base64-ish).
   text = text.replace(/\b\d+:[A-Za-z0-9_-]{20,}\b/g, "<redacted:telegram-token>");
