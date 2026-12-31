@@ -20,6 +20,7 @@ const { computeStaticAccessoryLayout } = require("./pet-accessory-layout");
 const { computeStableVisibleContentMargins, getRestClampMargins } = require("./visible-margins");
 const { IME_EDIT_PET_FADE_OPACITY } = require("./topmost-runtime");
 const { getRightSideMirrorFiles, resolveMirroredFile } = require("./mirrored-files");
+const { createIdleActivityController } = require("./idle-activity");
 
 const PAGE = path.join(__dirname, "companion-pet.html");
 const DRAG = "companion:drag";
@@ -662,6 +663,55 @@ function createCompanionPetRuntime({
     return !!(binding && Array.isArray(binding.files) && binding.files.length);
   }
 
+  // ── idle activities ───────────────────────────────────────────────────────
+  // The main pet's opt-in idle activity mode, reused unchanged: the controller owns the schedule,
+  // the excluded states and the duration jitter, and this adapter only maps its hooks onto one
+  // companion pet. The logical state stays idle throughout; only the artwork changes.
+
+  // A beat must never take over from anything that owns the pet's artwork or its window.
+  function canPlayIdleActivity(entry) {
+    if (!entry.ready || entry.win.isDestroyed()) return false;
+    if (entry.reaction || entry.dragReaction || entry.drag || entry.mini) return false;
+    if (entry.menuOpen || entry.idleActivityFile) return false;
+    if (displayState(entry) !== "idle") return false;
+    // The sleep sequence is about to interrupt, so a beat started now would be cut short.
+    const sleepTimeout = entry.themeData?.theme?.timings?.mouseSleepTimeout;
+    if (Number.isFinite(sleepTimeout) && sleepTimeout > 0 && Date.now() - cursorStillSince >= sleepTimeout) return false;
+    return true;
+  }
+
+  function createIdleActivity(entry) {
+    return createIdleActivityController({
+      getTheme: () => entry.themeData?.theme || null,
+      getCurrentState: () => displayState(entry),
+      canPlay: () => canPlayIdleActivity(entry),
+      restoreIdleVisual: () => {
+        entry.idleActivityFile = null;
+        if (entry.win.isDestroyed()) return;
+        refreshVisual(entry);
+        send(entry);
+      },
+      // Every visual the page is sent carries a generation, so a beat that a real state change
+      // already superseded never restores itself over the newer artwork.
+      isVisualGenerationCurrent: generation => entry.visualGeneration === generation,
+      sendToRenderer: (_channel, _state, file, options) => {
+        const safe = safeArtwork(file);
+        if (!safe || entry.win.isDestroyed()) return null;
+        entry.idleActivityFile = safe;
+        refreshVisual(entry);
+        send(entry);
+        const generation = entry.visualGeneration;
+        // The page has no settlement channel of its own, so the send is the commit.
+        if (options && typeof options.onLogicalSettlement === "function") {
+          options.onLogicalSettlement({ status: "committed", visualGeneration: generation });
+        }
+        return { visualGeneration: generation };
+      },
+      setTimer: (fn, ms) => timers.setTimeout(fn, ms),
+      clearTimer: id => timers.clearTimeout(id),
+    });
+  }
+
   // ── dizzy ─────────────────────────────────────────────────────────────────
 
   // Dizzy needs both halves the main pet requires: artwork for the state, and a positive
@@ -909,10 +959,20 @@ function createCompanionPetRuntime({
     for (const entry of entries.values()) {
       if (entry.win.isDestroyed() || entry.reaction) continue;
       // A cursor move starts a fresh idle period, so the next beat may play again.
-      if (moved) entry.idleLookPlayed = false;
+      if (moved) {
+        entry.idleLookPlayed = false;
+        entry.idleActivity.noteIdleEntered();
+      }
       const timings = sleepTimings(entry);
       const projected = entry.projected || "idle";
       if (projected !== "idle") {
+        // A pet that went back to work must not keep an idle activity beat on screen.
+        if (entry.idleActivityFile) {
+          entry.idleActivity.cancel();
+          entry.idleActivityFile = null;
+          refreshVisual(entry);
+          send(entry);
+        }
         if (!entry.sleepPhase) continue;
         if (entry.sleepPhase === "waking") {
           if (now >= entry.sleepUntil) setSleepPhase(entry, null, 0);
@@ -923,6 +983,10 @@ function createCompanionPetRuntime({
         else setSleepPhase(entry, null, 0);
         continue;
       }
+      // The opt-in idle activity mode owns the visual while a beat plays, so the passive idle
+      // beat must not start on top of it.
+      entry.idleActivity.tick();
+      if (entry.idleActivityFile) continue;
       // The idle beat comes before the sleep sequence: it plays on the shorter timeout.
       maybePlayIdleBeat(entry, now);
       if (entry.reaction) continue;
@@ -1292,10 +1356,16 @@ function createCompanionPetRuntime({
     const reaction = entry.reaction && entry.reaction.until > Date.now() ? entry.reaction : null;
     // A drag pose outranks a timed reaction: the pet is being held right now.
     const held = entry.dragReaction || reaction;
+    // An idle activity beat only shows while the pet is genuinely resting in idle; any real
+    // state change drops it, so the artwork on screen always matches the logical state.
+    const activity = !held && !entry.mini && displayState(entry) === "idle" ? entry.idleActivityFile : null;
     const options = held
       ? { file: held.file }
-      : (entry.mini ? { mini: true, state: entry.miniState || miniStateFor(entry.projected || "idle") } : {});
+      : (activity
+        ? { file: activity }
+        : (entry.mini ? { mini: true, state: entry.miniState || miniStateFor(entry.projected || "idle") } : {}));
     options.petOnRightSide = petOnRightSide(entry);
+    entry.visualGeneration = (entry.visualGeneration || 0) + 1;
     entry.visual = visualFor(entry.themeData, entry.state, entry.lowPower, bounds, entry.pet, options);
     if (entry.visual && entry.mini) {
       const theme = entry.themeData && entry.themeData.theme;
@@ -1341,7 +1411,9 @@ function createCompanionPetRuntime({
       logical: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
       projected: "idle", sleepPhase: null, sleepUntil: 0, reaction: null, reactionTimer: null, eye: null,
       dizzyUntil: 0, dizzyTimer: null, dragReaction: null, idleLookPlayed: false,
+      idleActivityFile: null, visualGeneration: 0,
       spin: { angle: null, accumulated: 0, lastAt: 0, cooldownUntil: 0 } };
+    entry.idleActivity = createIdleActivity(entry);
     entries.set(pet.id, entry);
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("will-navigate", event => event.preventDefault());
@@ -1413,6 +1485,7 @@ function createCompanionPetRuntime({
         timers.clearTimeout(entry.dizzyTimer);
         entry.dizzyTimer = null;
       }
+      entry.idleActivity.cancel();
       if (entries.get(pet.id) === entry) entries.delete(pet.id);
       if (!entries.size) observe(false);
     });
@@ -1438,6 +1511,10 @@ function createCompanionPetRuntime({
     for (const pet of visible) {
       const entry = entries.get(pet.id) || open(pet, options);
       if (entry.pet.name !== pet.name) entry.win.setTitle(pet.name);
+      // The idle activity mode is the main pet's own opt-in setting, so a companion pet follows
+      // the same switch and the same frequency rather than growing a second one.
+      entry.idleActivity.setEnabled(options.idleActivities === true);
+      entry.idleActivity.setFrequency(options.idleActivityFrequency);
       // A docked pet owns its rect: a size or pinning change must never clamp it back onto the
       // screen, which is what left a gap between the pet and the edge it is docked to.
       const docked = !!(entry.mini && !entry.mini.exiting);
@@ -1472,12 +1549,21 @@ function createCompanionPetRuntime({
         entry.sleepPhase = null;
         entry.sleepUntil = 0;
         geometryChanged = true;
+        // A beat picked from the previous theme's states must not outlive it.
+        entry.idleActivity.cancel();
+        entry.idleActivityFile = null;
         // A docked pet switched to a theme without mini artwork leaves the corner instead of
         // keeping a pose that theme cannot draw.
         if (entry.mini && !entry.mini.exiting && !supportsMini(entry)) exitMini(entry);
       }
       const state = options.states instanceof Map ? options.states.get(pet.id) : options.states?.[pet.id];
       entry.projected = state || "idle";
+      // Leaving idle ends a beat at once: the controller's own restore only fires while the pet
+      // is still idle, so the artwork would otherwise linger over real work.
+      if (entry.idleActivityFile && displayState(entry) !== "idle") {
+        entry.idleActivity.cancel();
+        entry.idleActivityFile = null;
+      }
       if (entry.mini && !entry.mini.transitioning && !entry.mini.exiting && !entry.mini.peeked) {
         const wanted = miniStateFor(entry.projected);
         if (wanted !== entry.miniState) setMiniState(entry, wanted);

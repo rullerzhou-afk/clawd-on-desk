@@ -5251,7 +5251,10 @@ function startCompanionPets() {
       isNotificationEnabled: id => _runtimeAgentGate.isAgentNotificationHookEnabled(id),
       quiet: doNotDisturb, mainSleeping: _state.isMainPetSleeping() }),
     getWindowOptions: () => ({ hidden: petWindowRuntime.isPetEffectivelyHidden(), alwaysOnTop: getPetAlwaysOnTopEffective(),
-      dark: nativeTheme.shouldUseDarkColors, lowPowerIdleMode, allowEdgePinning: allowEdgePinningCached }),
+      dark: nativeTheme.shouldUseDarkColors, lowPowerIdleMode, allowEdgePinning: allowEdgePinningCached,
+      // Companion pets follow the main pet's own idle activity switch instead of a second one.
+      idleActivities: _settingsController.get("idleActivities") === true,
+      idleActivityFrequency: _settingsController.get("idleActivityFrequency") }),
     refreshMain: () => _state.refreshPetPresentation({ ownershipChanged: true }),
     changed: () => { rebuildAllMenus(); broadcastSettingsWindow("settings:companions-changed"); },
     knownAgent: id => !!getAgent(id) || (_settingsController.get("customApplications") || []).some(a => a.id === id),
@@ -5501,6 +5504,9 @@ const SETTINGS_MIRROR_SETTERS = {
   keepAwakeWhileWorking: (v) => { keepAwakeWhileWorking = v; },
   petTint: (v) => { petTint = v; },
   allowEdgePinning: (v) => { allowEdgePinningCached = v; companionPets?.sync(); }, disableMiniMode: (v) => { disableMiniModeCached = v; }, eyeTrackingEnabled: (v) => { eyeTrackingEnabledCached = v; }, keepSizeAcrossDisplays: (v) => { keepSizeAcrossDisplaysCached = v; resetKeepSizeFrozen(); },
+  // A companion pet reads the idle activity switch on every sync, so a change has to reach it.
+  idleActivities: () => { companionPets?.sync(); },
+  idleActivityFrequency: () => { companionPets?.sync(); },
   fullscreenOverlay: (v) => { fullscreenOverlayCached = v; },
   bubblesOnlyMode: (v) => {
     bubblesOnlyModeCached = v;
