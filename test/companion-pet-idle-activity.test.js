@@ -201,3 +201,19 @@ test("a theme whose only eligible state is idle never starts a beat", t => {
   advance(t, 60000);
   assert.deepEqual([...new Set(h.visuals().map(v => v.file))], ["idle.svg"]);
 });
+
+test("nudging the mouse now and then still earns a beat", t => {
+  const h = harness(t, theme());
+  h.sync({ idleActivities: true, idleActivityFrequency: "high" });
+  // The main pet only re-arms the idle activity clock on a real idle entry, so a cursor move
+  // must not restart the first delay; otherwise a user who keeps the mouse alive never sees one.
+  let beat = null;
+  for (let i = 0; i < 25 && !beat; i++) {
+    h.setCursor({ x: 100 + i, y: 100 });
+    advance(t, 1000);
+    const visual = h.visuals().at(-1);
+    if (visual.file !== "idle.svg") beat = visual;
+  }
+  assert.ok(beat, "a beat played despite the cursor moving");
+  assert.ok(["thinking.svg", "working.svg", "attention.svg"].includes(beat.file), `played ${beat.file}`);
+});

@@ -958,11 +958,15 @@ function createCompanionPetRuntime({
     }
     for (const entry of entries.values()) {
       if (entry.win.isDestroyed() || entry.reaction) continue;
-      // A cursor move starts a fresh idle period, so the next beat may play again.
-      if (moved) {
-        entry.idleLookPlayed = false;
-        entry.idleActivity.noteIdleEntered();
-      }
+      // A cursor move starts a fresh idle period, so the next passive beat may play again. The
+      // idle activity clock is deliberately not reset here: the main pet only re-arms it on a
+      // real idle entry, so a user who nudges the mouse now and then still gets a beat.
+      if (moved) entry.idleLookPlayed = false;
+      // Entering idle re-arms the idle activity's first-delay clock, exactly as the main pet's
+      // enteredIdle branch does.
+      const idleNow = displayState(entry) === "idle";
+      if (idleNow && !entry.wasIdle) entry.idleActivity.noteIdleEntered();
+      entry.wasIdle = idleNow;
       const timings = sleepTimings(entry);
       const projected = entry.projected || "idle";
       if (projected !== "idle") {
