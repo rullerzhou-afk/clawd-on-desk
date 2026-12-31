@@ -102,3 +102,41 @@ test("redactSecrets masks Slack webhook URLs", () => {
   const prose = redactSecrets("open hooks.slack.com and create a webhook");
   assert.match(prose, /hooks\.slack\.com/);
 });
+
+test("redactSecrets masks the password in a URL and keeps the rest", () => {
+  assert.equal(
+    redactSecrets("psql postgres://admin:S3cretPw9@db.internal:5432/app"),
+    "psql postgres://admin:[REDACTED]@db.internal:5432/app",
+  );
+  assert.equal(redactSecrets("redis://:p@ssw0rd@cache:6379"), "redis://:[REDACTED]@cache:6379");
+  for (const plain of [
+    "http://localhost:3000/users/@me",
+    "http://localhost:3000?email=a@example.com",
+    "ssh://git@github.com/owner/repo.git",
+    "git clone git@github.com:owner/repo.git",
+  ]) {
+    assert.equal(redactSecrets(plain), plain);
+  }
+});
+
+test("redactSecrets masks private key blocks", () => {
+  const body = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAAB";
+  for (const text of [
+    `-----BEGIN OPENSSH PRIVATE KEY-----\n${body}\n-----END OPENSSH PRIVATE KEY-----`,
+    `-----BEGIN RSA PRIVATE KEY-----\r\nProc-Type: 4,ENCRYPTED\r\nDEK-Info: AES-128-CBC,0A1B\r\n\r\n${body}\r\n-----END RSA PRIVATE KEY-----`,
+    `{"key":"-----BEGIN PRIVATE KEY-----\\n${body}\\n-----END PRIVATE KEY-----\\n"}`,
+    `-----BEGIN PRIVATE KEY-----\n${body}`,
+    // Flattened to one line, as the approval summary does before redacting.
+    `cat <<EOF -----BEGIN RSA PRIVATE KEY----- Proc-Type: 4,ENCRYPTED DEK-Info: AES-128-CBC,0A1B ${body} -----END RSA PRIVATE KEY----- EOF`,
+  ]) {
+    const out = redactSecrets(text);
+    assert.match(out, /<redacted:private-key>/, out);
+    assert.doesNotMatch(out, /b3BlbnNzaC1rZXktdjEAAAAABG5vbmU|END [A-Z ]*PRIVATE KEY/, out);
+  }
+  assert.equal(
+    redactSecrets(`echo done\n-----BEGIN PRIVATE KEY-----\n${body}\n-----END PRIVATE KEY-----\nrm -rf build`),
+    "echo done\n<redacted:private-key>\nrm -rf build",
+  );
+  const search = 'grep -r "-----BEGIN PRIVATE KEY-----" . && rm -rf build';
+  assert.equal(redactSecrets(search), search);
+});
