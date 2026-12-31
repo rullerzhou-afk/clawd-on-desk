@@ -19,6 +19,21 @@
 // net, not a license to route real secrets through a chat channel.
 function redactSecrets(value) {
   let text = typeof value === "string" ? value : String(value == null ? "" : value);
+  // PEM / OpenSSH / PGP private key block. Runs first, so the rules below never
+  // see the key body. Line breaks may already be flattened to spaces by the
+  // caller. A header only counts when a full line of key material follows it, so
+  // a command that merely searches for the header stays readable; a block cut
+  // off before its END line is still masked.
+  text = text.replace(
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?=(?:\s|\\[rn])+(?:[A-Za-z-]+: [^\s\\]+(?:\s|\\[rn])+)*[A-Za-z0-9+/=]{40})(?:\\[rn]|(?!-----)[A-Za-z0-9+/=:,.\s-])*(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----)?/g,
+    "<redacted:private-key>",
+  );
+  // Password in a URL's userinfo (postgres://user:password@host). The user name
+  // and host stay readable.
+  text = text.replace(
+    /\b([a-z][a-z0-9+.-]*:\/\/[^\s/?#:@"'<>]*:)[^\s/?#"'<>]+(?=@)/gi,
+    "$1<redacted>",
+  );
   // Telegram bot token (digits:base64-ish).
   text = text.replace(/\b\d+:[A-Za-z0-9_-]{20,}\b/g, "<redacted:telegram-token>");
   // Authorization / Proxy-Authorization header: whole scheme + credential. This
