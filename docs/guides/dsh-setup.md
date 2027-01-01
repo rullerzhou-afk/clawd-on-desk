@@ -252,9 +252,9 @@ version was assumed at staging because no CLI version probe was available. A
 malformed, foreign, or concurrently replaced reference fails closed, reports its
 exact path, and retains managed generations for manual inspection.
 
-The 0.3 npm package declares Node.js `^24.22.3 || >=26.13.1` in `engines.node`,
-so manual commands pinned to 0.3 must run on a Node.js version that satisfies
-it.
+The 0.3 and 0.4 npm packages both declare Node.js `^24.22.3 || >=26.13.1` in
+`engines.node`, so manual commands pinned to 0.3 or 0.4 must run on a Node.js
+version that satisfies it.
 
 The desktop app never uses `npx` and never gets a manual `npx` command: Clawd
 always drives it through the launcher bundled in the app, and manual npx

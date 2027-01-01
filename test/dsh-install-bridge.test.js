@@ -2398,6 +2398,144 @@ test("a 0.3-family generation migrates to the 0.4 family when the host is upgrad
   );
 });
 
+test("startup sync replaces a 0.3-family generation staged by an older Clawd", async (t) => {
+  const harness = makeHarness();
+  const cli = makeOfficialCli(harness);
+  t.after(() => fs.rmSync(harness.root, { recursive: true, force: true }));
+  await installDeepSeekHarnessBridge(installOptions(harness, cli, {
+    clawdVersion: "1.2.3",
+    dshVersion: "0.3.0-rc.2",
+  }));
+  const family03Health = await inspectDeepSeekHarnessIntegration({
+    dshHome: harness.dshHome,
+    managedRoot: harness.managedRoot,
+    resolveCommandForInspection: false,
+  });
+  const family03Hash = family03Health.marker.bundleHash;
+  const family03GenerationDir = path.join(harness.managedRoot, "generations", family03Hash);
+  assert.strictEqual(fs.existsSync(family03GenerationDir), true);
+  const migrated = await installDeepSeekHarnessBridge(installOptions(harness, cli, {
+    clawdVersion: "1.2.4",
+    dshVersion: "0.4.0-rc.2",
+    operation: "startup-sync",
+  }));
+  assert.strictEqual(migrated.status, "ok");
+  assert.strictEqual(migrated.updated, true);
+  const family04Health = await inspectDeepSeekHarnessIntegration({
+    dshHome: harness.dshHome,
+    managedRoot: harness.managedRoot,
+    resolveCommandForInspection: false,
+  });
+  assert.strictEqual(family04Health.status, "healthy");
+  assert.strictEqual(family04Health.marker.installedDshVersion, "0.4.0-rc.2");
+  assert.strictEqual(family04Health.marker.supportedDshRange, FAMILY_04_RANGE);
+  assert.strictEqual(family04Health.marker.sourceClawdVersion, "1.2.4");
+  assert.notStrictEqual(family04Health.marker.bundleHash, family03Hash);
+  assert.strictEqual(fs.existsSync(family03GenerationDir), false);
+  assert.strictEqual(
+    fs.existsSync(path.join(harness.managedRoot, "generations", family04Health.marker.bundleHash)),
+    true,
+  );
+});
+
+test("startup sync migrates a 0.3-family generation whose bridge bytes came from an older Clawd", async (t) => {
+  const harness = makeHarness();
+  const cli = makeOfficialCli(harness);
+  const olderSource = path.join(harness.root, "older-clawd-bridge-03");
+  fs.cpSync(SOURCE_DIR, olderSource, { recursive: true });
+  const olderManifestPath = path.join(olderSource, "package.json");
+  const olderManifest = readJson(olderManifestPath);
+  olderManifest.clawd.versionFamilies = olderManifest.clawd.versionFamilies.filter(
+    (entry) => entry.family !== "0.4",
+  );
+  olderManifest.clawd.verifiedArtifacts = olderManifest.clawd.verifiedArtifacts.filter(
+    (entry) => entry.version !== "0.4.0-rc.2",
+  );
+  olderManifest.clawd.preferredFamilyRange = FAMILY_03_RANGE;
+  olderManifest.clawd.latestVerifiedArtifact = "@deepseek-ai/dsh@0.3.0-rc.2";
+  olderManifest.clawd.latestVerifiedArtifactIntegrity =
+    "sha512-BJ0uIr5IzKTt3ngON6wwzl1SNTTmU4PMFmPO3lpaxOGgfk7Mrk765Xie+Wptmm7lK9wWVs004+iVaTmuPkAM/A==";
+  writeJson(olderManifestPath, olderManifest);
+  t.after(() => fs.rmSync(harness.root, { recursive: true, force: true }));
+  await installDeepSeekHarnessBridge(installOptions(harness, cli, {
+    sourceDir: olderSource,
+    clawdVersion: "1.2.3",
+    dshVersion: "0.3.0-rc.2",
+  }));
+  const family03Health = await inspectDeepSeekHarnessIntegration({
+    dshHome: harness.dshHome,
+    managedRoot: harness.managedRoot,
+    resolveCommandForInspection: false,
+  });
+  const family03Hash = family03Health.marker.bundleHash;
+  const family03GenerationDir = path.join(harness.managedRoot, "generations", family03Hash);
+  assert.strictEqual(fs.existsSync(family03GenerationDir), true);
+  assert.notDeepStrictEqual(
+    readJson(path.join(family03GenerationDir, "package.json")),
+    readJson(path.join(SOURCE_DIR, "package.json")),
+  );
+  const migrated = await installDeepSeekHarnessBridge(installOptions(harness, cli, {
+    clawdVersion: "1.2.4",
+    dshVersion: "0.4.0-rc.2",
+    operation: "startup-sync",
+  }));
+  assert.strictEqual(migrated.status, "ok");
+  assert.strictEqual(migrated.updated, true);
+  const family04Health = await inspectDeepSeekHarnessIntegration({
+    dshHome: harness.dshHome,
+    managedRoot: harness.managedRoot,
+    resolveCommandForInspection: false,
+  });
+  assert.strictEqual(family04Health.status, "healthy");
+  assert.strictEqual(family04Health.marker.supportedDshRange, FAMILY_04_RANGE);
+  assert.strictEqual(family04Health.marker.installedDshVersion, "0.4.0-rc.2");
+  assert.strictEqual(fs.existsSync(family03GenerationDir), false);
+  const family04GenerationDir = path.join(
+    harness.managedRoot,
+    "generations",
+    family04Health.marker.bundleHash,
+  );
+  assert.deepStrictEqual(
+    fs.readFileSync(path.join(family04GenerationDir, "package.json")),
+    fs.readFileSync(path.join(SOURCE_DIR, "package.json")),
+  );
+});
+
+test("startup sync keeps the 0.3-family generation when only DSH is upgraded to 0.4", async (t) => {
+  const harness = makeHarness();
+  const cli = makeOfficialCli(harness);
+  t.after(() => fs.rmSync(harness.root, { recursive: true, force: true }));
+  await installDeepSeekHarnessBridge(installOptions(harness, cli, {
+    clawdVersion: "1.2.3",
+    dshVersion: "0.3.0-rc.2",
+  }));
+  const family03Health = await inspectDeepSeekHarnessIntegration({
+    dshHome: harness.dshHome,
+    managedRoot: harness.managedRoot,
+    resolveCommandForInspection: false,
+  });
+  const family03Hash = family03Health.marker.bundleHash;
+  const family03GenerationDir = path.join(harness.managedRoot, "generations", family03Hash);
+  const profileManifestPath = path.join(harness.profileDir, "package.json");
+  const profileManifestBefore = fs.readFileSync(profileManifestPath);
+  const conflict = await installDeepSeekHarnessBridge(installOptions(harness, cli, {
+    clawdVersion: "1.2.3",
+    dshVersion: "0.4.0-rc.2",
+    operation: "startup-sync",
+  }));
+  assert.strictEqual(conflict.status, "error");
+  assert.strictEqual(conflict.reason, "generation-conflict");
+  const unchanged = await inspectDeepSeekHarnessIntegration({
+    dshHome: harness.dshHome,
+    managedRoot: harness.managedRoot,
+    resolveCommandForInspection: false,
+  });
+  assert.strictEqual(unchanged.marker.installedDshVersion, "0.3.0-rc.2");
+  assert.strictEqual(unchanged.marker.bundleHash, family03Hash);
+  assert.strictEqual(fs.existsSync(family03GenerationDir), true);
+  assert.deepStrictEqual(fs.readFileSync(profileManifestPath), profileManifestBefore);
+});
+
 test("a 0.3.0-rc.2 host installs under its own family and records it", async (t) => {
   const harness = makeHarness();
   const cli = makeOfficialCli(harness);
