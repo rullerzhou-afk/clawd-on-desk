@@ -368,7 +368,11 @@ export function createApprovalHandler(
     )
 
     const restoreForwardedSignal = () => {
-      if (forwardedLink) forwardedLink.cleanup()
+      try {
+        if (forwardedLink) forwardedLink.cleanup()
+      } catch {
+        // Ignore non-standard signal cleanup failures.
+      }
       if (canAttachSignal) {
         try {
           if (hadOwnSignal) req.signal = originalSignal
@@ -392,7 +396,7 @@ export function createApprovalHandler(
         (value) => ({ side: 'downstream', ok: true, value }),
         (error) => ({ side: 'downstream', ok: false, error }),
       )
-    downstreamSettled.finally(restoreForwardedSignal)
+    downstreamSettled.finally(restoreForwardedSignal).catch(() => {})
 
     const resolveFromDownstream = (downstream) => {
       if (originalSignal?.aborted) return 'cancelled'

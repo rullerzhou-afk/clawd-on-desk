@@ -137,8 +137,7 @@ of money and cannot be represented as that rolling-window percentage.
 
 For ordinary `approval/request`, the plugin prepends a blocking listener that
 races Clawd's `/permission` bubble concurrently with `next()` (DSH's own web,
-desktop, and `ds-harness-remote` approval channels) so the first decisive
-answer wins:
+desktop, and remote approval channels) so the first decisive answer wins:
 
 - Clawd **Allow** returns DSH `allowed-once` and aborts only the forwarded
   downstream signal so DSH clients dismiss their pending approval cards without

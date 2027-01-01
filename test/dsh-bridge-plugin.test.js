@@ -656,6 +656,27 @@ test("DSH approval handler cancels both channels on mid-flight asker abort", asy
   assert.strictEqual(forwardedSignal.aborted, true);
 });
 
+test("DSH approval handler degrades gracefully without throwing on frozen request objects", async () => {
+  const { createApprovalHandler } = await bridge();
+  const asker = new AbortController();
+  const req = Object.freeze({ toolName: "bash", signal: asker.signal });
+  let resolveBubble;
+  let releaseDownstream;
+  const handler = createApprovalHandler(() => new Promise((resolve) => {
+    resolveBubble = resolve;
+  }));
+  const pending = handler(req, () => new Promise((resolve) => {
+    releaseDownstream = resolve;
+  }));
+  await new Promise((resolve) => setImmediate(resolve));
+  resolveBubble({ kind: "decision", decision: "allow" });
+  assert.strictEqual(await pending, "allowed-once");
+  releaseDownstream("cancelled");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(req.signal, asker.signal);
+  assert.strictEqual(asker.signal.aborted, false);
+});
+
 test("DSH state sender preserves FIFO per session and can progress sessions independently", async () => {
   const { createStateSender } = await bridge();
   const controller = new AbortController();
