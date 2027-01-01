@@ -588,9 +588,22 @@ warnings, and rely on DSH's native web flow whenever Clawd yields no decision.
   profile (the global CLI was still `0.2.0-rc.2`, and this machine's Node.js
   v24.18.0 also does not satisfy the `0.3` npm package's `engines.node`),
   Windows, a packaged Clawd, Uninstall, or DND.
+- The `0.4.0-rc.2` row rests on #1566's macOS arm64 **packaged-app** evidence:
+  Clawd 1.8.1 with a manual two-file family patch against DSH desktop
+  `0.4.0-rc.2`. Install/repair staged and loaded the bridge (`status: healthy`,
+  `owned: true`, `bundlePresent: true`; the DSH-side plugin entry `enabled` and
+  active), and the public seams the bridge uses (`session/created`,
+  `session/event`, `session/disposed`, `sessionProjections.snapshot`,
+  `approval/request`, `user-questions/request`) worked for session state,
+  titles, context occupancy, and approval bubbles. The npm artifact's sha512
+  integrity was verified against the live registry. This is reporter evidence
+  obtained with a manual patch, not an installer-driven run of this change;
+  Windows, Linux, and `dsh web` on `0.4` are not yet verified.
 - Linux, WSL, remote SSH, macOS packaging, and ARM64 packaging remain
   unverified; so do approvals in the Windows desktop app, the Electron UI on
-  Windows, and the HTTP 204/cancellation hand-back.
+  Windows, and the HTTP 204/cancellation hand-back. On `0.4`, only the macOS
+  arm64 desktop profile has evidence (#1566); Windows, Linux, and `dsh web` on
+  `0.4` remain unverified.
 - Clicking a desktop-app session opens the DeepSeek Harness desktop window
   (via `dsh://open`, falling back to launching the app when the protocol is not
   handled). This is supported on macOS and Windows only. On 2026-10-05 it was

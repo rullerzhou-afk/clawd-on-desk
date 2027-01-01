@@ -206,9 +206,10 @@ Install DeepSeek Harness desktop on the remote computer and open it at least
 once to create its desktop settings. The supported versions are the same as for
 the [local DSH integration](dsh-setup.md): the `0.4` family from `0.4.0-rc.2`,
 the `0.3` family from `0.3.0-rc.2`, the `0.2` family from `0.2.0-rc.2`, and the
-`0.1` family from `0.1.0-rc.6`. Sign
-in to that Windows desktop before deploying. If SSH uses an administrator
-account, Clawd uses a one-time scheduled task to install the DSH plugin with
+`0.1` family from `0.1.0-rc.6`. `0.4` is admitted from macOS arm64 desktop
+evidence (#1566); the Windows desktop that remote deployment targets is not
+yet verified on `0.4`. Sign in to that Windows desktop before deploying. If
+SSH uses an administrator account, Clawd uses a one-time scheduled task to install the DSH plugin with
 your ordinary user permissions in that desktop session, then deletes the task.
 After deployment, **restart DeepSeek Harness desktop on the remote computer**
 for the new connection to take effect. A verified deployment also enables
