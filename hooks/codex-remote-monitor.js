@@ -29,7 +29,7 @@ const {
   CODEX_MAIN_QUOTA_PROVIDER,
   CODEX_SPARK_QUOTA_PROVIDER,
 } = require("./codex-rate-limits");
-const { parseCodexUserInputRecord } = require("./codex-user-input");
+const { isCodexUserMessageRecord, parseCodexUserInputRecord } = require("./codex-user-input");
 const { getCodexLogEventKey } = require("./codex-log-event");
 
 // ── Inline config from agents/codex.js (zero-dependency requirement) ──
@@ -383,6 +383,8 @@ function processLine(line, entry, options = {}) {
       return;
     }
     if (!entry.pendingUserInputs.has(userInputRecord.callId)) return;
+    const pendingRequest = entry.pendingUserInputs.get(userInputRecord.callId);
+    if (pendingRequest && pendingRequest.async === true && userInputRecord.accepted === true) return;
     entry.pendingUserInputs.delete(userInputRecord.callId);
     entry.lastEventTime = Date.now();
     entry.lastState = "idle";
@@ -393,6 +395,27 @@ function processLine(line, entry, options = {}) {
       });
     }
     return;
+  }
+
+  if (
+    (key === "event_msg:task_started" || isCodexUserMessageRecord(obj))
+    && entry.pendingUserInputs instanceof Map
+    && entry.pendingUserInputs.size > 0
+  ) {
+    const resolvedCallIds = [];
+    for (const [callId, pendingRequest] of entry.pendingUserInputs) {
+      if (!pendingRequest || pendingRequest.async !== true) continue;
+      resolvedCallIds.push(callId);
+      entry.pendingUserInputs.delete(callId);
+    }
+    if (resolvedCallIds.length > 0 && !entry.isSubagent && !entry.initializing && !entry.backfilling) {
+      const postStateFn = typeof options.postState === "function" ? options.postState : postState;
+      for (const callId of resolvedCallIds) {
+        sendTrackedState(entry, postStateFn, "idle", "CodexUserInputResolved", entry.cwd, false, {
+          codexUserInput: { phase: "resolved", callId },
+        });
+      }
+    }
   }
 
   // Replay protection is two-layered, matching the local JSONL monitor:
@@ -464,9 +487,14 @@ function processLine(line, entry, options = {}) {
     && entry.pendingUserInputs instanceof Map
     && entry.pendingUserInputs.size > 0
   ) {
-    const abandonedCallIds = [...entry.pendingUserInputs.keys()];
-    entry.pendingUserInputs.clear();
-    if (!entry.isSubagent && !entry.initializing) {
+    const keepAsync = key === "event_msg:task_complete";
+    const abandonedCallIds = [];
+    for (const [callId, pendingRequest] of entry.pendingUserInputs) {
+      if (keepAsync && pendingRequest && pendingRequest.async === true) continue;
+      abandonedCallIds.push(callId);
+      entry.pendingUserInputs.delete(callId);
+    }
+    if (abandonedCallIds.length > 0 && !entry.isSubagent && !entry.initializing) {
       for (const callId of abandonedCallIds) {
         sendTrackedState(entry, postStateFn, "idle", "CodexUserInputResolved", entry.cwd, false, {
           codexUserInput: { phase: "resolved", callId },
@@ -601,11 +629,14 @@ function readExactRange(filePath, start, length) {
 // CodexUserInputRequest(s) directly — or null if nothing is genuinely still
 // pending or the file's role can't be confirmed safely.
 //
-// A request is "still pending" only up to the next task_complete/
-// turn_aborted within the scanned window — those end the turn that asked,
-// so any earlier open request is moot even without a matching
+// A synchronous request_user_input is "still pending" only up to the next
+// task_complete/turn_aborted within the scanned window — those end the turn
+// that asked, so any earlier open sync request is moot even without a matching
 // function_call_output (Codex killed mid-turn, terminal closed, etc. leave
-// exactly this shape). Mirrors agents/codex-log-monitor.js's local fix.
+// exactly this shape). Async request_user_input_async intentionally outlives
+// its immediate {"accepted":true} ack and task_complete until a real user
+// message, task_started, turn_aborted, or non-accepted tool output arrives.
+// Mirrors agents/codex-log-monitor.js's local fix.
 function recoverStalePendingUserInputEntry(filePath, fileName, options = {}) {
   let stat = options.preStat || null;
   if (!stat) {
@@ -686,9 +717,25 @@ function recoverStalePendingUserInputEntry(filePath, fileName, options = {}) {
     const payload = obj && typeof obj === "object" ? obj.payload : null;
     const subtype = payload && typeof payload === "object" ? payload.type || "" : "";
     const key = subtype ? obj.type + ":" + subtype : obj.type;
-    if (key === "event_msg:task_complete" || key === "event_msg:turn_aborted") {
+    if (key === "event_msg:turn_aborted") {
       pending.clear();
       pendingTimestampMs.clear();
+      continue;
+    }
+    if (key === "event_msg:task_complete") {
+      for (const [callId, req] of pending) {
+        if (req.async === true) continue;
+        pending.delete(callId);
+        pendingTimestampMs.delete(callId);
+      }
+      continue;
+    }
+    if (key === "event_msg:task_started" || isCodexUserMessageRecord(obj)) {
+      for (const [callId, req] of pending) {
+        if (req.async !== true) continue;
+        pending.delete(callId);
+        pendingTimestampMs.delete(callId);
+      }
       continue;
     }
     const record = parseCodexUserInputRecord(obj);
@@ -698,6 +745,8 @@ function recoverStalePendingUserInputEntry(filePath, fileName, options = {}) {
       const ts = typeof obj.timestamp === "string" ? Date.parse(obj.timestamp) : NaN;
       pendingTimestampMs.set(record.callId, Number.isFinite(ts) ? ts : null);
     } else {
+      const existing = pending.get(record.callId);
+      if (existing && existing.async === true && record.accepted === true) continue;
       pending.delete(record.callId);
       pendingTimestampMs.delete(record.callId);
     }

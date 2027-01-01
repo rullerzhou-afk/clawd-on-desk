@@ -4,6 +4,7 @@ const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const {
   LIMITS,
+  isCodexUserMessageRecord,
   normalizeCodexUserInputWire,
   parseCodexUserInputRecord,
 } = require("../hooks/codex-user-input");
@@ -51,6 +52,79 @@ describe("Codex request_user_input transcript parsing", () => {
       type: "response_item",
       payload: { type: "function_call_output", call_id: "call_123", output: "{}" },
     }), { phase: "resolved", callId: "call_123" });
+  });
+
+  it("normalizes ChatGPT Desktop request_user_input_async records and accepted acks", () => {
+    const request = parseCodexUserInputRecord({
+      type: "response_item",
+      payload: {
+        type: "function_call",
+        name: "request_user_input_async",
+        call_id: "call_async_1",
+        arguments: JSON.stringify({
+          questions: [{
+            title: "What should I address first?",
+            options: [
+              "Fix async approval signal race",
+              "Fix the failing 0.4-family test",
+              "Update stale architecture docs",
+              "Fourth option clamped by limit",
+            ],
+          }],
+        }),
+      },
+    });
+
+    assert.deepStrictEqual(request, {
+      phase: "request",
+      callId: "call_async_1",
+      async: true,
+      questions: [{
+        id: "question_1",
+        header: "",
+        question: "What should I address first?",
+        options: [
+          { label: "Fix async approval signal race", description: "" },
+          { label: "Fix the failing 0.4-family test", description: "" },
+          { label: "Update stale architecture docs", description: "" },
+        ],
+        isOther: false,
+        isSecret: false,
+      }],
+      autoResolutionMs: null,
+    });
+    assert.deepStrictEqual(parseCodexUserInputRecord({
+      type: "response_item",
+      payload: { type: "function_call_output", call_id: "call_async_1", output: "{\"accepted\":true}" },
+    }), { phase: "resolved", callId: "call_async_1", accepted: true });
+    assert.deepStrictEqual(parseCodexUserInputRecord({
+      type: "response_item",
+      payload: { type: "function_call_output", call_id: "call_async_1", output: "{\"accepted\":false}" },
+    }), { phase: "resolved", callId: "call_async_1" });
+    assert.strictEqual(isCodexUserMessageRecord({
+      type: "event_msg",
+      payload: { type: "user_message", message: "Option 1" },
+    }), true);
+    assert.strictEqual(isCodexUserMessageRecord({
+      type: "response_item",
+      payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Option 1" }] },
+    }), true);
+    assert.strictEqual(isCodexUserMessageRecord({
+      type: "response_item",
+      payload: { type: "message", role: "user", content: [{ type: "input_text", text: "# AGENTS.md instructions for /repo" }] },
+    }), false);
+    assert.strictEqual(isCodexUserMessageRecord({
+      type: "response_item",
+      payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context>\n<cwd>/repo</cwd>\n</environment_context>" }] },
+    }), false);
+    assert.strictEqual(isCodexUserMessageRecord({
+      type: "response_item",
+      payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<user_instructions>rules</user_instructions>" }] },
+    }), false);
+    assert.strictEqual(isCodexUserMessageRecord({
+      type: "response_item",
+      payload: { type: "message", role: "assistant", content: [] },
+    }), false);
   });
 
   it("rejects malformed records and clamps untrusted wire fields", () => {

@@ -30,22 +30,28 @@ function normalizeCallId(value) {
   return callId || null;
 }
 
+function normalizeOption(option) {
+  if (typeof option === "string") {
+    const label = cleanText(option, LIMITS.optionLabel);
+    return label ? { label, description: "" } : null;
+  }
+  if (!option || typeof option !== "object" || Array.isArray(option)) return null;
+  const label = cleanText(option.label, LIMITS.optionLabel);
+  if (!label) return null;
+  return {
+    label,
+    description: cleanText(option.description, LIMITS.optionDescription),
+  };
+}
+
 function normalizeQuestion(value, index) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const question = cleanText(value.question, LIMITS.question);
+  const question = cleanText(value.question, LIMITS.question) || cleanText(value.title, LIMITS.question);
   if (!question) return null;
   const id = cleanText(value.id, LIMITS.questionId) || `question_${index + 1}`;
   const header = cleanText(value.header, LIMITS.header);
   const options = Array.isArray(value.options)
-    ? value.options.slice(0, LIMITS.options).map((option) => {
-      if (!option || typeof option !== "object" || Array.isArray(option)) return null;
-      const label = cleanText(option.label, LIMITS.optionLabel);
-      if (!label) return null;
-      return {
-        label,
-        description: cleanText(option.description, LIMITS.optionDescription),
-      };
-    }).filter(Boolean)
+    ? value.options.slice(0, LIMITS.options).map(normalizeOption).filter(Boolean)
     : [];
   return {
     id,
@@ -74,18 +80,77 @@ function normalizeRequestArguments(value) {
   return { questions, autoResolutionMs };
 }
 
+function isAcceptedAsyncOutput(output) {
+  if (output && typeof output === "object" && !Array.isArray(output)) {
+    return output.accepted === true;
+  }
+  if (typeof output !== "string") return false;
+  try {
+    const parsed = JSON.parse(output);
+    return !!(parsed && typeof parsed === "object" && !Array.isArray(parsed) && parsed.accepted === true);
+  } catch {
+    return false;
+  }
+}
+
+const INJECTED_USER_MESSAGE_PREFIXES = [
+  /^#\s*AGENTS\.md instructions\b/i,
+  /^<environment_context\b/i,
+  /^<user_instructions\b/i,
+  /^<instructions\b/i,
+  /^<permissions\s+instructions\b/i,
+  /^<collaboration_mode\b/i,
+  /^<skills_instructions\b/i,
+  /^<turn_aborted\b/i,
+];
+
+function extractFirstMessageText(content) {
+  if (typeof content === "string") return content.trim();
+  if (!Array.isArray(content)) return "";
+  for (const item of content) {
+    if (typeof item === "string" && item.trim()) return item.trim();
+    if (item && typeof item === "object" && typeof item.text === "string" && item.text.trim()) {
+      return item.text.trim();
+    }
+  }
+  return "";
+}
+
+function isCodexUserMessageRecord(record) {
+  if (!record || typeof record !== "object") return false;
+  const payload = record.payload;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+  if (record.type === "event_msg" && payload.type === "user_message") return true;
+  if (record.type === "response_item" && payload.type === "message" && payload.role === "user") {
+    const firstText = extractFirstMessageText(payload.content);
+    if (firstText && INJECTED_USER_MESSAGE_PREFIXES.some((pattern) => pattern.test(firstText))) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 function parseCodexUserInputRecord(record) {
   if (!record || record.type !== "response_item") return null;
   const payload = record.payload;
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
   const callId = normalizeCallId(payload.call_id ?? payload.callId);
   if (!callId) return null;
-  if (payload.type === "function_call" && payload.name === "request_user_input") {
+  if (
+    payload.type === "function_call"
+    && (payload.name === "request_user_input" || payload.name === "request_user_input_async")
+  ) {
     const request = normalizeRequestArguments(payload.arguments);
-    return request ? { phase: "request", callId, ...request } : null;
+    if (!request) return null;
+    return payload.name === "request_user_input_async"
+      ? { phase: "request", callId, async: true, ...request }
+      : { phase: "request", callId, ...request };
   }
   if (payload.type === "function_call_output") {
-    return { phase: "resolved", callId };
+    return isAcceptedAsyncOutput(payload.output)
+      ? { phase: "resolved", callId, accepted: true }
+      : { phase: "resolved", callId };
   }
   return null;
 }
@@ -102,6 +167,7 @@ function normalizeCodexUserInputWire(value) {
 
 module.exports = {
   LIMITS,
+  isCodexUserMessageRecord,
   normalizeCodexUserInputWire,
   normalizeRequestArguments,
   parseCodexUserInputRecord,
