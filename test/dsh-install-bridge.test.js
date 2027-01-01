@@ -2940,7 +2940,7 @@ test("tampered historical bridge bytes fail integrity before migration", async (
 // family's range, so this outcome only holds when the marker is in the
 // preferred family.
 test("family markers whose installed version left the family are unlisted", async (t) => {
-  for (const installedVersion of ["0.4.0", "0.3.0-rc.1"]) {
+  for (const installedVersion of ["0.5.0", "0.4.0-rc.1"]) {
     const harness = makeHarness();
     t.after(() => fs.rmSync(harness.root, { recursive: true, force: true }));
     writeFamilyGeneration(harness, DSH_VERSION_FAMILIES[0], installedVersion);
