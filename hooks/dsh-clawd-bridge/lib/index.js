@@ -367,8 +367,22 @@ export function createApprovalHandler(
       () => ({ side: 'bubble', ok: true, answer: { kind: 'no-decision' } }),
     )
 
+    const restoreForwardedSignal = () => {
+      if (forwardedLink) forwardedLink.cleanup()
+      if (canAttachSignal) {
+        try {
+          if (hadOwnSignal) req.signal = originalSignal
+          else delete req.signal
+        } catch {
+          // Ignore non-configurable/frozen request objects.
+        }
+      }
+    }
+
     // Invoke downstream immediately so DSH's desktop and remote channels run
-    // in parallel with the Clawd bubble; first decisive answer wins.
+    // in parallel with the Clawd bubble; first decisive answer wins. Keep the
+    // forwarded signal attached until downstream settles so async listeners
+    // that await before reading req.signal still observe cancellation.
     const downstreamSettled = Promise.resolve()
       .then(() => {
         if (originalSignal?.aborted || forwarded.signal.aborted) return 'cancelled'
@@ -378,6 +392,7 @@ export function createApprovalHandler(
         (value) => ({ side: 'downstream', ok: true, value }),
         (error) => ({ side: 'downstream', ok: false, error }),
       )
+    downstreamSettled.finally(restoreForwardedSignal)
 
     const resolveFromDownstream = (downstream) => {
       if (originalSignal?.aborted) return 'cancelled'
@@ -424,15 +439,6 @@ export function createApprovalHandler(
       return resolveFromDownstream(await downstreamSettled)
     } finally {
       linked.cleanup()
-      if (forwardedLink) forwardedLink.cleanup()
-      if (canAttachSignal) {
-        try {
-          if (hadOwnSignal) req.signal = originalSignal
-          else delete req.signal
-        } catch {
-          // Ignore non-configurable/frozen request objects.
-        }
-      }
     }
   }
 }

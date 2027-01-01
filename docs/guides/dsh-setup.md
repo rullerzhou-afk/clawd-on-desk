@@ -135,14 +135,24 @@ does not invent a DSH `5h` percentage. DeepSeek's
 [API balance](https://api-docs.deepseek.com/api/get-user-balance/) is an amount
 of money and cannot be represented as that rolling-window percentage.
 
-For ordinary `approval/request`, the plugin prepends a blocking listener:
+For ordinary `approval/request`, the plugin prepends a blocking listener that
+races Clawd's `/permission` bubble concurrently with `next()` (DSH's own web,
+desktop, and `ds-harness-remote` approval channels) so the first decisive
+answer wins:
 
-- Clawd **Allow** returns DSH `allowed-once`.
-- Clawd **Deny** returns DSH `rejected`.
-- HTTP 204, timeout, invalid response, DND, disabled integration, or unavailable
-  Clawd calls `next()` so DSH's own approval flow (the web answerer, or the
-  desktop app's own approval dialog) remains authoritative.
-- DSH cancellation aborts the pending HTTP request.
+- Clawd **Allow** returns DSH `allowed-once` and aborts only the forwarded
+  downstream signal so DSH clients dismiss their pending approval cards without
+  cancelling the tool call.
+- Clawd **Deny** returns DSH `rejected` and likewise aborts the forwarded
+  downstream signal.
+- If a DSH native or remote client answers first, Clawd's pending `/permission`
+  HTTP request is aborted so the Clawd bubble closes automatically.
+- HTTP 204, timeout, invalid response, DND, disabled integration, unavailable
+  Clawd, or mid-flight plugin disposal lets the already-running `next()`
+  approval flow remain authoritative; a downstream `unavailable` result does not
+  preempt a still-open Clawd bubble.
+- DSH cancellation aborts both the pending HTTP request and the forwarded
+  downstream signal.
 - `policy="never"` is enforced by DSH before listener dispatch and cannot be
   overridden by Clawd.
 

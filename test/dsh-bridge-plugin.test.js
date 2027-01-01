@@ -524,11 +524,40 @@ test("DSH approval handler aborts only the forwarded signal when the Clawd bubbl
   assert.strictEqual(forwardedSignal.aborted, false);
   resolveBubble({ kind: "decision", decision: "allow" });
   assert.strictEqual(await pending, "allowed-once");
+  await new Promise((resolve) => setImmediate(resolve));
   assert.strictEqual(forwardedAborted, true);
   assert.strictEqual(forwardedSignal.aborted, true);
   assert.strictEqual(asker.signal.aborted, false);
   assert.strictEqual(req.signal, asker.signal);
   assert.strictEqual(nextCalls, 1);
+});
+
+test("DSH approval handler keeps the aborted forwarded signal visible to async downstream listeners reading req.signal after await", async () => {
+  const { createApprovalHandler } = await bridge();
+  const asker = new AbortController();
+  let resolveBubble;
+  let releaseDownstream;
+  let observedSignalAfterAwait = null;
+  let observedAbortedAfterAwait = false;
+  const req = { toolName: "bash", signal: asker.signal };
+  const handler = createApprovalHandler(() => new Promise((resolve) => {
+    resolveBubble = resolve;
+  }));
+  const pending = handler(req, async () => {
+    await new Promise((resolve) => { releaseDownstream = resolve; });
+    observedSignalAfterAwait = req.signal;
+    observedAbortedAfterAwait = Boolean(req.signal?.aborted);
+    return "cancelled";
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  resolveBubble({ kind: "decision", decision: "allow" });
+  assert.strictEqual(await pending, "allowed-once");
+  releaseDownstream();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.notStrictEqual(observedSignalAfterAwait, asker.signal);
+  assert.strictEqual(observedAbortedAfterAwait, true);
+  assert.strictEqual(asker.signal.aborted, false);
+  assert.strictEqual(req.signal, asker.signal);
 });
 
 test("DSH approval handler attaches and cleans up a forwarded signal when req has no signal", async () => {
@@ -539,14 +568,16 @@ test("DSH approval handler attaches and cleans up a forwarded signal when req ha
   const handler = createApprovalHandler(() => new Promise((resolve) => {
     resolveBubble = resolve;
   }));
-  const pending = handler(req, () => new Promise(() => {
+  const pending = handler(req, () => new Promise((resolve) => {
     seenSignal = req.signal;
+    seenSignal.addEventListener("abort", () => resolve("cancelled"), { once: true });
   }));
   await new Promise((resolve) => setImmediate(resolve));
   assert.ok(seenSignal instanceof AbortSignal);
   assert.strictEqual(seenSignal.aborted, false);
   resolveBubble({ kind: "decision", decision: "deny" });
   assert.strictEqual(await pending, "rejected");
+  await new Promise((resolve) => setImmediate(resolve));
   assert.strictEqual(seenSignal.aborted, true);
   assert.strictEqual(Object.prototype.hasOwnProperty.call(req, "signal"), false);
 });
