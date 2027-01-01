@@ -18,6 +18,7 @@
     "idleActivities",
     "idleActivityFrequency",
     "fullscreenAutoHide",
+    "hideInactivePets",
   ]);
 
   let state = null;
@@ -653,6 +654,11 @@
         labelKey: "rowFullscreenAutoHide",
         descKey: "rowFullscreenAutoHideDesc",
       })] : []),
+      helpers.buildSwitchRow({
+        key: "hideInactivePets",
+        labelKey: "rowHideInactivePets",
+        descKey: "rowHideInactivePetsDesc",
+      }),
     ]));
 
     // #1275: master always-on-top switch. Cross-platform — the pet body's

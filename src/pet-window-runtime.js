@@ -404,6 +404,8 @@ function createPetWindowRuntime(options = {}) {
   // strand the pet invisible on relaunch). Effective visibility is
   // petHidden || fullscreenAutoHidden; the manual flag stays the user's.
   let fullscreenAutoHidden = false;
+  // #1573: third layer — none of the tools shown on this pet has a live session.
+  let inactivityHidden = false;
   let dragLocked = false;
   let dragSnapshot = null;
   let hitShapeWidth = 0;
@@ -1497,6 +1499,12 @@ function createPetWindowRuntime(options = {}) {
   }
 
   function isPetEffectivelyHidden() {
+    return isPetHiddenWithCompanions() || inactivityHidden;
+  }
+
+  // The manual and fullscreen layers hide the whole desktop presence, extra
+  // pets included. Inactivity is judged per pet, so it stays out of this one.
+  function isPetHiddenWithCompanions() {
     return petHidden || fullscreenAutoHidden;
   }
 
@@ -1559,7 +1567,8 @@ function createPetWindowRuntime(options = {}) {
     // runtime's sync observes the cleared flag and holds off re-hiding for the
     // rest of that fullscreen episode.
     const clearAutoHide = !target && !optionsArg.keepFullscreenAutoHide && fullscreenAutoHidden;
-    if (target === petHidden && !clearAutoHide) {
+    const clearInactivity = !target && !optionsArg.keepFullscreenAutoHide && inactivityHidden;
+    if (target === petHidden && !clearAutoHide && !clearInactivity) {
       if (!target) reassertWinTopmost();
       return { applied: true, deferred: false, changed: false };
     }
@@ -1569,6 +1578,7 @@ function createPetWindowRuntime(options = {}) {
       fullscreenAutoHidden = false;
       setFloatingSurfacesFullscreenSuppressed(false);
     }
+    if (clearInactivity) inactivityHidden = false;
     const changed = applyVisibilityLayerChange(prevEffective);
     // Manual hide is a user-invoked recovery action: a lock stranded while the
     // pet was hidden would keep syncHitWin() deferred after it is shown again.
@@ -1608,6 +1618,22 @@ function createPetWindowRuntime(options = {}) {
       if (fullscreenObservation !== undefined) reassertWinTopmost(fullscreenObservation);
       else reassertWinTopmost();
     }
+    return { applied: true, deferred: false, changed };
+  }
+
+  // #1573: same contract as setFullscreenAutoHidden, for the inactivity layer.
+  // Approval bubbles stay out of it on purpose: an extra pet may still be
+  // working, and its requests must remain answerable while this pet is away.
+  function setInactivityHidden(hidden) {
+    const target = !!hidden;
+    if (!isLiveWindow(getRenderWindow())) return { applied: false, deferred: false, changed: false };
+    if (target === inactivityHidden) return { applied: true, deferred: false, changed: false };
+    // Never take the pet away from under the cursor.
+    if (getMiniTransitioning() || (target && dragLocked)) return { applied: false, deferred: true, changed: false };
+    const prevEffective = isPetEffectivelyHidden();
+    inactivityHidden = target;
+    const changed = applyVisibilityLayerChange(prevEffective, { syncFloatingSurfaces: !target });
+    if (changed && !target) reassertWinTopmost();
     return { applied: true, deferred: false, changed };
   }
 
@@ -3068,6 +3094,8 @@ function createPetWindowRuntime(options = {}) {
     setPetHidden,
     setFullscreenAutoHidden,
     isFullscreenAutoHidden,
+    isPetHiddenWithCompanions,
+    setInactivityHidden,
     togglePetVisibility,
     recoverIfCloaked,
     recoverVisiblePetAfterRendererLoad,

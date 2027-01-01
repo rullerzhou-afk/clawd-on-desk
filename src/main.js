@@ -925,6 +925,7 @@ function safeConsoleError(...args) {
 
 // ── Theme loader ──
 let companionPets = null;
+let petActivity = null;
 const themeLoader = require("./theme-loader");
 const createCodexPetMain = require("./codex-pet-main");
 const createOfficialThemeMain = require("./official-theme-main");
@@ -1345,6 +1346,7 @@ const petWindowRuntime = createPetWindowRuntime({
   // well after module load finishes. (#935 override latch)
   noteManualPetShow: () => {
     topmostRuntime.noteFullscreenAutoHideOverride();
+    petActivity?.noteMainShownByUser();
     if (bubblesOnlyModeCached) _settingsController.applyUpdate("bubblesOnlyMode", false);
   },
   syncSessionHudVisibilityAndBubbles: () => syncSessionHudVisibilityAndBubbles(),
@@ -2451,6 +2453,7 @@ const _refreshMainPermissionPresentation = require("./permission-presentation-re
 function refreshPermissionPresentation() {
   _refreshMainPermissionPresentation();
   companionPets?.scheduleSync();
+  petActivity?.scheduleSync();
 }
 const createCodexRemoteFallbackNotice = require("./codex-remote-fallback-notice");
 const {
@@ -2862,6 +2865,7 @@ const _stateCtx = {
   debugLog: (msg) => sessionLog(msg),
   broadcastSessionSnapshot: (snapshot) => {
     companionPets?.scheduleSync();
+    petActivity?.scheduleSync();
     quotaAlertsRuntime?.observeQuota();
     reconcilePowerSaveBlocker();
     broadcastDashboardSessionSnapshot(snapshot);
@@ -5250,12 +5254,19 @@ function startCompanionPets() {
     getFacts: () => ({ sessions: _state.getCompanionPresentationSessions(), pendingPermissions,
       isNotificationEnabled: id => _runtimeAgentGate.isAgentNotificationHookEnabled(id),
       quiet: doNotDisturb, mainSleeping: _state.isMainPetSleeping() }),
-    getWindowOptions: () => ({ hidden: petWindowRuntime.isPetEffectivelyHidden(), alwaysOnTop: getPetAlwaysOnTopEffective(),
+    getWindowOptions: () => ({ hidden: petWindowRuntime.isPetHiddenWithCompanions(), alwaysOnTop: getPetAlwaysOnTopEffective(),
       dark: nativeTheme.shouldUseDarkColors, lowPowerIdleMode, allowEdgePinning: allowEdgePinningCached }),
     refreshMain: () => _state.refreshPetPresentation({ ownershipChanged: true }),
-    changed: () => { rebuildAllMenus(); broadcastSettingsWindow("settings:companions-changed"); },
+    changed: () => { petActivity?.sync(); rebuildAllMenus(); broadcastSettingsWindow("settings:companions-changed"); },
+    isPetInactive: id => !!petActivity?.isHidden(id),
     knownAgent: id => !!getAgent(id) || (_settingsController.get("customApplications") || []).some(a => a.id === id),
     knownTheme: id => themeLoader.discoverThemes().some(theme => theme.id === id),
+  });
+  petActivity = require("./pet-activity-visibility").createPetActivityVisibility({
+    isEnabled: () => _settingsController.get("hideInactivePets") === true,
+    getFacts: () => ({ catalog: companionPets.snapshot(), sessions: _state.getCompanionPresentationSessions(), pendingPermissions }),
+    setMainHidden: hidden => !petWindowRuntime.setInactivityHidden(hidden).deferred,
+    syncCompanions: () => companionPets.sync(),
   });
 }
 
@@ -5507,6 +5518,7 @@ const SETTINGS_MIRROR_SETTERS = {
     if (v) enterBubblesOnlyMode();
     else setPetVisibility(true);
   },
+  hideInactivePets: () => petActivity?.sync(),
   fullscreenAutoHide: (v) => {
     fullscreenAutoHideCached = v;
     if (!v) {
@@ -7028,6 +7040,7 @@ if (!gotTheLock) {
     try { recapRuntime.start(); }
     catch (err) { console.warn("Clawd: local recap startup failed:", err && err.code ? err.code : "storage-error"); }
     companionPets.sync();
+    petActivity.sync();
     // nativeTheme reads are only used to pick an appearance, so subscribing
     // after the pet window exists keeps startup free of extra reloads. The
     // first did-finish-load repeats the resolution once because the value
@@ -7178,6 +7191,7 @@ if (!gotTheLock) {
 
   app.on("before-quit", (event) => {
     quotaNotificationIpc.dispose();
+    petActivity?.dispose();
     companionPets?.dispose();
     isQuitting = true;
     // A stranded-drag fallback must not finish a gesture on a closing app.
