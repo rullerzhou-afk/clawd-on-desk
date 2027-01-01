@@ -278,15 +278,134 @@ describe("CodexLogMonitor", () => {
     monitor._pollFile(testFile, path.basename(testFile));
     assert.deepStrictEqual(resolved, []);
 
+    // Injected system/harness user-role records must not dismiss an open async card.
+    fs.appendFileSync(testFile, [
+      JSON.stringify({
+        type: "response_item",
+        payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context>\n<cwd>/projects/foo</cwd>\n</environment_context>" }] },
+      }),
+      JSON.stringify({
+        type: "response_item",
+        payload: { type: "message", role: "user", content: [{ type: "input_text", text: "# AGENTS.md instructions for /projects/foo" }] },
+      }),
+    ].join("\n") + "\n");
+    monitor._pollFile(testFile, path.basename(testFile));
+    assert.deepStrictEqual(resolved, []);
+
+    // Real ChatGPT Desktop user reply arrives as response_item:message role:"user".
     fs.appendFileSync(testFile, JSON.stringify({
-      type: "event_msg",
-      payload: { type: "user_message", message: "Option A" },
+      type: "response_item",
+      payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Option A" }] },
     }) + "\n");
     monitor._pollFile(testFile, path.basename(testFile));
     assert.strictEqual(resolved.length, 1);
     assert.strictEqual(resolved[0][0], EXPECTED_SID);
     assert.strictEqual(resolved[0][1], "call_async_q");
     assert.strictEqual(resolved[0][2].source, "user-message");
+  });
+
+  it("clears only async user input on task_started while preserving sync request_user_input", () => {
+    const testFile = path.join(dateDir, TEST_FILENAME);
+    fs.writeFileSync(testFile, [
+      JSON.stringify({ type: "session_meta", payload: { cwd: "/projects/foo", source: "desktop" } }),
+    ].join("\n") + "\n");
+
+    const requests = [];
+    const resolved = [];
+    monitor = new CodexLogMonitor(makeConfig(tmpDir), () => {}, {
+      onUserInputRequest: (...args) => requests.push(args),
+      onUserInputResolved: (...args) => resolved.push(args),
+    });
+    monitor._findCodexWriterPid = () => null;
+    monitor._pollFile(testFile, path.basename(testFile));
+
+    fs.appendFileSync(testFile, [
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "function_call",
+          name: "request_user_input",
+          call_id: "call_sync_keep",
+          arguments: JSON.stringify({ questions: [{ id: "q", header: "Sync", question: "Keep me?", options: [] }] }),
+        },
+      }),
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "function_call",
+          name: "request_user_input_async",
+          call_id: "call_async_clear",
+          arguments: JSON.stringify({ questions: [{ title: "Clear me on new turn?", options: ["Yes"] }] }),
+        },
+      }),
+      JSON.stringify({
+        type: "response_item",
+        payload: { type: "function_call_output", call_id: "call_async_clear", output: "{\"accepted\":true}" },
+      }),
+      JSON.stringify({
+        type: "event_msg",
+        payload: { type: "task_started", turn_id: "turn_next" },
+      }),
+    ].join("\n") + "\n");
+    monitor._pollFile(testFile, path.basename(testFile));
+
+    assert.strictEqual(requests.length, 2);
+    assert.deepStrictEqual(
+      resolved.map((entry) => [entry[1], entry[2].source]),
+      [["call_async_clear", "turn-started"]]
+    );
+  });
+
+  it("recovers unanswered request_user_input_async across accepted ack and task_complete, and skips answered ones", () => {
+    const staleOpenFile = path.join(dateDir, TEST_FILENAME);
+    fs.writeFileSync(staleOpenFile, [
+      JSON.stringify({ type: "session_meta", payload: { cwd: "/projects/foo", source: "desktop" } }),
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "function_call",
+          name: "request_user_input_async",
+          call_id: "call_async_recover",
+          arguments: JSON.stringify({ questions: [{ title: "Still waiting?", options: ["A", "B"] }] }),
+        },
+      }),
+      JSON.stringify({
+        type: "response_item",
+        payload: { type: "function_call_output", call_id: "call_async_recover", output: "{\"accepted\":true}" },
+      }),
+      JSON.stringify({
+        type: "event_msg",
+        payload: { type: "task_complete", last_agent_message: "Waiting on user." },
+      }),
+      JSON.stringify({
+        type: "response_item",
+        payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context></environment_context>" }] },
+      }),
+    ].join("\n") + "\n");
+    const oldTime = new Date(Date.now() - 600000);
+    fs.utimesSync(staleOpenFile, oldTime, oldTime);
+
+    monitor = new CodexLogMonitor(makeConfig(tmpDir), () => {});
+    monitor._findCodexWriterPid = () => null;
+    const recovered = monitor._recoverStalePendingUserInput(staleOpenFile, path.basename(staleOpenFile));
+    assert.ok(recovered);
+    assert.strictEqual(recovered.pendingUserInputs.has("call_async_recover"), true);
+    assert.strictEqual(recovered.pendingUserInputs.get("call_async_recover").questions[0].question, "Still waiting?");
+
+    // Once a real user reply follows, tail recovery must not resurrect the card.
+    fs.appendFileSync(staleOpenFile, JSON.stringify({
+      type: "response_item",
+      payload: { type: "message", role: "user", content: [{ type: "input_text", text: "A" }] },
+    }) + "\n");
+    fs.utimesSync(staleOpenFile, oldTime, oldTime);
+
+    const monitor2 = new CodexLogMonitor(makeConfig(tmpDir), () => {});
+    monitor2._findCodexWriterPid = () => null;
+    const recoveredAfterReply = monitor2._recoverStalePendingUserInput(
+      staleOpenFile,
+      path.basename(staleOpenFile)
+    );
+    assert.strictEqual(recoveredAfterReply, null);
   });
 
   it("dismisses request_user_input_async on non-accepted output or turn_aborted", () => {

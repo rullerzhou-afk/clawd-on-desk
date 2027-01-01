@@ -93,12 +93,41 @@ function isAcceptedAsyncOutput(output) {
   }
 }
 
+const INJECTED_USER_MESSAGE_PREFIXES = [
+  /^#\s*AGENTS\.md instructions\b/i,
+  /^<environment_context\b/i,
+  /^<user_instructions\b/i,
+  /^<instructions\b/i,
+  /^<permissions\s+instructions\b/i,
+  /^<collaboration_mode\b/i,
+  /^<skills_instructions\b/i,
+  /^<turn_aborted\b/i,
+];
+
+function extractFirstMessageText(content) {
+  if (typeof content === "string") return content.trim();
+  if (!Array.isArray(content)) return "";
+  for (const item of content) {
+    if (typeof item === "string" && item.trim()) return item.trim();
+    if (item && typeof item === "object" && typeof item.text === "string" && item.text.trim()) {
+      return item.text.trim();
+    }
+  }
+  return "";
+}
+
 function isCodexUserMessageRecord(record) {
   if (!record || typeof record !== "object") return false;
   const payload = record.payload;
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
   if (record.type === "event_msg" && payload.type === "user_message") return true;
-  if (record.type === "response_item" && payload.type === "message" && payload.role === "user") return true;
+  if (record.type === "response_item" && payload.type === "message" && payload.role === "user") {
+    const firstText = extractFirstMessageText(payload.content);
+    if (firstText && INJECTED_USER_MESSAGE_PREFIXES.some((pattern) => pattern.test(firstText))) {
+      return false;
+    }
+    return true;
+  }
   return false;
 }
 

@@ -107,8 +107,20 @@ describe("Codex request_user_input transcript parsing", () => {
     }), true);
     assert.strictEqual(isCodexUserMessageRecord({
       type: "response_item",
-      payload: { type: "message", role: "user", content: [] },
+      payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Option 1" }] },
     }), true);
+    assert.strictEqual(isCodexUserMessageRecord({
+      type: "response_item",
+      payload: { type: "message", role: "user", content: [{ type: "input_text", text: "# AGENTS.md instructions for /repo" }] },
+    }), false);
+    assert.strictEqual(isCodexUserMessageRecord({
+      type: "response_item",
+      payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context>\n<cwd>/repo</cwd>\n</environment_context>" }] },
+    }), false);
+    assert.strictEqual(isCodexUserMessageRecord({
+      type: "response_item",
+      payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<user_instructions>rules</user_instructions>" }] },
+    }), false);
     assert.strictEqual(isCodexUserMessageRecord({
       type: "response_item",
       payload: { type: "message", role: "assistant", content: [] },

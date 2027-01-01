@@ -210,9 +210,18 @@ describe("Codex remote monitor", () => {
     assert.strictEqual(posted.some((item) => item.event === "CodexUserInputResolved"), false);
     assert.strictEqual(entry.pendingUserInputs.has("call_remote_async"), true);
 
+    // Injected system user-role message must not clear pending async question.
     __test.processLine(JSON.stringify({
-      type: "event_msg",
-      payload: { type: "user_message", message: "Alpha" },
+      type: "response_item",
+      payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context></environment_context>" }] },
+    }), entry, { postState });
+    assert.strictEqual(entry.pendingUserInputs.has("call_remote_async"), true);
+    assert.strictEqual(posted.some((item) => item.event === "CodexUserInputResolved"), false);
+
+    // Real Desktop user reply arrives as response_item:message role:"user".
+    __test.processLine(JSON.stringify({
+      type: "response_item",
+      payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Alpha" }] },
     }), entry, { postState });
 
     assert.strictEqual(entry.pendingUserInputs.has("call_remote_async"), false);
