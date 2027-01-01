@@ -232,6 +232,122 @@ describe("CodexLogMonitor", () => {
     assert.deepStrictEqual(resolved, [[EXPECTED_SID, "call_question", { source: "function-call-output", turnId: null, recapOccurredAt: null, userInputReplay: true }]]);
   });
 
+  it("keeps request_user_input_async open across accepted ack and task_complete until user replies", () => {
+    const testFile = path.join(dateDir, TEST_FILENAME);
+    fs.writeFileSync(testFile, [
+      JSON.stringify({ type: "session_meta", payload: { cwd: "/projects/foo", source: "desktop" } }),
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "function_call",
+          name: "request_user_input_async",
+          call_id: "call_async_q",
+          arguments: JSON.stringify({
+            questions: [{ title: "Which option next?", options: ["Option A", "Option B"] }],
+          }),
+        },
+      }),
+      JSON.stringify({
+        type: "response_item",
+        payload: { type: "function_call_output", call_id: "call_async_q", output: "{\"accepted\":true}" },
+      }),
+    ].join("\n") + "\n");
+
+    const requests = [];
+    const resolved = [];
+    monitor = new CodexLogMonitor(makeConfig(tmpDir), () => {}, {
+      onUserInputRequest: (...args) => requests.push(args),
+      onUserInputResolved: (...args) => resolved.push(args),
+    });
+    monitor._findCodexWriterPid = () => null;
+    monitor._pollFile(testFile, path.basename(testFile));
+
+    assert.strictEqual(requests.length, 1);
+    assert.strictEqual(requests[0][1].callId, "call_async_q");
+    assert.strictEqual(requests[0][1].questions[0].question, "Which option next?");
+    assert.deepStrictEqual(requests[0][1].questions[0].options, [
+      { label: "Option A", description: "" },
+      { label: "Option B", description: "" },
+    ]);
+    assert.deepStrictEqual(resolved, []);
+
+    fs.appendFileSync(testFile, JSON.stringify({
+      type: "event_msg",
+      payload: { type: "task_complete", last_agent_message: "Choose above." },
+    }) + "\n");
+    monitor._pollFile(testFile, path.basename(testFile));
+    assert.deepStrictEqual(resolved, []);
+
+    fs.appendFileSync(testFile, JSON.stringify({
+      type: "event_msg",
+      payload: { type: "user_message", message: "Option A" },
+    }) + "\n");
+    monitor._pollFile(testFile, path.basename(testFile));
+    assert.strictEqual(resolved.length, 1);
+    assert.strictEqual(resolved[0][0], EXPECTED_SID);
+    assert.strictEqual(resolved[0][1], "call_async_q");
+    assert.strictEqual(resolved[0][2].source, "user-message");
+  });
+
+  it("dismisses request_user_input_async on non-accepted output or turn_aborted", () => {
+    const testFile = path.join(dateDir, TEST_FILENAME);
+    fs.writeFileSync(testFile, [
+      JSON.stringify({ type: "session_meta", payload: { cwd: "/projects/foo", source: "desktop" } }),
+    ].join("\n") + "\n");
+
+    const requests = [];
+    const resolved = [];
+    monitor = new CodexLogMonitor(makeConfig(tmpDir), () => {}, {
+      onUserInputRequest: (...args) => requests.push(args),
+      onUserInputResolved: (...args) => resolved.push(args),
+    });
+    monitor._findCodexWriterPid = () => null;
+    monitor._pollFile(testFile, path.basename(testFile));
+
+    fs.appendFileSync(testFile, [
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "function_call",
+          name: "request_user_input_async",
+          call_id: "call_async_rejected",
+          arguments: JSON.stringify({ questions: [{ title: "Rejected?", options: ["Yes"] }] }),
+        },
+      }),
+      JSON.stringify({
+        type: "response_item",
+        payload: { type: "function_call_output", call_id: "call_async_rejected", output: "{\"accepted\":false}" },
+      }),
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "function_call",
+          name: "request_user_input_async",
+          call_id: "call_async_aborted",
+          arguments: JSON.stringify({ questions: [{ title: "Aborted?", options: ["Yes"] }] }),
+        },
+      }),
+      JSON.stringify({
+        type: "response_item",
+        payload: { type: "function_call_output", call_id: "call_async_aborted", output: "{\"accepted\":true}" },
+      }),
+      JSON.stringify({
+        type: "event_msg",
+        payload: { type: "turn_aborted" },
+      }),
+    ].join("\n") + "\n");
+    monitor._pollFile(testFile, path.basename(testFile));
+
+    assert.strictEqual(requests.length, 2);
+    assert.deepStrictEqual(
+      resolved.map((entry) => [entry[1], entry[2].source]),
+      [
+        ["call_async_rejected", "function-call-output"],
+        ["call_async_aborted", "turn-terminal"],
+      ]
+    );
+  });
+
   it("does not flash a request_user_input already resolved before initial attach", () => {
     const testFile = path.join(dateDir, TEST_FILENAME);
     fs.writeFileSync(testFile, [

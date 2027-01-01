@@ -30,7 +30,7 @@ const {
   resolveCodexModelQuotaProvider,
   isFreshCodexQuotaTimestamp,
 } = require("../hooks/codex-rate-limits");
-const { parseCodexUserInputRecord } = require("../hooks/codex-user-input");
+const { isCodexUserMessageRecord, parseCodexUserInputRecord } = require("../hooks/codex-user-input");
 const { getCodexLogEventKey } = require("../hooks/codex-log-event");
 const { normalizeCodexTurnId } = require("../src/codex-turn-id");
 const { normalizeCodexThreadId } = require("../src/codex-thread-id");
@@ -1013,9 +1013,25 @@ class CodexLogMonitor {
       const payload = obj && typeof obj === "object" ? obj.payload : null;
       const subtype = payload && typeof payload === "object" ? payload.type || "" : "";
       const key = subtype ? obj.type + ":" + subtype : obj.type;
-      if (key === "event_msg:task_complete" || key === "event_msg:turn_aborted") {
+      if (key === "event_msg:turn_aborted") {
         pending.clear();
         pendingTimestampMs.clear();
+        continue;
+      }
+      if (key === "event_msg:task_complete") {
+        for (const [callId, req] of pending) {
+          if (req.async === true) continue;
+          pending.delete(callId);
+          pendingTimestampMs.delete(callId);
+        }
+        continue;
+      }
+      if (key === "event_msg:task_started" || isCodexUserMessageRecord(obj)) {
+        for (const [callId, req] of pending) {
+          if (req.async !== true) continue;
+          pending.delete(callId);
+          pendingTimestampMs.delete(callId);
+        }
         continue;
       }
       const record = parseCodexUserInputRecord(obj);
@@ -1027,6 +1043,8 @@ class CodexLogMonitor {
         const ts = typeof obj.timestamp === "string" ? Date.parse(obj.timestamp) : NaN;
         pendingTimestampMs.set(record.callId, Number.isFinite(ts) ? ts : null);
       } else {
+        const existing = pending.get(record.callId);
+        if (existing && existing.async === true && record.accepted === true) continue;
         pending.delete(record.callId);
         pendingTimestampMs.delete(record.callId);
       }
@@ -1921,6 +1939,13 @@ class CodexLogMonitor {
     // old. A still-open question must not be dropped just because the guard
     // saw a stale timestamp on the line that carries it.
     if (this._processCodexUserInputRecord(obj, tracked, turnExtra)) return;
+    if (isTurnStart || isCodexUserMessageRecord(obj)) {
+      this._clearPendingAsyncUserInputsForTrackedSession(
+        tracked,
+        turnExtra,
+        isTurnStart ? "turn-started" : "user-message"
+      );
+    }
 
     // Skip historical events that predate monitor start — prevents replay
     // storms on app restart from driving stale state transitions.
@@ -2038,9 +2063,11 @@ class CodexLogMonitor {
         : (tracked.hadToolUse || !!tracked.assistantLastOutput ? "attention" : "idle");
       tracked.hadToolUse = false;
       tracked.lastState = resolved;
-      // task_complete means the turn that asked is over — any question still
+      // task_complete means the turn that asked is over — any sync question still
       // open for it is moot; Codex will not act on an answer after this.
-      this._clearPendingUserInputsForTrackedSession(tracked, "turn-complete");
+      // request_user_input_async intentionally outlives task_complete until the
+      // user replies with a new user message or starts/aborts a turn.
+      this._clearPendingUserInputsForTrackedSession(tracked, "turn-complete", { keepAsync: true });
       if (tracked.backfilling) {
         finishTurnTerminal();
         return;
@@ -2404,6 +2431,10 @@ class CodexLogMonitor {
     }
     if (!tracked.pendingUserInputs.has(record.callId)) return true;
     const request = tracked.pendingUserInputs.get(record.callId);
+    // request_user_input_async returns {"accepted":true} immediately before
+    // the user replies; keep the card open until a user message, new turn, or
+    // turn abort arrives. A non-accepted/error output still dismisses it.
+    if (request.async === true && record.accepted === true) return true;
     tracked.pendingUserInputs.delete(record.callId);
     if (!tracked.backfilling && !tracked.initializingUserInputs && this._onUserInputResolved) {
       this._onUserInputResolved(tracked.sessionId, record.callId, {
@@ -2431,15 +2462,42 @@ class CodexLogMonitor {
   // function_call_output for the same callId can't resurrect it; the
   // dismiss callback only fires for a genuinely live (non-backfill,
   // non-initializing) transition, matching every other emit in this file.
-  _clearPendingUserInputsForTrackedSession(tracked, reason = "turn-terminal") {
+  _clearPendingUserInputsForTrackedSession(tracked, reason = "turn-terminal", options = {}) {
     if (!(tracked.pendingUserInputs instanceof Map) || tracked.pendingUserInputs.size === 0) return;
-    const callIds = [...tracked.pendingUserInputs.keys()];
-    tracked.pendingUserInputs.clear();
+    const keepAsync = options.keepAsync === true;
+    const callIds = [];
+    for (const [callId, request] of tracked.pendingUserInputs) {
+      if (keepAsync && request && request.async === true) continue;
+      callIds.push(callId);
+      tracked.pendingUserInputs.delete(callId);
+    }
+    if (callIds.length === 0) return;
     if (tracked.backfilling || tracked.initializingUserInputs || !this._onUserInputResolved) return;
     for (const callId of callIds) {
       this._onUserInputResolved(tracked.sessionId, callId, {
         source: "turn-terminal",
         reason,
+      });
+    }
+  }
+
+  _clearPendingAsyncUserInputsForTrackedSession(tracked, turnExtra = {}, reason = "user-message") {
+    if (!(tracked.pendingUserInputs instanceof Map) || tracked.pendingUserInputs.size === 0) return;
+    const cleared = [];
+    for (const [callId, request] of tracked.pendingUserInputs) {
+      if (!request || request.async !== true) continue;
+      cleared.push([callId, request]);
+      tracked.pendingUserInputs.delete(callId);
+    }
+    if (cleared.length === 0) return;
+    if (tracked.backfilling || tracked.initializingUserInputs || !this._onUserInputResolved) return;
+    const replay = this._isUserInputReplay(tracked, turnExtra);
+    for (const [callId, request] of cleared) {
+      this._onUserInputResolved(tracked.sessionId, callId, {
+        source: reason,
+        turnId: request.activity && request.activity.turnId || null,
+        recapOccurredAt: turnExtra.recapOccurredAt ?? null,
+        userInputReplay: replay,
       });
     }
   }

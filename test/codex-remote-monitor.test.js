@@ -169,6 +169,58 @@ describe("Codex remote monitor", () => {
     assert.deepStrictEqual(posted[1].codex_user_input, { phase: "resolved", call_id: "call_remote" });
   });
 
+  it("keeps remote request_user_input_async pending across accepted ack and task_complete until user_message", () => {
+    const entry = {
+      sessionId: "codex:root",
+      cwd: "/repo",
+      isSubagent: false,
+      lastEventTime: 0,
+      lastState: null,
+      pendingUserInputs: new Map(),
+    };
+    const posted = [];
+    const postState = (sessionId, state, event, cwd, isSubagent, extra) => {
+      posted.push(JSON.parse(__test.buildPostStateBody(
+        sessionId, state, event, cwd, isSubagent, "remote-box", extra
+      )));
+    };
+    __test.processLine(JSON.stringify({
+      type: "response_item",
+      payload: {
+        type: "function_call",
+        name: "request_user_input_async",
+        call_id: "call_remote_async",
+        arguments: JSON.stringify({
+          questions: [{ title: "Pick an async choice", options: ["Alpha", "Beta"] }],
+        }),
+      },
+    }), entry, { postState });
+    __test.processLine(JSON.stringify({
+      type: "response_item",
+      payload: { type: "function_call_output", call_id: "call_remote_async", output: "{\"accepted\":true}" },
+    }), entry, { postState });
+    __test.processLine(JSON.stringify({
+      type: "event_msg",
+      payload: { type: "task_complete" },
+    }), entry, { postState });
+
+    assert.strictEqual(posted[0].event, "CodexUserInputRequest");
+    assert.strictEqual(posted[0].codex_user_input.call_id, "call_remote_async");
+    assert.strictEqual(posted[0].codex_user_input.questions[0].question, "Pick an async choice");
+    assert.strictEqual(posted.some((item) => item.event === "CodexUserInputResolved"), false);
+    assert.strictEqual(entry.pendingUserInputs.has("call_remote_async"), true);
+
+    __test.processLine(JSON.stringify({
+      type: "event_msg",
+      payload: { type: "user_message", message: "Alpha" },
+    }), entry, { postState });
+
+    assert.strictEqual(entry.pendingUserInputs.has("call_remote_async"), false);
+    const resolvedPost = posted.find((item) => item.event === "CodexUserInputResolved");
+    assert.ok(resolvedPost);
+    assert.deepStrictEqual(resolvedPost.codex_user_input, { phase: "resolved", call_id: "call_remote_async" });
+  });
+
   it("marks subagent bodies headless and maps task_complete to idle", () => {
     const entry = {
       sessionId: "codex:sub",
