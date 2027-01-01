@@ -656,25 +656,35 @@ test("DSH approval handler cancels both channels on mid-flight asker abort", asy
   assert.strictEqual(forwardedSignal.aborted, true);
 });
 
-test("DSH approval handler degrades gracefully without throwing on frozen request objects", async () => {
+test("DSH approval handler falls back sequentially on frozen request objects so downstream never lingers", async () => {
   const { createApprovalHandler } = await bridge();
   const asker = new AbortController();
   const req = Object.freeze({ toolName: "bash", signal: asker.signal });
   let resolveBubble;
-  let releaseDownstream;
+  let nextCalls = 0;
   const handler = createApprovalHandler(() => new Promise((resolve) => {
     resolveBubble = resolve;
   }));
-  const pending = handler(req, () => new Promise((resolve) => {
-    releaseDownstream = resolve;
-  }));
+  const pending = handler(req, async () => {
+    nextCalls += 1;
+    return "allowed-once";
+  });
   await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(nextCalls, 0);
   resolveBubble({ kind: "decision", decision: "allow" });
   assert.strictEqual(await pending, "allowed-once");
-  releaseDownstream("cancelled");
-  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(nextCalls, 0);
   assert.strictEqual(req.signal, asker.signal);
   assert.strictEqual(asker.signal.aborted, false);
+
+  let fallbackNextCalls = 0;
+  const fallbackHandler = createApprovalHandler(async () => ({ kind: "no-decision" }));
+  const fallbackResult = await fallbackHandler(req, async () => {
+    fallbackNextCalls += 1;
+    return "rejected";
+  });
+  assert.strictEqual(fallbackResult, "rejected");
+  assert.strictEqual(fallbackNextCalls, 1);
 });
 
 test("DSH state sender preserves FIFO per session and can progress sessions independently", async () => {

@@ -332,6 +332,7 @@ export function createApprovalHandler(
     const forwarded = new AbortController()
     const linked = linkAbortSignals([originalSignal, lifetimeSignal, bubbleController.signal])
     let forwardedLink = null
+    let attachedForwardedSignal = false
     const canAttachSignal = Boolean(req && typeof req === 'object')
     const hadOwnSignal = canAttachSignal && Object.prototype.hasOwnProperty.call(req, 'signal')
     if (canAttachSignal) {
@@ -346,8 +347,17 @@ export function createApprovalHandler(
       }
       try {
         req.signal = forwardedSignal
+        attachedForwardedSignal = req.signal === forwardedSignal
       } catch {
-        // Ignore frozen/getter-only request objects; downstream still receives originalSignal.
+        attachedForwardedSignal = false
+      }
+      if (!attachedForwardedSignal && forwardedLink) {
+        try {
+          forwardedLink.cleanup()
+        } catch {
+          // Ignore non-standard signal cleanup failures.
+        }
+        forwardedLink = null
       }
     }
 
@@ -366,6 +376,25 @@ export function createApprovalHandler(
       (answer) => ({ side: 'bubble', ok: true, answer }),
       () => ({ side: 'bubble', ok: true, answer: { kind: 'no-decision' } }),
     )
+
+    if (!attachedForwardedSignal) {
+      // Cannot attach a cancellable forwarded signal (e.g. frozen or read-only
+      // req.signal), so fall back to sequential execution: resolve the Clawd
+      // bubble first and invoke next() only on no-decision or plugin disposal
+      // so downstream never lingers with an uncancellable approval card.
+      try {
+        const bubble = await bubbleSettled
+        if (originalSignal?.aborted) return 'cancelled'
+        if (lifetimeSignal?.aborted) return next()
+        if (bubble.answer?.kind === 'cancelled') return 'cancelled'
+        if (bubble.answer?.kind === 'decision') {
+          return bubble.answer.decision === 'allow' ? 'allowed-once' : 'rejected'
+        }
+        return next()
+      } finally {
+        linked.cleanup()
+      }
+    }
 
     const restoreForwardedSignal = () => {
       try {
