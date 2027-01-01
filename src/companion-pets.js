@@ -4,7 +4,8 @@ const { displayedCompanionId, projectCompanionState } = require("./companion-pet
 
 // The catalog owns assignment intent. The state runtime remains the only owner
 // of sessions and decisions. Windows receive just their projected visual state.
-function createCompanionPets({ store, createWindows, getFacts, getWindowOptions, refreshMain, changed, knownAgent, knownTheme }) {
+function createCompanionPets({ store, createWindows, getFacts, getWindowOptions, refreshMain, changed, knownAgent, knownTheme,
+  isPetInactive = () => false }) {
   let windows = null;
   let timer = null;
   let scheduledExpiry = null;
@@ -26,7 +27,7 @@ function createCompanionPets({ store, createWindows, getFacts, getWindowOptions,
   function sync() {
     if (disposed) return;
     const catalog = store.snapshot();
-    const pets = catalog.enabled ? catalog.pets.filter(p => p.visible) : [];
+    const pets = catalog.enabled ? catalog.pets.filter(p => p.visible && !isPetInactive(p.id)) : [];
     if (!pets.length) {
       expireAt(null);
       windows?.dispose();
@@ -46,7 +47,7 @@ function createCompanionPets({ store, createWindows, getFacts, getWindowOptions,
       }
       if (!windows) windows = createWindows((id, position) => store.update({ op: "position", id, position }));
     }
-    windows?.sync(catalog, { ...options, states });
+    windows?.sync({ ...catalog, pets }, { ...options, states });
     expireAt(nextExpiry);
   }
 

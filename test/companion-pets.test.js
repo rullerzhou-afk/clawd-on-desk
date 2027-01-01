@@ -161,6 +161,35 @@ test("enabling pets during a global hide defers the window until the main pet is
   service.dispose();
 });
 
+test("a pet whose tools are inactive loses its window but keeps its catalog entry", t => {
+  const inactive = new Set();
+  const shown = [];
+  let disposed = 0;
+  const store = createCompanionPetsStore(directory(t));
+  const service = createCompanionPets({
+    store, getWindowOptions: () => ({}), isPetInactive: id => inactive.has(id),
+    getFacts: () => ({ sessions: new Map() }), knownAgent: () => true, changed() {}, refreshMain() {},
+    createWindows: () => ({ sync: catalog => shown.push(catalog.pets.map(pet => pet.name)), dispose() { disposed++; } }),
+  });
+  service.action({ op: "enable", enabled: true });
+  service.action({ op: "create", name: "Snow" });
+  service.action({ op: "create", name: "Cloud" });
+  const [snow, cloud] = service.snapshot().pets;
+  service.action({ op: "assign", id: snow.id, agentId: "codex" });
+  inactive.add(snow.id);
+  service.sync();
+  assert.deepEqual(shown.at(-1), ["Cloud"]);
+  assert.equal(service.isDisplayedOnMain("codex"), false, "its tool does not move to the main pet");
+  assert.equal(service.snapshot().pets[0].visible, true, "the user's own switch is untouched");
+  inactive.add(cloud.id);
+  service.sync();
+  assert.equal(disposed, 1);
+  inactive.clear();
+  service.sync();
+  assert.deepEqual(shown.at(-1), ["Snow", "Cloud"]);
+  service.dispose();
+});
+
 test("a failed atomic replacement keeps the previous catalog in memory and on disk", t => {
   const dir = directory(t);
   const store = createCompanionPetsStore(dir);

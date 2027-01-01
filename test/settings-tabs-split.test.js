@@ -69,6 +69,7 @@ const FROZEN_KEYS = [
   "idleActivityFrequency",
   "keepSizeAcrossDisplays",
   "fullscreenAutoHide",
+  "hideInactivePets",
   "petAlwaysOnTop",
   "openAtLogin",
   "disableHardwareAcceleration",
@@ -113,6 +114,7 @@ const EXPECTED_KEYS = {
     "idleActivities",
     "idleActivityFrequency",
     "fullscreenAutoHide",
+    "hideInactivePets",
   ],
   notifications: [
     "soundMuted",
@@ -457,6 +459,7 @@ function makeSnapshot(overrides = {}) {
     roamConstrainAxis: false,
     testReactionsEnabled: false,
     fullscreenAutoHide: false,
+    hideInactivePets: false,
     petAlwaysOnTop: true,
     soundMuted: false,
     soundVolume: 0.5,
@@ -769,7 +772,7 @@ describe("settings tab split", () => {
     assert.deepStrictEqual(sectionTitles(pet), ["大小", "走动与位置", "窗口置顶", "眼睛跟随", "反应"]);
     assert.deepStrictEqual(sectionRowLabels(pet), [
       ["大小", "跨显示器保持大小"],
-      ["空闲时", "移动方式", "活动范围", "出现频率", "重力", "允许贴靠屏幕边缘", "拖到侧边时自动收起", "全屏时自动隐藏"],
+      ["空闲时", "移动方式", "活动范围", "出现频率", "重力", "允许贴靠屏幕边缘", "拖到侧边时自动收起", "全屏时自动隐藏", "工具未运行时隐藏桌宠"],
       ["桌宠保持在最前"],
       ["跟随鼠标光标"],
       ["测试结果动画"],
@@ -1900,6 +1903,10 @@ describe("#1275: pet visibility settings", () => {
     it(`#1275: fullscreen auto-hide row on ${platform}`, () => {
       const h = createHarness({ tab: "pet", platform });
       assert.strictEqual(!!h.getSwitch("fullscreenAutoHide"), platform !== "Linux x86_64");
+    });
+    it(`#1573: hide-inactive-pets row on ${platform}`, () => {
+      const h = createHarness({ tab: "pet", platform });
+      assert.ok(h.getSwitch("hideInactivePets"));
     });
   }
 

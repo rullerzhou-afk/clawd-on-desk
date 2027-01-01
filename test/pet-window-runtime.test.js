@@ -5017,6 +5017,60 @@ describe("pet-window-runtime cloak self-heal (#525)", () => {
   });
 });
 
+// ── #1573: inactivity visibility layer ──
+describe("inactivity visibility layer (#1573)", () => {
+  it("hides only this pet: extra pets and approval bubbles are left alone", () => {
+    const h = createRuntime();
+    h.calls.length = 0;
+    assert.deepEqual(h.runtime.setInactivityHidden(true), { applied: true, deferred: false, changed: true });
+    assert.equal(h.runtime.isPetEffectivelyHidden(), true);
+    assert.equal(h.runtime.isPetHiddenWithCompanions(), false);
+    assert.equal(h.runtime.isPetHidden(), false);
+    assert.ok(h.renderWin.calls.some(([name]) => name === "hide"));
+    assert.ok(!h.calls.some(([name]) => /^(hideFloatingSurfacesForPet|setFloatingSurfacesFullscreenSuppressed)$/.test(name)));
+
+    h.renderWin.calls.length = 0;
+    assert.equal(h.runtime.setInactivityHidden(false).changed, true);
+    assert.equal(h.runtime.isPetEffectivelyHidden(), false);
+    assert.ok(h.renderWin.calls.some(([name]) => name === "showInactive"));
+  });
+
+  it("never overrides a manual or fullscreen hide", () => {
+    const h = createRuntime();
+    h.runtime.setPetHidden(true);
+    h.runtime.setInactivityHidden(true);
+    h.runtime.setInactivityHidden(false);
+    assert.equal(h.runtime.isPetEffectivelyHidden(), true);
+    h.runtime.setPetHidden(false);
+    h.runtime.setFullscreenAutoHidden(true);
+    h.runtime.setInactivityHidden(true);
+    h.runtime.setInactivityHidden(false);
+    assert.equal(h.runtime.isPetEffectivelyHidden(), true);
+    assert.equal(h.runtime.isPetHiddenWithCompanions(), true);
+  });
+
+  it("a manual show brings the pet back, a meeting restore does not", () => {
+    const notes = [];
+    const h = createRuntime({ noteManualPetShow: () => notes.push("show") });
+    h.runtime.setInactivityHidden(true);
+    h.runtime.setPetHidden(true);
+    h.runtime.setPetHidden(false, { keepFullscreenAutoHide: true });
+    assert.equal(h.runtime.isPetEffectivelyHidden(), true);
+    h.runtime.togglePetVisibility();
+    assert.equal(h.runtime.isPetEffectivelyHidden(), false);
+    assert.deepEqual(notes, ["show"]);
+  });
+
+  it("waits for a drag to end before hiding", () => {
+    const h = createRuntime();
+    h.runtime.setDragLocked(true);
+    assert.deepEqual(h.runtime.setInactivityHidden(true), { applied: false, deferred: true, changed: false });
+    assert.equal(h.runtime.isPetEffectivelyHidden(), false);
+    h.runtime.setDragLocked(false);
+    assert.equal(h.runtime.setInactivityHidden(true).changed, true);
+  });
+});
+
 // ── #935: fullscreen auto-hide visibility layer ──
 //
 // A second, runtime-only hide reason stacked on the manual petHidden flag:

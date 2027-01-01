@@ -228,6 +228,7 @@ test("quitting cancels a pending fallback timer", () => {
   const context = {
     app: { on: (_event, handler) => { context.__quit = handler; } },
     quotaNotificationIpc: { dispose() {} },
+    petActivity: null,
     companionPets: null,
     isQuitting: false,
     appQuitDrainReady: true,
