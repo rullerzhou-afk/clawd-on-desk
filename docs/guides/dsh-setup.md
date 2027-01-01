@@ -152,6 +152,10 @@ desktop, and remote approval channels) so the first decisive answer wins:
   preempt a still-open Clawd bubble.
 - DSH cancellation aborts both the pending HTTP request and the forwarded
   downstream signal.
+- If the request object cannot carry a replacement signal (frozen or read-only
+  `req.signal`), the handler falls back to the previous sequential behavior:
+  resolve the Clawd bubble first and call `next()` only on no-decision or plugin
+  disposal, so downstream never lingers with an uncancellable approval card.
 - `policy="never"` is enforced by DSH before listener dispatch and cannot be
   overridden by Clawd.
 
