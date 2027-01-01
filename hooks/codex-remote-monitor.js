@@ -629,11 +629,14 @@ function readExactRange(filePath, start, length) {
 // CodexUserInputRequest(s) directly — or null if nothing is genuinely still
 // pending or the file's role can't be confirmed safely.
 //
-// A request is "still pending" only up to the next task_complete/
-// turn_aborted within the scanned window — those end the turn that asked,
-// so any earlier open request is moot even without a matching
+// A synchronous request_user_input is "still pending" only up to the next
+// task_complete/turn_aborted within the scanned window — those end the turn
+// that asked, so any earlier open sync request is moot even without a matching
 // function_call_output (Codex killed mid-turn, terminal closed, etc. leave
-// exactly this shape). Mirrors agents/codex-log-monitor.js's local fix.
+// exactly this shape). Async request_user_input_async intentionally outlives
+// its immediate {"accepted":true} ack and task_complete until a real user
+// message, task_started, turn_aborted, or non-accepted tool output arrives.
+// Mirrors agents/codex-log-monitor.js's local fix.
 function recoverStalePendingUserInputEntry(filePath, fileName, options = {}) {
   let stat = options.preStat || null;
   if (!stat) {

@@ -901,10 +901,13 @@ class CodexLogMonitor {
   // Codex keeps an append handle open, so an app restart would otherwise
   // skip the current long-running conversation until the handle closes.
   //
-  // A request is "still pending" only up to the next task_complete/
-  // turn_aborted for this file — those end the turn that asked, so any
-  // earlier open request is moot even without a matching function_call_output
-  // (Codex killed mid-turn, terminal closed, etc. leave exactly this shape).
+  // A synchronous request_user_input is "still pending" only up to the next
+  // task_complete/turn_aborted for this file — those end the turn that asked,
+  // so any earlier open sync request is moot even without a matching
+  // function_call_output (Codex killed mid-turn, terminal closed, etc. leave
+  // exactly this shape). Async request_user_input_async intentionally outlives
+  // its immediate {"accepted":true} ack and task_complete until a real user
+  // message, task_started, turn_aborted, or non-accepted tool output arrives.
   _recoverStalePendingUserInput(filePath, fileName, recoveryStat = null, options = {}) {
     const settled = () => { if (options.recoveryEvidence) options.recoveryEvidence.settled = true; };
     let stat = recoveryStat;

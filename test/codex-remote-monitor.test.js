@@ -230,6 +230,52 @@ describe("Codex remote monitor", () => {
     assert.deepStrictEqual(resolvedPost.codex_user_input, { phase: "resolved", call_id: "call_remote_async" });
   });
 
+  it("clears only remote async questions on task_started while preserving sync requests", () => {
+    const entry = {
+      sessionId: "codex:root",
+      cwd: "/repo",
+      isSubagent: false,
+      lastEventTime: 0,
+      lastState: null,
+      pendingUserInputs: new Map(),
+    };
+    const posted = [];
+    const postState = (sessionId, state, event, cwd, isSubagent, extra) => {
+      posted.push(JSON.parse(__test.buildPostStateBody(
+        sessionId, state, event, cwd, isSubagent, "remote-box", extra
+      )));
+    };
+    __test.processLine(JSON.stringify({
+      type: "response_item",
+      payload: {
+        type: "function_call",
+        name: "request_user_input",
+        call_id: "call_remote_sync",
+        arguments: JSON.stringify({ questions: [{ id: "q", header: "Sync", question: "Sync?", options: [] }] }),
+      },
+    }), entry, { postState });
+    __test.processLine(JSON.stringify({
+      type: "response_item",
+      payload: {
+        type: "function_call",
+        name: "request_user_input_async",
+        call_id: "call_remote_async_2",
+        arguments: JSON.stringify({ questions: [{ title: "Async?", options: ["Yes", "No"] }] }),
+      },
+    }), entry, { postState });
+    __test.processLine(JSON.stringify({
+      type: "event_msg",
+      payload: { type: "task_started" },
+    }), entry, { postState });
+
+    assert.strictEqual(entry.pendingUserInputs.has("call_remote_async_2"), false);
+    assert.strictEqual(entry.pendingUserInputs.has("call_remote_sync"), true);
+    const resolvedCalls = posted
+      .filter((item) => item.event === "CodexUserInputResolved")
+      .map((item) => item.codex_user_input.call_id);
+    assert.deepStrictEqual(resolvedCalls, ["call_remote_async_2"]);
+  });
+
   it("marks subagent bodies headless and maps task_complete to idle", () => {
     const entry = {
       sessionId: "codex:sub",
@@ -1490,6 +1536,47 @@ describe("Codex remote monitor — stale-cleanup re-read dedup", () => {
     const s2 = spy();
     __test.pollFile(filePath, ROLLOUT_NAME, { postState: s2.postState });
     assert.deepStrictEqual(s2.posted, []);
+  });
+
+  it("recoverStalePendingUserInputEntry recovers unanswered async requests across accepted ack and task_complete, and ignores answered ones", () => {
+    const asyncRequest = {
+      type: "response_item",
+      payload: {
+        type: "function_call",
+        name: "request_user_input_async",
+        call_id: "call_remote_stale_async",
+        arguments: JSON.stringify({ questions: [{ title: "Pick async", options: ["A", "B"] }] }),
+      },
+    };
+    const acceptedAck = {
+      type: "response_item",
+      payload: { type: "function_call_output", call_id: "call_remote_stale_async", output: "{\"accepted\":true}" },
+    };
+    const taskComplete = { type: "event_msg", payload: { type: "task_complete" } };
+    const injectedUser = {
+      type: "response_item",
+      payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context></environment_context>" }] },
+    };
+    const unansweredPath = track([META, asyncRequest, acceptedAck, taskComplete, injectedUser]);
+    const s = spy();
+
+    const entry = __test.recoverStalePendingUserInputEntry(unansweredPath, ROLLOUT_NAME, { postState: s.postState });
+
+    assert.ok(entry, "expected recovered entry for unanswered async request");
+    assert.strictEqual(entry.pendingUserInputs.has("call_remote_stale_async"), true);
+    assert.strictEqual(s.posted.length, 1);
+    assert.strictEqual(s.posted[0].event, "CodexUserInputRequest");
+
+    const realReply = {
+      type: "response_item",
+      payload: { type: "message", role: "user", content: [{ type: "input_text", text: "A" }] },
+    };
+    const answeredPath = track([META, asyncRequest, acceptedAck, taskComplete, realReply]);
+    const sAnswered = spy();
+    const answeredEntry = __test.recoverStalePendingUserInputEntry(answeredPath, ROLLOUT_NAME, { postState: sAnswered.postState });
+
+    assert.strictEqual(answeredEntry, null);
+    assert.deepStrictEqual(sAnswered.posted, []);
   });
 
   it("revalidates a cached remote recovery candidate before replacing a live tracker", () => {
