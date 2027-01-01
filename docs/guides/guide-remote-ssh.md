@@ -204,8 +204,9 @@ on your Mac. Clicking a session cannot jump to the remote DSH window.
 
 Install DeepSeek Harness desktop on the remote computer and open it at least
 once to create its desktop settings. The supported versions are the same as for
-the [local DSH integration](dsh-setup.md): the `0.3` family from `0.3.0-rc.2`,
-the `0.2` family from `0.2.0-rc.2`, and the `0.1` family from `0.1.0-rc.6`. Sign
+the [local DSH integration](dsh-setup.md): the `0.4` family from `0.4.0-rc.2`,
+the `0.3` family from `0.3.0-rc.2`, the `0.2` family from `0.2.0-rc.2`, and the
+`0.1` family from `0.1.0-rc.6`. Sign
 in to that Windows desktop before deploying. If SSH uses an administrator
 account, Clawd uses a one-time scheduled task to install the DSH plugin with
 your ordinary user permissions in that desktop session, then deletes the task.

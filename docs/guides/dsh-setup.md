@@ -19,6 +19,7 @@ Build metadata (`+...`) is rejected.
 
 | Family | Minimum admitted version | Range |
 | --- | --- | --- |
+| `0.4` | `0.4.0-rc.2` | `>=0.4.0-rc.2 <0.5.0-0` |
 | `0.3` | `0.3.0-rc.2` | `>=0.3.0-rc.2 <0.4.0-0` |
 | `0.2` | `0.2.0-rc.2` | `>=0.2.0-rc.2 <0.3.0-0` |
 | `0.1` | `0.1.0-rc.6` | `>=0.1.0-rc.6 <0.2.0-0` |
@@ -28,7 +29,8 @@ generation markers and manual `npx` fallbacks pin to it:
 
 | DSH version | npm artifact | npm integrity (sha512) |
 | --- | --- | --- |
-| `0.3.0-rc.2` (used when there is neither a CLI version nor a Clawd marker to go by) | `@deepseek-ai/dsh@0.3.0-rc.2` | `sha512-BJ0uIr5IzKTt3ngON6wwzl1SNTTmU4PMFmPO3lpaxOGgfk7Mrk765Xie+Wptmm7lK9wWVs004+iVaTmuPkAM/A==` |
+| `0.4.0-rc.2` (used when there is neither a CLI version nor a Clawd marker to go by) | `@deepseek-ai/dsh@0.4.0-rc.2` | `sha512-n5YMXGD3N7V6EtogLmrHo7zGZvLMU6NbLnDn5yFBEaZAyGocSGbWIiLa/Yr0mksP9BAbniGJtEMszHIwIQPNyg==` |
+| `0.3.0-rc.2` | `@deepseek-ai/dsh@0.3.0-rc.2` | `sha512-BJ0uIr5IzKTt3ngON6wwzl1SNTTmU4PMFmPO3lpaxOGgfk7Mrk765Xie+Wptmm7lK9wWVs004+iVaTmuPkAM/A==` |
 | `0.2.0-rc.2` | `@deepseek-ai/dsh@0.2.0-rc.2` | `sha512-EAJ3gPNcVt/uv8X19PMm9NkVhWgT7xXNMk0UKCVm+IQ5rpSQOcsMUa0HWlnYYVybKMsccjcRB21vVVsaXQ6IdA==` |
 | `0.1.5-rc.3` | `@deepseek-ai/dsh@0.1.5-rc.3` | `sha512-c0W6Xqc4ChjFcCJkbzPeIxZQdnbKqe+QAcJzWGtogg0ZzsnZRcw3vopMyZ5oZU6E2fmyqGcyDR1sBeiCH4yHcg==` |
 | `0.1.5-rc.1` | `@deepseek-ai/dsh@0.1.5-rc.1` | `sha512-rmNmzQCg3oIc1z8xH7izRSOuy1TNzq+/NILyfM+7e8DKOyV+yBtg47WEsqR2SiIe1ATec3L/rUa1YhIcfQ2XEg==` |
@@ -74,6 +76,13 @@ source at tags `dsh-v0.2.0-rc.2` and `dsh-v0.3.0-rc.2`. The four public seams
 profile context name, the browser-half loader, `uiWorkspace.openSession`, and
 the session list are unchanged; the bridge needed no code change. A macOS
 desktop-app run on 2026-12-15 followed (see below).
+
+The `0.4.0-rc.2` row was added after verifying the published npm artifact
+integrity and confirming via macOS arm64 desktop-app testing (#1566) that the
+public seams (`session/created`, `session/event`, `session/disposed`,
+`sessionProjections.snapshot`, `approval/request`, and
+`user-questions/request`) remain compatible; Windows, Linux, and `dsh web` on
+`0.4` are not yet verified.
 
 A version outside every family, or below its family's floor, fails before Clawd
 changes the DSH profile.
@@ -160,9 +169,9 @@ enabled; per-session grants are not offered in this experimental release.
 
 ## Requirements
 
-- A DSH host version inside a verified family on the same machine: `0.3` at or
-  above `0.3.0-rc.2`, `0.2` at or above `0.2.0-rc.2`, or `0.1` at or above
-  `0.1.0-rc.6`.
+- A DSH host version inside a verified family on the same machine: `0.4` at or
+  above `0.4.0-rc.2`, `0.3` at or above `0.3.0-rc.2`, `0.2` at or above
+  `0.2.0-rc.2`, or `0.1` at or above `0.1.0-rc.6`.
 
 For the `web` profile:
 
