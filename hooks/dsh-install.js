@@ -48,6 +48,11 @@ const BRIDGE_PROTOCOL_VERSION = 1;
 // The family table below is only the admission rule.
 const VERIFIED_DSH_ARTIFACTS = Object.freeze([
   Object.freeze({
+    version: "0.4.0-rc.2",
+    artifact: "@deepseek-ai/dsh@0.4.0-rc.2",
+    integrity: "sha512-n5YMXGD3N7V6EtogLmrHo7zGZvLMU6NbLnDn5yFBEaZAyGocSGbWIiLa/Yr0mksP9BAbniGJtEMszHIwIQPNyg==",
+  }),
+  Object.freeze({
     version: "0.3.0-rc.2",
     artifact: "@deepseek-ai/dsh@0.3.0-rc.2",
     integrity: "sha512-BJ0uIr5IzKTt3ngON6wwzl1SNTTmU4PMFmPO3lpaxOGgfk7Mrk765Xie+Wptmm7lK9wWVs004+iVaTmuPkAM/A==",
@@ -85,6 +90,7 @@ const VERIFIED_DSH_ARTIFACTS = Object.freeze([
 // one artifact for it, then adding a family. Preferred family first, so a
 // fresh host-less install stages the first family's newest verified artifact.
 const DSH_VERSION_FAMILIES = Object.freeze([
+  Object.freeze({ family: "0.4", minVersion: "0.4.0-rc.2", range: ">=0.4.0-rc.2 <0.5.0-0" }),
   Object.freeze({ family: "0.3", minVersion: "0.3.0-rc.2", range: ">=0.3.0-rc.2 <0.4.0-0" }),
   Object.freeze({ family: "0.2", minVersion: "0.2.0-rc.2", range: ">=0.2.0-rc.2 <0.3.0-0" }),
   Object.freeze({ family: "0.1", minVersion: "0.1.0-rc.6", range: ">=0.1.0-rc.6 <0.2.0-0" }),
