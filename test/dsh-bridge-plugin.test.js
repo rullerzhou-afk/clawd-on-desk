@@ -474,6 +474,383 @@ test("DSH approval handler delegates without contacting Clawd after plugin dispo
   assert.strictEqual(downstreamCalls, 1);
 });
 
+test("DSH approval handler races downstream and aborts the Clawd bubble when downstream answers first", async () => {
+  const { createApprovalHandler } = await bridge();
+  let bubbleAborted = false;
+  let resolveDownstream;
+  let nextCalls = 0;
+  const handler = createApprovalHandler((_payload, { signal }) => new Promise((resolve) => {
+    signal.addEventListener("abort", () => {
+      bubbleAborted = true;
+      resolve({ kind: "cancelled" });
+    }, { once: true });
+  }));
+  const pending = handler({ toolName: "bash" }, () => new Promise((resolve) => {
+    nextCalls += 1;
+    resolveDownstream = resolve;
+  }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(nextCalls, 1);
+  assert.strictEqual(bubbleAborted, false);
+  resolveDownstream("allowed-once");
+  assert.strictEqual(await pending, "allowed-once");
+  assert.strictEqual(bubbleAborted, true);
+  assert.strictEqual(nextCalls, 1);
+});
+
+test("DSH approval handler aborts only the forwarded signal when the Clawd bubble answers first", async () => {
+  const { createApprovalHandler } = await bridge();
+  const asker = new AbortController();
+  let resolveBubble;
+  let forwardedSignal = null;
+  let forwardedAborted = false;
+  let nextCalls = 0;
+  const req = { toolName: "bash", signal: asker.signal };
+  const handler = createApprovalHandler(() => new Promise((resolve) => {
+    resolveBubble = resolve;
+  }));
+  const pending = handler(req, () => new Promise((_resolve, reject) => {
+    nextCalls += 1;
+    forwardedSignal = req.signal;
+    forwardedSignal.addEventListener("abort", () => {
+      forwardedAborted = true;
+      reject(new Error("cancelled by forwarder"));
+    }, { once: true });
+  }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(nextCalls, 1);
+  assert.ok(forwardedSignal);
+  assert.notStrictEqual(forwardedSignal, asker.signal);
+  assert.strictEqual(forwardedSignal.aborted, false);
+  resolveBubble({ kind: "decision", decision: "allow" });
+  assert.strictEqual(await pending, "allowed-once");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(forwardedAborted, true);
+  assert.strictEqual(forwardedSignal.aborted, true);
+  assert.strictEqual(asker.signal.aborted, false);
+  assert.strictEqual(req.signal, asker.signal);
+  assert.strictEqual(nextCalls, 1);
+});
+
+test("DSH approval handler keeps the aborted forwarded signal visible to async downstream listeners reading req.signal after await", async () => {
+  const { createApprovalHandler } = await bridge();
+  const asker = new AbortController();
+  let resolveBubble;
+  let releaseDownstream;
+  let observedSignalAfterAwait = null;
+  let observedAbortedAfterAwait = false;
+  const req = { toolName: "bash", signal: asker.signal };
+  const handler = createApprovalHandler(() => new Promise((resolve) => {
+    resolveBubble = resolve;
+  }));
+  const pending = handler(req, async () => {
+    await new Promise((resolve) => { releaseDownstream = resolve; });
+    observedSignalAfterAwait = req.signal;
+    observedAbortedAfterAwait = Boolean(req.signal?.aborted);
+    return "cancelled";
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  resolveBubble({ kind: "decision", decision: "allow" });
+  assert.strictEqual(await pending, "allowed-once");
+  releaseDownstream();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.notStrictEqual(observedSignalAfterAwait, asker.signal);
+  assert.strictEqual(observedAbortedAfterAwait, true);
+  assert.strictEqual(asker.signal.aborted, false);
+  assert.strictEqual(req.signal, asker.signal);
+});
+
+test("DSH approval handler attaches and cleans up a forwarded signal when req has no signal", async () => {
+  const { createApprovalHandler } = await bridge();
+  let resolveBubble;
+  let seenSignal = null;
+  const req = { toolName: "bash" };
+  const handler = createApprovalHandler(() => new Promise((resolve) => {
+    resolveBubble = resolve;
+  }));
+  const pending = handler(req, () => new Promise((resolve) => {
+    seenSignal = req.signal;
+    seenSignal.addEventListener("abort", () => resolve("cancelled"), { once: true });
+  }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(seenSignal instanceof AbortSignal);
+  assert.strictEqual(seenSignal.aborted, false);
+  resolveBubble({ kind: "decision", decision: "deny" });
+  assert.strictEqual(await pending, "rejected");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(seenSignal.aborted, true);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(req, "signal"), false);
+});
+
+test("DSH approval handler does not let downstream unavailable preempt a pending Clawd bubble", async () => {
+  const { createApprovalHandler } = await bridge();
+  let resolveBubble;
+  let bubbleAborted = false;
+  const handler = createApprovalHandler((_payload, { signal }) => new Promise((resolve) => {
+    signal.addEventListener("abort", () => { bubbleAborted = true; }, { once: true });
+    resolveBubble = resolve;
+  }));
+  const pending = handler({ toolName: "bash" }, async () => "unavailable");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(bubbleAborted, false);
+  resolveBubble({ kind: "decision", decision: "allow" });
+  assert.strictEqual(await pending, "allowed-once");
+  assert.strictEqual(bubbleAborted, false);
+
+  const fallback = createApprovalHandler(() => new Promise((resolve) => {
+    setImmediate(() => resolve({ kind: "no-decision" }));
+  }));
+  assert.strictEqual(await fallback({ toolName: "bash" }, async () => "unavailable"), "unavailable");
+});
+
+test("DSH approval handler keeps pending downstream alive without re-calling next() on mid-flight plugin disposal", async () => {
+  const { createApprovalHandler } = await bridge();
+  const lifetime = new AbortController();
+  const asker = new AbortController();
+  let bubbleAborted = false;
+  let forwardedSignal = null;
+  let resolveDownstream;
+  let nextCalls = 0;
+  const req = { toolName: "bash", signal: asker.signal };
+  const handler = createApprovalHandler((_payload, { signal }) => new Promise((resolve) => {
+    signal.addEventListener("abort", () => {
+      bubbleAborted = true;
+      resolve({ kind: "cancelled" });
+    }, { once: true });
+  }), 1000, lifetime.signal);
+  const pending = handler(req, () => new Promise((resolve) => {
+    nextCalls += 1;
+    forwardedSignal = req.signal;
+    resolveDownstream = resolve;
+  }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(nextCalls, 1);
+  lifetime.abort();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(bubbleAborted, true);
+  assert.strictEqual(forwardedSignal.aborted, false);
+  resolveDownstream("allowed-once");
+  assert.strictEqual(await pending, "allowed-once");
+  assert.strictEqual(nextCalls, 1);
+});
+
+test("DSH approval handler cancels both channels on mid-flight asker abort", async () => {
+  const { createApprovalHandler } = await bridge();
+  const asker = new AbortController();
+  let bubbleAborted = false;
+  let forwardedSignal = null;
+  const req = { toolName: "bash", signal: asker.signal };
+  const handler = createApprovalHandler((_payload, { signal }) => new Promise((resolve) => {
+    signal.addEventListener("abort", () => {
+      bubbleAborted = true;
+      resolve({ kind: "cancelled" });
+    }, { once: true });
+  }));
+  const pending = handler(req, () => new Promise(() => {
+    forwardedSignal = req.signal;
+  }));
+  await new Promise((resolve) => setImmediate(resolve));
+  asker.abort();
+  assert.strictEqual(await pending, "cancelled");
+  assert.strictEqual(bubbleAborted, true);
+  assert.strictEqual(forwardedSignal.aborted, true);
+});
+
+test("DSH approval handler falls back sequentially on frozen request objects so downstream never lingers", async () => {
+  const { createApprovalHandler } = await bridge();
+  const asker = new AbortController();
+  const req = Object.freeze({ toolName: "bash", signal: asker.signal });
+  let resolveBubble;
+  let nextCalls = 0;
+  const handler = createApprovalHandler(() => new Promise((resolve) => {
+    resolveBubble = resolve;
+  }));
+  const pending = handler(req, async () => {
+    nextCalls += 1;
+    return "allowed-once";
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(nextCalls, 0);
+  resolveBubble({ kind: "decision", decision: "allow" });
+  assert.strictEqual(await pending, "allowed-once");
+  assert.strictEqual(nextCalls, 0);
+  assert.strictEqual(req.signal, asker.signal);
+  assert.strictEqual(asker.signal.aborted, false);
+
+  let fallbackNextCalls = 0;
+  const fallbackHandler = createApprovalHandler(async () => ({ kind: "no-decision" }));
+  const fallbackResult = await fallbackHandler(req, async () => {
+    fallbackNextCalls += 1;
+    return "rejected";
+  });
+  assert.strictEqual(fallbackResult, "rejected");
+  assert.strictEqual(fallbackNextCalls, 1);
+});
+
+test("DSH approval handler lets a later bubble decision win when downstream throws first", async () => {
+  const { createApprovalHandler } = await bridge();
+  let resolveBubble;
+  let nextCalls = 0;
+  const handler = createApprovalHandler(() => new Promise((resolve) => {
+    resolveBubble = resolve;
+  }));
+  const pending = handler({ toolName: "bash" }, () => {
+    nextCalls += 1;
+    return Promise.reject(new Error("downstream boom"));
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  resolveBubble({ kind: "decision", decision: "allow" });
+  assert.strictEqual(await pending, "allowed-once");
+  assert.strictEqual(nextCalls, 1);
+});
+
+test("DSH approval handler returns downstream unavailable when lifetime aborts while the bubble is still pending", async () => {
+  const { createApprovalHandler } = await bridge();
+  const lifetime = new AbortController();
+  let bubbleAborted = false;
+  let nextCalls = 0;
+  const handler = createApprovalHandler((_payload, { signal }) => new Promise((resolve) => {
+    signal.addEventListener("abort", () => {
+      bubbleAborted = true;
+      resolve({ kind: "no-decision" });
+    }, { once: true });
+  }), 1000, lifetime.signal);
+  const pending = handler({ toolName: "bash" }, () => {
+    nextCalls += 1;
+    return Promise.resolve("unavailable");
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  lifetime.abort();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(await pending, "unavailable");
+  assert.strictEqual(bubbleAborted, true);
+  assert.strictEqual(nextCalls, 1);
+});
+
+test("DSH approval handler dismisses forwarded cards when the Clawd bubble itself is cancelled", async () => {
+  const { createApprovalHandler } = await bridge();
+  const asker = new AbortController();
+  let resolveBubble;
+  let forwardedAborted = false;
+  let nextCalls = 0;
+  const req = { toolName: "bash", signal: asker.signal };
+  const handler = createApprovalHandler(() => new Promise((resolve) => {
+    resolveBubble = resolve;
+  }));
+  const pending = handler(req, () => {
+    nextCalls += 1;
+    const seen = req.signal;
+    return new Promise((_resolve, reject) => {
+      seen.addEventListener("abort", () => {
+        forwardedAborted = true;
+        reject(new Error("cancelled by forwarder"));
+      }, { once: true });
+    });
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  resolveBubble({ kind: "cancelled" });
+  assert.strictEqual(await pending, "cancelled");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(forwardedAborted, true);
+  assert.strictEqual(asker.signal.aborted, false);
+  assert.strictEqual(req.signal, asker.signal);
+  assert.strictEqual(nextCalls, 1);
+});
+
+test("DSH approval handler links a non-AbortSignal original signal and restores it after downstream settles", async () => {
+  const { createApprovalHandler } = await bridge();
+  const fake = {
+    aborted: false,
+    _fn: null,
+    addEventListener(_type, fn) { this._fn = fn; },
+    removeEventListener() { this._fn = null; },
+  };
+  let resolveBubble;
+  let releaseDownstream;
+  let seen;
+  let nextCalls = 0;
+  const handler = createApprovalHandler(() => new Promise((resolve) => {
+    resolveBubble = resolve;
+  }));
+  const req = { toolName: "bash", signal: fake };
+  const pending = handler(req, () => {
+    nextCalls += 1;
+    seen = req.signal;
+    return new Promise((resolve) => { releaseDownstream = resolve; });
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(seen instanceof AbortSignal);
+  assert.notStrictEqual(seen, fake);
+  resolveBubble({ kind: "decision", decision: "deny" });
+  assert.strictEqual(await pending, "rejected");
+  assert.strictEqual(seen.aborted, true);
+  assert.strictEqual(fake.aborted, false);
+  releaseDownstream("cancelled");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(req.signal, fake);
+  assert.strictEqual(nextCalls, 1);
+});
+
+test("DSH approval handler links signals when AbortSignal.any is unavailable", async () => {
+  const { createApprovalHandler } = await bridge();
+  const originalAny = AbortSignal.any;
+  try {
+    AbortSignal.any = undefined;
+    const asker = new AbortController();
+    let resolveBubble;
+    let releaseDownstream;
+    let seen;
+    let nextCalls = 0;
+    const handler = createApprovalHandler(() => new Promise((resolve) => {
+      resolveBubble = resolve;
+    }));
+    const req = { toolName: "bash", signal: asker.signal };
+    const pending = handler(req, () => {
+      nextCalls += 1;
+      seen = req.signal;
+      return new Promise((resolve) => { releaseDownstream = resolve; });
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(seen instanceof AbortSignal);
+    assert.notStrictEqual(seen, asker.signal);
+    resolveBubble({ kind: "decision", decision: "allow" });
+    assert.strictEqual(await pending, "allowed-once");
+    assert.strictEqual(seen.aborted, true);
+    assert.strictEqual(asker.signal.aborted, false);
+    releaseDownstream("cancelled");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.strictEqual(req.signal, asker.signal);
+    assert.strictEqual(nextCalls, 1);
+  } finally {
+    AbortSignal.any = originalAny;
+  }
+});
+
+test("DSH approval handler keeps the aborted forwarded signal attached until downstream settles", async () => {
+  const { createApprovalHandler } = await bridge();
+  const asker = new AbortController();
+  let resolveBubble;
+  let releaseDownstream;
+  let nextCalls = 0;
+  const handler = createApprovalHandler(() => new Promise((resolve) => {
+    resolveBubble = resolve;
+  }));
+  const req = { toolName: "bash", signal: asker.signal };
+  const pending = handler(req, () => {
+    nextCalls += 1;
+    return new Promise((resolve) => { releaseDownstream = resolve; });
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  resolveBubble({ kind: "decision", decision: "allow" });
+  assert.strictEqual(await pending, "allowed-once");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.notStrictEqual(req.signal, asker.signal);
+  assert.strictEqual(req.signal.aborted, true);
+  releaseDownstream("cancelled");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(req.signal, asker.signal);
+  assert.strictEqual(nextCalls, 1);
+});
 test("DSH state sender preserves FIFO per session and can progress sessions independently", async () => {
   const { createStateSender } = await bridge();
   const controller = new AbortController();

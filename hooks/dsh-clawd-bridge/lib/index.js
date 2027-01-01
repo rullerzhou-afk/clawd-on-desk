@@ -310,6 +310,10 @@ function linkAbortSignals(signals) {
   }
 }
 
+function isDecisiveDownstreamOutcome(value) {
+  return value !== undefined && value !== null && value !== 'unavailable'
+}
+
 export function createApprovalHandler(
   requestPermissionImpl = requestPermission,
   permissionTimeoutMs = DEFAULT_PERMISSION_TIMEOUT_MS,
@@ -317,33 +321,158 @@ export function createApprovalHandler(
   carrier = null,
 ) {
   return async (req, next) => {
-    if (req?.signal?.aborted) return 'cancelled'
+    const originalSignal = req?.signal
+    if (originalSignal?.aborted) return 'cancelled'
     // A plugin reload/dispose only removes this answerer. It must not claim
     // that the DSH asker cancelled the approval; continue to the next
     // waterfall listener so the native/web answerer can take over.
     if (lifetimeSignal?.aborted) return next()
-    const linked = linkAbortSignals([req?.signal, lifetimeSignal])
-    let answer
+
+    const bubbleController = new AbortController()
+    const forwarded = new AbortController()
+    const linked = linkAbortSignals([originalSignal, lifetimeSignal, bubbleController.signal])
+    let forwardedLink = null
+    let attachedForwardedSignal = false
+    const canAttachSignal = Boolean(req && typeof req === 'object')
+    const hadOwnSignal = canAttachSignal && Object.prototype.hasOwnProperty.call(req, 'signal')
+    if (canAttachSignal) {
+      let forwardedSignal = forwarded.signal
+      if (originalSignal !== undefined) {
+        if (typeof AbortSignal?.any === 'function' && originalSignal instanceof AbortSignal) {
+          forwardedSignal = AbortSignal.any([originalSignal, forwarded.signal])
+        } else {
+          forwardedLink = linkAbortSignals([originalSignal, forwarded.signal])
+          forwardedSignal = forwardedLink.signal
+        }
+      }
+      try {
+        req.signal = forwardedSignal
+        attachedForwardedSignal = req.signal === forwardedSignal
+      } catch {
+        attachedForwardedSignal = false
+      }
+      if (!attachedForwardedSignal && forwardedLink) {
+        try {
+          forwardedLink.cleanup()
+        } catch {
+          // Ignore non-standard signal cleanup failures.
+        }
+        forwardedLink = null
+      }
+    }
+
+    let rawBubblePromise
     try {
-      answer = await requestPermissionImpl(buildApprovalPayload(req, carrier), {
-        signal: linked.signal,
-        timeoutMs: permissionTimeoutMs,
-      })
+      rawBubblePromise = Promise.resolve(
+        requestPermissionImpl(buildApprovalPayload(req, carrier), {
+          signal: linked.signal,
+          timeoutMs: permissionTimeoutMs,
+        }),
+      )
     } catch {
-      answer = { kind: 'no-decision' }
+      rawBubblePromise = Promise.resolve({ kind: 'no-decision' })
+    }
+    const bubbleSettled = rawBubblePromise.then(
+      (answer) => ({ side: 'bubble', ok: true, answer }),
+      () => ({ side: 'bubble', ok: true, answer: { kind: 'no-decision' } }),
+    )
+
+    if (!attachedForwardedSignal) {
+      // Cannot attach a cancellable forwarded signal (e.g. frozen or read-only
+      // req.signal), so fall back to sequential execution: resolve the Clawd
+      // bubble first and invoke next() only on no-decision or plugin disposal
+      // so downstream never lingers with an uncancellable approval card.
+      try {
+        const bubble = await bubbleSettled
+        if (originalSignal?.aborted) return 'cancelled'
+        if (lifetimeSignal?.aborted) return next()
+        if (bubble.answer?.kind === 'cancelled') return 'cancelled'
+        if (bubble.answer?.kind === 'decision') {
+          return bubble.answer.decision === 'allow' ? 'allowed-once' : 'rejected'
+        }
+        return next()
+      } finally {
+        linked.cleanup()
+      }
+    }
+
+    const restoreForwardedSignal = () => {
+      try {
+        if (forwardedLink) forwardedLink.cleanup()
+      } catch {
+        // Ignore non-standard signal cleanup failures.
+      }
+      if (canAttachSignal) {
+        try {
+          if (hadOwnSignal) req.signal = originalSignal
+          else delete req.signal
+        } catch {
+          // Ignore non-configurable/frozen request objects.
+        }
+      }
+    }
+
+    // Invoke downstream immediately so DSH's desktop and remote channels run
+    // in parallel with the Clawd bubble; first decisive answer wins. Keep the
+    // forwarded signal attached until downstream settles so async listeners
+    // that await before reading req.signal still observe cancellation.
+    const downstreamSettled = Promise.resolve()
+      .then(() => {
+        if (originalSignal?.aborted || forwarded.signal.aborted) return 'cancelled'
+        return next()
+      })
+      .then(
+        (value) => ({ side: 'downstream', ok: true, value }),
+        (error) => ({ side: 'downstream', ok: false, error }),
+      )
+    downstreamSettled.finally(restoreForwardedSignal).catch(() => {})
+
+    const resolveFromDownstream = (downstream) => {
+      if (originalSignal?.aborted) return 'cancelled'
+      if (!downstream.ok) throw downstream.error
+      return downstream.value
+    }
+
+    try {
+      const first = await Promise.race([bubbleSettled, downstreamSettled])
+      if (first.side === 'downstream') {
+        if (originalSignal?.aborted) {
+          bubbleController.abort()
+          return 'cancelled'
+        }
+        if (first.ok && isDecisiveDownstreamOutcome(first.value)) {
+          bubbleController.abort()
+          return first.value
+        }
+        // Downstream returned `unavailable` (or failed) while the bubble is
+        // still open — wait for the bubble before falling back to downstream.
+        const bubble = await bubbleSettled
+        if (originalSignal?.aborted) return 'cancelled'
+        if (lifetimeSignal?.aborted) return resolveFromDownstream(first)
+        if (bubble.answer?.kind === 'cancelled') return 'cancelled'
+        if (bubble.answer?.kind === 'decision') {
+          return bubble.answer.decision === 'allow' ? 'allowed-once' : 'rejected'
+        }
+        return resolveFromDownstream(first)
+      }
+
+      // Bubble settled first.
+      if (originalSignal?.aborted) return 'cancelled'
+      if (lifetimeSignal?.aborted) {
+        return resolveFromDownstream(await downstreamSettled)
+      }
+      if (first.answer?.kind === 'cancelled') {
+        forwarded.abort()
+        return 'cancelled'
+      }
+      if (first.answer?.kind === 'decision') {
+        forwarded.abort()
+        return first.answer.decision === 'allow' ? 'allowed-once' : 'rejected'
+      }
+      return resolveFromDownstream(await downstreamSettled)
     } finally {
       linked.cleanup()
     }
-    if (req?.signal?.aborted) return 'cancelled'
-    if (lifetimeSignal?.aborted) return next()
-    if (answer?.kind === 'cancelled') return 'cancelled'
-    if (answer?.kind === 'decision') {
-      return answer.decision === 'allow' ? 'allowed-once' : 'rejected'
-    }
-    // The waterfall continuation is linear. Let ApprovalService normalize a
-    // downstream failure; retrying or translating it here would make this
-    // listener a second owner of the remaining answerer chain.
-    return next()
   }
 }
 
