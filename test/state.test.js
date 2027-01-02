@@ -8044,6 +8044,142 @@ describe("antigravity trailing PostToolUse filter", () => {
     assert.strictEqual(after.awaitingInputSinceStop, false);
     assert.ok(after.lastToolBoundaryAt > after.lastStopAt, "new turn should refresh tool boundary after Stop");
   });
+
+  it("retires finished or interrupted Antigravity sessions without agentPid after sessionStaleMs and rebuilds on new activity", () => {
+    const debugLogs = [];
+    const livePids = new Set([11856]);
+    api.cleanup();
+    ctx = makeCtx({
+      processKill: makePidKill(livePids),
+      debugLog: (msg) => debugLogs.push(msg),
+      getStaleConfig: () => ({ sessionStaleMs: 60_000, workingStaleMs: 30_000 }),
+    });
+    api = require("../src/state")(ctx);
+
+    update(api, {
+      id: "ag-done",
+      state: "attention",
+      event: "Stop",
+      agentId: "antigravity-cli",
+      sourcePid: 11856,
+    });
+    update(api, {
+      id: "ag-err",
+      state: "error",
+      event: "StopFailure",
+      agentId: "antigravity-cli",
+      sourcePid: 11856,
+    });
+    assert.strictEqual(api.deriveSessionBadge(api.sessions.get("ag-done")), "done");
+    assert.strictEqual(api.deriveSessionBadge(api.sessions.get("ag-err")), "interrupted");
+
+    mock.timers.tick(59_000);
+    api.cleanStaleSessions();
+    assert.strictEqual(api.sessions.size, 2, "both rows stay before the idle cutoff");
+
+    mock.timers.tick(2_000);
+    api.cleanStaleSessions();
+    assert.strictEqual(api.sessions.size, 0, "idle Antigravity desktop rows retire after sessionStaleMs");
+    assert.strictEqual(
+      debugLogs.filter((line) => line.includes("stale-delete antigravity-idle-timeout")).length,
+      2,
+    );
+
+    // Subsequent prompt in the same conversation cleanly recreates the row.
+    update(api, {
+      id: "ag-done",
+      state: "thinking",
+      event: "UserPromptSubmit",
+      agentId: "antigravity-cli",
+      sourcePid: 11856,
+    });
+    assert.strictEqual(api.sessions.get("ag-done")?.state, "thinking");
+  });
+
+  it("keeps terminal Antigravity CLI sessions with a live agentPid past sessionStaleMs until agent-exit", () => {
+    const livePids = new Set([2000, 3000]);
+    api.cleanup();
+    ctx = makeCtx({
+      processKill: makePidKill(livePids),
+      getStaleConfig: () => ({ sessionStaleMs: 60_000, workingStaleMs: 30_000 }),
+    });
+    api = require("../src/state")(ctx);
+
+    update(api, {
+      id: "agy-cli",
+      state: "attention",
+      event: "Stop",
+      agentId: "antigravity-cli",
+      agentPid: 2000,
+      sourcePid: 3000,
+    });
+
+    mock.timers.tick(120_000);
+    api.cleanStaleSessions();
+    assert.strictEqual(api.sessions.has("agy-cli"), true, "live agy CLI row stays open while agy runs");
+
+    livePids.delete(2000);
+    api.cleanStaleSessions();
+    assert.strictEqual(api.sessions.has("agy-cli"), false, "exited agy CLI row retires on agent-exit");
+  });
+
+  it("downgrades stalled Antigravity desktop work via working-timeout before applying antigravity-idle-timeout", () => {
+    const livePids = new Set([11856]);
+    api.cleanup();
+    ctx = makeCtx({
+      processKill: makePidKill(livePids),
+      getStaleConfig: () => ({ sessionStaleMs: 60_000, workingStaleMs: 30_000 }),
+    });
+    api = require("../src/state")(ctx);
+
+    update(api, {
+      id: "ag-stalled",
+      state: "working",
+      event: "PostToolUse",
+      agentId: "antigravity-cli",
+      sourcePid: 11856,
+    });
+
+    mock.timers.tick(31_000);
+    api.cleanStaleSessions();
+    assert.strictEqual(api.sessions.get("ag-stalled")?.state, "idle", "working-timeout settles to idle first");
+
+    mock.timers.tick(59_000);
+    api.cleanStaleSessions();
+    assert.strictEqual(api.sessions.has("ag-stalled"), true, "fresh idle window starts from working-timeout");
+
+    mock.timers.tick(2_000);
+    api.cleanStaleSessions();
+    assert.strictEqual(api.sessions.has("ag-stalled"), false, "retires once idle window elapses");
+  });
+
+  it("holds an expired Antigravity desktop session while a Telegram completion reply mapping is live", () => {
+    const livePids = new Set([11856]);
+    let replyable = true;
+    api.cleanup();
+    ctx = makeCtx({
+      processKill: makePidKill(livePids),
+      getStaleConfig: () => ({ sessionStaleMs: 60_000, workingStaleMs: 30_000 }),
+      hasReplyableCompletionMapping: (sessionId) => replyable && sessionId === "ag-tg",
+    });
+    api = require("../src/state")(ctx);
+
+    update(api, {
+      id: "ag-tg",
+      state: "attention",
+      event: "Stop",
+      agentId: "antigravity-cli",
+      sourcePid: 11856,
+    });
+
+    mock.timers.tick(61_000);
+    api.cleanStaleSessions();
+    assert.strictEqual(api.sessions.has("ag-tg"), true, "replyable Telegram mapping retains the row");
+
+    replyable = false;
+    api.cleanStaleSessions();
+    assert.strictEqual(api.sessions.has("ag-tg"), false, "next sweep deletes the row once mapping expires");
+  });
 });
 
 // ═════════════════════════════════════════════════════════════════════════════

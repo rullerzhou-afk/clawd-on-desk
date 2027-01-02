@@ -136,6 +136,18 @@ function isLocalCodeBuddyIdeSession(session) {
     && session.platform !== "wsl";
 }
 
+function isLocalAntigravityIdleWithoutAgentPid(session) {
+  return !!session
+    && session.agentId === "antigravity-cli"
+    && (!session.profileId || session.profileId === "local")
+    && !session.host
+    && !isWslSourced({ wslDistro: session.wslDistro, host: session.host })
+    && String(session.platform || "").trim().toLowerCase() !== "wsl"
+    && !session.headless
+    && session.state === "idle"
+    && !session.agentPid;
+}
+
 function getStaleSessionDecision(session, options = {}) {
   const now = options.now;
   const config = options.staleConfig || {};
@@ -397,6 +409,17 @@ function getStaleSessionDecision(session, options = {}) {
       if (session.state !== "idle") {
         return { action: "idle", reason: "session-timeout", updateTimestamp: false };
       }
+      // Antigravity hooks do not emit SessionEnd. In the Antigravity desktop
+      // app / IDE, hooks run under the shared long-lived host/language_server
+      // process rather than a per-session `agy` CLI process, so sourcePid
+      // stays alive with agentPid === null and finished or interrupted
+      // conversations would otherwise linger forever. Apply the configured
+      // idle cutoff here while preserving terminal `agy` CLI sessions (which
+      // carry agentPid) on the standard process-liveness rules above.
+      if (isLocalAntigravityIdleWithoutAgentPid(session)) {
+        if (hasReplyableCompletionMapping(session, options)) return { action: null };
+        return { action: "delete", reason: "antigravity-idle-timeout" };
+      }
     } else if (!pidReachable) {
       return { action: "delete", reason: "unreachable" };
     } else {
@@ -423,5 +446,6 @@ module.exports = {
   isLocalClaudeDesktopIdleSession,
   isLocalCodeBuddyIdeSession,
   isLocalQoderDesktopIdleSession,
+  isLocalAntigravityIdleWithoutAgentPid,
   getStaleSessionDecision,
 };
