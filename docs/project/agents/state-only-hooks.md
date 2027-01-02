@@ -16,7 +16,7 @@ This document holds the WorkBuddy, Grok Build, OpenClaw, Antigravity CLI and Tra
 
 ## Antigravity CLI
 
-- Antigravity CLI (agy) 通过 `~/.gemini/config/hooks.json` 做 **state-only** hook 集成（PreInvocation / PostToolUse / PostInvocation / Stop），**不注册 PreToolUse**。agy LLM 会主动调内置 `ask_permission` 工具，触发 agy 自己的 5 选项 native menu（含 "Persist to settings.json" 持久白名单），Clawd 不插手权限决策也不双层确认。`agents/antigravity-cli.js` `capabilities.permissionApproval` / `interactiveBubble` 均为 false。
+- Antigravity CLI (agy) 通过 `~/.gemini/config/hooks.json` 做 **state-only** hook 集成（PreInvocation / PostToolUse / PostInvocation / Stop），**不注册 PreToolUse**，也没有 `SessionEnd` 事件。agy LLM 会主动调内置 `ask_permission` 工具，触发 agy 自己的 5 选项 native menu（含 "Persist to settings.json" 持久白名单），Clawd 不插手权限决策也不双层确认。`agents/antigravity-cli.js` `capabilities.permissionApproval` / `interactiveBubble` 均为 false。Antigravity 桌面端（IDE / App）共用常驻宿主 / `language_server` 进程、`agentPid` 为空，因此无 `agentPid` 的本机空闲会话在超过 `sessionStaleMs` 且无仍可回复的 Telegram 完成映射时按 `antigravity-idle-timeout` 清理；带 `agentPid` 的终端 `agy` CLI 会话维持通用进程存活清理规则。
 
 ## TraeCode
 

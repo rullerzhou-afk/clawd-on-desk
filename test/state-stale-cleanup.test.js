@@ -17,6 +17,7 @@ const {
   isLocalClaudeDesktopIdleSession,
   isLocalQoderDesktopIdleSession,
   isLocalCodeBuddyIdeSession,
+  isLocalAntigravityIdleWithoutAgentPid,
   getStaleSessionDecision,
 } = require("../src/state-stale-cleanup");
 
@@ -105,6 +106,15 @@ function claudeDesktopSession(overrides = {}) {
     claudeEntrypoint: "claude-desktop",
     agentPid: 60,
     sourcePid: 61,
+    ...overrides,
+  });
+}
+
+function antigravityDesktopSession(overrides = {}) {
+  return session({
+    agentId: "antigravity-cli",
+    agentPid: null,
+    sourcePid: 81,
     ...overrides,
   });
 }
@@ -851,6 +861,153 @@ describe("state stale cleanup decisions", () => {
       const { result } = decision(target, { alivePids, staleConfig, isQoderDesktopSession: () => true });
       assert.notStrictEqual(result.reason, "qoder-desktop-idle-timeout", JSON.stringify(overrides));
     }
+  });
+
+  it("deletes an idle local Antigravity session without agentPid after timeout while its host sourcePid is alive", () => {
+    const target = antigravityDesktopSession({ updatedAt: 1000000 - 60_001 });
+    const { result, calls } = decision(target, {
+      alivePids: new Set([81]),
+      staleConfig: { sessionStaleMs: 60_000 },
+    });
+
+    assert.strictEqual(isLocalAntigravityIdleWithoutAgentPid(target), true);
+    assert.deepStrictEqual(result, { action: "delete", reason: "antigravity-idle-timeout" });
+    assert.deepStrictEqual(calls, [81]);
+  });
+
+  it("keeps Antigravity sessions without agentPid before, at, or without the idle cutoff", () => {
+    const alivePids = new Set([81]);
+    assert.deepStrictEqual(decision(antigravityDesktopSession({
+      updatedAt: 1000000 - 59_999,
+    }), {
+      alivePids,
+      staleConfig: { sessionStaleMs: 60_000 },
+    }).result, { action: null });
+    assert.deepStrictEqual(decision(antigravityDesktopSession({
+      updatedAt: 1000000 - 60_000,
+    }), {
+      alivePids,
+      staleConfig: { sessionStaleMs: 60_000 },
+    }).result, { action: null });
+    assert.deepStrictEqual(decision(antigravityDesktopSession({
+      updatedAt: 1000000 - 24 * 60 * 60 * 1000,
+    }), {
+      alivePids,
+      staleConfig: { sessionStaleMs: 0 },
+    }).result, { action: null });
+  });
+
+  it("restarts the Antigravity idle timeout from ackedAt", () => {
+    const { result } = decision(antigravityDesktopSession({
+      updatedAt: 1000000 - 120_000,
+      ackedAt: 1000000 - 30_000,
+    }), {
+      alivePids: new Set([81]),
+      staleConfig: { sessionStaleMs: 60_000 },
+    });
+
+    assert.deepStrictEqual(result, { action: null });
+  });
+
+  it("holds an expired Antigravity session while its completion can still be replied to", () => {
+    const target = antigravityDesktopSession({ updatedAt: 1000000 - 60_001 });
+    const checked = [];
+    assert.deepStrictEqual(decision(target, {
+      alivePids: new Set([81]),
+      staleConfig: { sessionStaleMs: 60_000 },
+      hasReplyableCompletionMapping: (value) => {
+        checked.push(value);
+        return true;
+      },
+    }).result, { action: null });
+    assert.deepStrictEqual(checked, [target]);
+
+    assert.deepStrictEqual(decision(target, {
+      alivePids: new Set([81]),
+      staleConfig: { sessionStaleMs: 60_000 },
+      hasReplyableCompletionMapping: () => false,
+    }).result, { action: "delete", reason: "antigravity-idle-timeout" });
+  });
+
+  it("keeps terminal Antigravity CLI sessions with a live agentPid and retires them on agent-exit", () => {
+    const target = antigravityDesktopSession({
+      agentPid: 80,
+      sourcePid: 81,
+      updatedAt: 1000000 - 60_001,
+    });
+    assert.strictEqual(isLocalAntigravityIdleWithoutAgentPid(target), false);
+
+    const live = decision(target, {
+      alivePids: new Set([80, 81]),
+      staleConfig: { sessionStaleMs: 60_000 },
+    });
+    assert.deepStrictEqual(live.result, { action: null });
+    assert.deepStrictEqual(live.calls, [80]);
+
+    const exited = decision(target, {
+      alivePids: new Set([81]),
+      staleConfig: { sessionStaleMs: 60_000 },
+    });
+    assert.deepStrictEqual(exited.result, { action: "delete", reason: "agent-exit" });
+    assert.deepStrictEqual(exited.calls, [80]);
+  });
+
+  it("preserves source-exit, detached-ended, unreachable, and no-source reasons for Antigravity sessions", () => {
+    const staleConfig = { sessionStaleMs: 60_000 };
+    const updatedAt = 1000000 - 60_001;
+
+    assert.deepStrictEqual(decision(antigravityDesktopSession({ updatedAt }), {
+      alivePids: new Set(),
+      staleConfig,
+    }).result, { action: "delete", reason: "source-exit" });
+
+    assert.deepStrictEqual(decision(antigravityDesktopSession({ updatedAt }), {
+      alivePids: new Set(),
+      staleConfig,
+      deriveSessionBadge: () => "interrupted",
+      shouldAutoClearDetachedSession: () => true,
+    }).result, { action: "delete", reason: "detached-ended", badge: "interrupted" });
+
+    assert.deepStrictEqual(decision(antigravityDesktopSession({ updatedAt, pidReachable: false }), {
+      alivePids: new Set([81]),
+      staleConfig,
+    }).result, { action: "delete", reason: "unreachable" });
+
+    assert.deepStrictEqual(decision(antigravityDesktopSession({ updatedAt, sourcePid: null }), {
+      alivePids: new Set([81]),
+      staleConfig,
+    }).result, { action: "delete", reason: "no-source" });
+  });
+
+  it("excludes remote, WSL, headless, working, and other-agent sessions from the Antigravity idle timeout", () => {
+    const updatedAt = 1000000 - 60_001;
+    const alivePids = new Set([81]);
+    const staleConfig = { sessionStaleMs: 60_000 };
+    for (const overrides of [
+      { host: "remote-box" },
+      { profileId: "remote-profile" },
+      { wslDistro: "Ubuntu" },
+      { host: "wsl:Ubuntu" },
+      { platform: "wsl" },
+      { platform: " WSL " },
+      { headless: true },
+      { state: "working" },
+      { state: "thinking" },
+      { agentId: "claude-code" },
+    ]) {
+      const target = antigravityDesktopSession({ ...overrides, updatedAt });
+      const { result } = decision(target, { alivePids, staleConfig });
+      assert.notStrictEqual(result.reason, "antigravity-idle-timeout", JSON.stringify(overrides));
+    }
+
+    // Working Antigravity Desktop sessions still downgrade via working-timeout first.
+    assert.deepStrictEqual(decision(antigravityDesktopSession({
+      state: "working",
+      updatedAt: 1000000 - WORKING_STALE_MS - 1,
+    }), {
+      alivePids,
+      staleConfig,
+    }).result, { action: "idle", reason: "working-timeout", updateTimestamp: true });
   });
 
   it("treats sessionStaleMs=0 as disabled — does not delete by age", () => {
